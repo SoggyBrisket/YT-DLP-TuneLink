@@ -1,5 +1,5 @@
 name: Tests
-# The commit message names the jobs to run: core, app, size, desktop, windows, and temporary to delete the branch afterwards.
+# The commit message names the jobs to run: core, app, watch, setup, size, desktop, windows, and temporary to delete the branch afterwards.
 on:
   push:
     branches-ignore: [main]
@@ -61,6 +61,40 @@ jobs:
           find android/app/build/outputs/apk -name '*.apk' -exec ls -l {} +
           android/device-tests/run-on-fold.sh results app.tunelink.test $(find android/app/build/outputs/apk -name '*.apk')
       - *show
+
+  watch:
+    if: contains(github.event.head_commit.message, 'watch')
+    name: Watch app on a virtual watch
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - *key
+      - name: Build
+        working-directory: android
+        run: |
+          mkdir "$RUNNER_TEMP/apks"
+          ./gradlew --no-daemon --console=plain :watch:assembleRelease -Pnewer
+          mv watch/build/outputs/apk/release/watch-release.apk "$RUNNER_TEMP/apks/newer.apk"
+          ./gradlew --no-daemon --console=plain :watch:assembleRelease :watch:assembleReleaseAndroidTest -PvirtualPhone
+          mv watch/build/outputs/apk/release/watch-release.apk "$RUNNER_TEMP/apks/watch.apk"
+          mv watch/build/outputs/apk/androidTest/release/*.apk "$RUNNER_TEMP/apks/tests.apk"
+          ls -l "$RUNNER_TEMP/apks"
+      - *kvm
+      - name: Test
+        run: |
+          cd "$RUNNER_TEMP/apks"
+          "$GITHUB_WORKSPACE/android/device-tests/run-on-watch.sh" "$GITHUB_WORKSPACE/results" watch.apk tests.apk newer.apk
+      - *show
+
+  setup:
+    if: contains(github.event.head_commit.message, 'setup')
+    name: Watch install file on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: powershell -ExecutionPolicy Bypass -File android/device-tests/test-watch-install.ps1
 
   size:
     if: contains(github.event.head_commit.message, 'size')
@@ -126,7 +160,7 @@ jobs:
 
   # Asked for with the word "temporary". Runs last, also after a failure. The logs stay.
   cleanup:
-    needs: [core, app, size, desktop, windows]
+    needs: [core, app, watch, setup, size, desktop, windows]
     if: always() && contains(github.event.head_commit.message, 'temporary')
     name: Delete the temporary branch
     runs-on: ubuntu-latest

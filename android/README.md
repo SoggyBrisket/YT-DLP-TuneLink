@@ -8,6 +8,7 @@ Kotlin, Android 8 (API 26) or newer. It implements `docs/data-model.md` and `doc
 | `phone/` | What the app does, without screens: search, downloads, account pages, connections, queue, settings | Tests against the PC's real code and the real Python helper |
 | `screens/` | Every page, in Compose | Drawn on a computer, folded and unfolded |
 | `app/` | What needs AndroidX or a phone: ExoPlayer, camera, services, sign-in page, starting Python | `AppTest` on a phone or a virtual one |
+| `watch/` | The app on the watch: `docs/watch.md`. Its pages are in `screens/src/watch`, what it shares with the phone in `screens/src/shared` and `watch/src/shared` | `WatchTest` in `screens/`, `WatchAppTest` on a virtual watch |
 | `device-tests/` | Runs `core`'s tests, `AppTest` and `FoldingTest` on a virtual Pixel fold | `.github/workflows/android-tests.yml` |
 | `python/` | `phone_helper.py` runs the PC's `core` and `media` packages on the phone | Through `phone/` |
 
@@ -46,7 +47,7 @@ and keep a second copy:
 
 `./gradlew :app:assembleRelease` signs with it when `TUNELINK_KEY_FILE` holds its path and
 `TUNELINK_KEY_PASSWORD` its password. Without them the APK comes out unsigned. Raise `versionCode` for
-every release.
+every release, in `app/` and in `watch/`.
 
 ### Not proven yet
 

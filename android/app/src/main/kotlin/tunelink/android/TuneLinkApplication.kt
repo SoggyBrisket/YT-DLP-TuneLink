@@ -34,6 +34,8 @@ import tunelink.phone.PreferenceValues
 import tunelink.ui.Nav
 import tunelink.update.Releases
 import tunelink.update.Updates
+import tunelink.watch.WatchDesk
+import tunelink.wear.PlayLine
 
 /** Builds the app's parts once, off the main thread. */
 class TuneLinkApplication : Application() {
@@ -53,6 +55,9 @@ class TuneLinkApplication : Application() {
             startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
+
+    /** For TuneLink on a watch. Ask only once [app] is there. */
+    val watch by lazy { WatchDesk(app.value!!, PlayLine(this), PhoneLoudness(this), Dispatchers.Main) }
 
     /** Here, so that it outlives the activity when Android makes that anew. */
     val nav by lazy { Nav() }

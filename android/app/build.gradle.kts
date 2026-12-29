@@ -68,8 +68,8 @@ android {
         applicationId = "app.tunelink"
         minSdk = 26
         targetSdk = 36 // 37 also needs ACCESS_LOCAL_NETWORK for Wi-Fi sync
-        versionCode = 5
-        versionName = "0.5.0"
+        versionCode = 6
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -101,7 +101,10 @@ android {
     }
 
     // The screens are compiled here again, against Android's Compose.
-    sourceSets.named("main") { kotlin.directories += "../screens/src/main/kotlin" }
+    sourceSets.named("main") {
+        kotlin.directories += listOf("../screens/src/main/kotlin", "../screens/src/shared/kotlin", "../watch/src/shared/kotlin")
+        res.directories += "src/icon/res" // the watch app has it too
+    }
 
     if (isForVirtualPhone) testBuildType = "release"
 
@@ -144,6 +147,7 @@ dependencies {
     implementation("androidx.camera:camera-view:1.7.0")
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
+    implementation("org.microg.gms:play-services-wearable:0.3.14.250932") // reaches the watch: see watch/
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))

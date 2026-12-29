@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "TuneLink"
 include(":core", ":phone", ":screens")
-if (hasAndroid) include(":app")
+if (hasAndroid) include(":app", ":watch")

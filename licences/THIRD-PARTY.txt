@@ -1,4 +1,4 @@
-TuneLink for Android contains software by other people. This file lists it with its licences. TuneLink itself is under the GNU General Public License, version 3: see the file LICENSE.
+TuneLink for Android, on the phone and on the watch, contains software by other people. This file lists it with its licences. TuneLink itself is under the GNU General Public License, version 3: see the file LICENSE.
 
 # Under the GNU General Public License, version 3
 
@@ -21,6 +21,10 @@ Kotlin and kotlinx.coroutines, copyright JetBrains s.r.o. and contributors. Sour
 Coil 3.7.0, copyright Coil Contributors. Source: https://github.com/coil-kt/coil
 
 OkHttp and Okio, copyright Square, Inc. Source: https://github.com/square
+
+microG's libraries for Play services 0.3.14.250932, copyright microG Project Team. Source: https://github.com/microg/GmsCore
+
+Wire, copyright Square, Inc. Source: https://github.com/square/wire
 
 ZXing 3.6.0, copyright ZXing authors. Source: https://github.com/zxing/zxing
 

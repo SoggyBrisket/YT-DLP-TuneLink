@@ -23,7 +23,11 @@ dependencies {
     testRuntimeOnly("org.jetbrains.skiko:skiko-awt-runtime-linux-x64:0.7.85.4")
 }
 
-kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }
+kotlin {
+    compilerOptions { jvmTarget = JvmTarget.JVM_17 }
+    // shared: what the phone and the watch both use. watch: the watch's own pages, for the module of that name.
+    sourceSets.main { kotlin.srcDirs("src/shared/kotlin", "src/watch/kotlin") }
+}
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17

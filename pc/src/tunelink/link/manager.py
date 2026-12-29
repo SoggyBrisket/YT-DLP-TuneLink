@@ -648,7 +648,8 @@ class DeviceLink:
             self._resting = True
         self._by_hand = False
         # A sync that failed meanwhile has said so, and that stays on screen.
-        self._set(copying=None, problem=problem or self.state.problem)
+        missing = self.state.missing if self._ended.is_set() else len(self._missing())
+        self._set(copying=None, missing=missing, problem=problem or self.state.problem)
         if self._ended.is_set():
             return
         self._count_missing()

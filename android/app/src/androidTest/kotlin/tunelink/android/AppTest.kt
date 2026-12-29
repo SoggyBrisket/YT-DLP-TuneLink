@@ -36,6 +36,10 @@ import tunelink.link.IdentityFile
 import tunelink.phone.SecretFile
 import tunelink.play.Place
 import tunelink.ui.Route
+import tunelink.watch.Act
+import tunelink.watch.Paths
+import tunelink.watch.Press
+import tunelink.wear.PlayLine
 
 /**
  * Runs on a phone or a virtual one, folded and unfolded. YouTube and a PC aren't needed. Pictures of
@@ -248,6 +252,27 @@ class AppTest {
         val saved = File(folder, "test-identity").readBytes()
         IdentityFile(File(folder, "test-identity")).loadOrCreate()
         assertTrue("the same key is used again", saved.contentEquals(File(folder, "test-identity").readBytes()))
+    }
+
+    /** Without the Pixel Watch app on the phone, Play services answer that there is no Wear here. */
+    @Test fun copesWithoutAWatch() = runBlocking {
+        val line = PlayLine(rule.activity)
+        println("TuneLink watch: this device is ${line.self()}, watches: ${line.nodes()}")
+        assertEquals("watches", emptyList<String>(), line.nodes())
+        assertTrue("there is no such watch", !line.send("nobody", Paths.NOW, ByteArray(1)))
+    }
+
+    /** What a watch would send, given to the service's own desk. */
+    @Test fun aWatchTurnsTheVolume() {
+        addSongs()
+        val before = PhoneLoudness(rule.activity).volume
+        val other = if (before > 3) before - 2 else before + 2
+        application.watch.heard("watch", Paths.DO, Press(Act.VOLUME, value = other.toLong()).toBytes())
+        waitFor("the volume") { PhoneLoudness(rule.activity).volume == other }
+        application.watch.heard("watch", Paths.DO, Press(Act.PLAY).toBytes())
+        waitFor("music") { app.player.state.value.isPlaying }
+        application.watch.heard("watch", Paths.DO, Press(Act.PAUSE).toBytes())
+        waitFor("silence") { !app.player.state.value.isPlaying }
     }
 
     @Test fun hasBluetoothOrSaysSo() {

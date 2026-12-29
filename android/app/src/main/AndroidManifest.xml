@@ -20,6 +20,11 @@
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- To find Play services, which keep the connection to the watch. -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+    </queries>
+
     <application
         android:name=".TuneLinkApplication"
         android:allowBackup="true"
@@ -63,6 +68,14 @@
             android:name=".DownloadService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Only Play services get an answer: WearableListenerService checks who asks. -->
+        <service android:name=".WatchService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/tunelink/" />
+            </intent-filter>
+        </service>
 
         <receiver android:name=".UpdateReceiver" android:exported="false" />
     </application>

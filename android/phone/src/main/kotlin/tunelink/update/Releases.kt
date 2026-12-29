@@ -29,30 +29,36 @@ fun isNewer(version: String, than: String): Boolean {
     return false
 }
 
-/** The highest finished version that has an app for Android. Other releases are passed over. */
-internal fun newest(json: String): Release? {
+/** What the files on GitHub are called, without the version. */
+const val PHONE_APP = "TuneLink"
+const val WATCH_APP = "TuneLink-watch"
+
+/** The highest finished version that has the app called [name]. Other releases are passed over. */
+internal fun newest(json: String, name: String = PHONE_APP): Release? {
     val releases = Json.parse(json) as? List<*> ?: throw IllegalArgumentException("not a list of releases")
-    return releases.mapNotNull(::release).reduceOrNull { best, r -> if (isNewer(r.version, best.version)) r else best }
+    return releases.mapNotNull { release(it, name) }.reduceOrNull { best, r -> if (isNewer(r.version, best.version)) r else best }
 }
 
-private fun release(value: Any?): Release? {
+private fun release(value: Any?, name: String): Release? {
     val r = value as? Map<*, *> ?: return null
     if (r["draft"] != false || r["prerelease"] != false) return null
     val version = (r["tag_name"] as? String)?.removePrefix("v")?.takeIf { numbers(it) != null } ?: return null
     val file = (r["assets"] as? List<*>)?.firstNotNullOfOrNull { a ->
-        (a as? Map<*, *>)?.takeIf { it["name"] == fileName(version) && it["state"] == "uploaded" }
+        (a as? Map<*, *>)?.takeIf { it["name"] == fileName(name, version) && it["state"] == "uploaded" }
     } ?: return null
     val bytes = (file["size"] as? Long)?.takeIf { it in 1..MAX_APP } ?: return null
     val sha256 = (file["digest"] as? String)?.removePrefix("sha256:")?.takeIf(SHA256::matches)
     return Release(version, bytes, sha256)
 }
 
-private fun fileName(version: String) = "TuneLink-$version.apk"
+private fun fileName(name: String, version: String) = "$name-$version.apk"
 
 /** Asks GitHub. The addresses are made here, never taken from an answer. */
 class Releases(
     private val list: String = "https://api.github.com/repos/SoggyBrisket/YT-DLP-TuneLink/releases?per_page=30",
     private val files: String = "$SOURCE/releases/download",
+    /** [PHONE_APP] or [WATCH_APP]. */
+    private val name: String = PHONE_APP,
 ) {
     /** Blocks. */
     fun newest(): Release? = open(list) { connection ->
@@ -67,7 +73,7 @@ class Releases(
             }
         }
         try {
-            newest(out.toString("UTF-8"))
+            newest(out.toString("UTF-8"), name)
         } catch (e: IllegalArgumentException) {
             throw IOException("GitHub's answer makes no sense", e)
         }
@@ -79,7 +85,7 @@ class Releases(
         val hash = MessageDigest.getInstance("SHA-256")
         var isDone = false
         try {
-            open("$files/v${release.version}/${fileName(release.version)}") { connection ->
+            open("$files/v${release.version}/${fileName(name, release.version)}") { connection ->
                 var total = 0L
                 connection.inputStream.use { input ->
                     to.outputStream().use { out ->

@@ -1,0 +1,79 @@
+package tunelink.watch.android
+
+import android.os.Bundle
+import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.abs
+import tunelink.ui.watch.LYRICS
+import tunelink.ui.watch.PAGES
+import tunelink.ui.watch.WatchRoot
+
+class WatchActivity : ComponentActivity() {
+    private val watch get() = application as WatchApplication
+    private var turned by mutableIntStateOf(0)
+
+    /** What the crown moved, short of a whole step. */
+    private var rest = 0f
+
+    @OptIn(ExperimentalFoundationApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val screen = windowManager.maximumWindowMetrics.bounds
+        setContent {
+            val pager = rememberPagerState { PAGES }
+            val view by watch.remote.state.collectAsState()
+            // Lyrics that go dark after a few seconds are no use. Everywhere else the watch sleeps as usual.
+            val stayOn = pager.currentPage == LYRICS && view.now?.isPlaying == true && view.words?.lyrics != null
+            LaunchedEffect(stayOn) {
+                if (stayOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            WatchRoot(watch.remote, remember { watch.updates }, BuildConfig.VERSION_NAME, pager, IntSize(screen.width(), screen.height()), turned)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        watch.isOnScreen.value = true
+        watch.remote.open()
+    }
+
+    override fun onStop() {
+        watch.remote.close()
+        watch.isOnScreen.value = false
+        super.onStop()
+    }
+
+    /** The crown is the volume on every page. */
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.action != MotionEvent.ACTION_SCROLL || !event.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
+            return super.dispatchGenericMotionEvent(event)
+        }
+        rest -= event.getAxisValue(MotionEvent.AXIS_SCROLL) * STEPS
+        if (abs(rest) >= 1) {
+            val steps = rest.toInt()
+            rest -= steps
+            if (watch.remote.turn(steps)) window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            if (watch.remote.state.value.now != null) turned++
+        }
+        return true
+    }
+
+    private companion object {
+        /** Steps of the volume for each notch of the crown. */
+        const val STEPS = 1f
+    }
+}

@@ -28,6 +28,15 @@ and an Android phone over Bluetooth.
   the PC, sync, copying and streaming, and updates from this page's releases. Tested against the PC's code
   on one machine, **not yet with a real phone, real Bluetooth or the real YouTube**. How to build it is in
   `android/README.md`.
+- Watch app for Wear OS, a remote control for the phone app: play, skip, like and dislike with the score, save, the crown
+  as the volume, and lyrics that follow the song. Tested on a virtual watch and against the phone app's code, **not yet with
+  a real watch**.
+
+## Put it on a watch
+
+Install TuneLink on the phone first. Then download `TuneLink-watch-install.bat` from the
+[releases](https://github.com/SoggyBrisket/YT-DLP-TuneLink/releases) on a Windows PC, open it, and follow what it says.
+The watch and the PC have to be on the same Wi-Fi. That is needed once: later the watch app offers new versions by itself.
 
 ## Run it on Windows
 

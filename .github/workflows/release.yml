@@ -38,20 +38,29 @@ jobs:
         env:
           TUNELINK_KEY_FILE: ${{ runner.temp }}/tunelink.p12
           TUNELINK_KEY_PASSWORD: ${{ secrets.TUNELINK_KEY_PASSWORD }}
-        run: ./gradlew --no-daemon --no-configuration-cache --console=plain :app:assembleRelease
+        run: ./gradlew --no-daemon --no-configuration-cache --console=plain :app:assembleRelease :watch:assembleRelease
       - name: Remove the key
         if: always()
         run: rm -f "$RUNNER_TEMP/tunelink.p12"
       - name: Check the signature
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
-          built=android/app/build/outputs/apk/release/app-release.apk
-          test -f "$built" || { echo "::error::There is no signed app."; exit 1; }
-          "${tools}apksigner" verify --print-certs "$built" # stops here if it is unsigned
-          unzip -tq "$built" tunelink/licences/LICENSE tunelink/licences/THIRD-PARTY.txt # both must be in the app
-          version=$("${tools}aapt2" dump badging "$built" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")
+          about() { "${tools}aapt2" dump badging "$1" | sed -n "s/^package: name='\([^']*\)'.* versionName='\([^']*\)'.*/\1 \2/p"; }
+          signer() { "${tools}apksigner" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1; }
+          phone=android/app/build/outputs/apk/release/app-release.apk
+          watch=android/watch/build/outputs/apk/release/watch-release.apk
+          for built in "$phone" "$watch"; do
+            test -f "$built" || { echo "::error::There is no signed $built."; exit 1; }
+            "${tools}apksigner" verify --print-certs "$built" # stops here if it is unsigned
+            unzip -tq "$built" tunelink/licences/LICENSE tunelink/licences/THIRD-PARTY.txt # both must be in the app
+          done
+          # The watch and the phone only talk if both of these are the same.
+          [ "$(about "$phone")" = "$(about "$watch")" ] || { echo "::error::The two apps have different ids or versions."; exit 1; }
+          [ -n "$(signer "$phone")" ] && [ "$(signer "$phone")" = "$(signer "$watch")" ] || { echo "::error::The two apps have different keys."; exit 1; }
+          version=$(about "$phone"); version=${version#* }
           [[ $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::Unexpected version '$version'."; exit 1; }
-          mv "$built" "TuneLink-$version.apk"
+          mv "$phone" "TuneLink-$version.apk"
+          mv "$watch" "TuneLink-watch-$version.apk"
       - uses: actions/upload-artifact@v7
         with:
           name: android
@@ -105,7 +114,8 @@ jobs:
         working-directory: files
         run: |
           ls -l
-          apk=$(ls TuneLink-*.apk); version=${apk#TuneLink-}; version=${version%.apk}
+          apk=$(ls TuneLink-[0-9]*.apk); version=${apk#TuneLink-}; version=${version%.apk}
+          test -f "TuneLink-watch-$version.apk" || { echo "::error::There is no watch app $version."; exit 1; }
           test -f "TuneLink-$version-setup.exe" || { echo "::error::The Android app is $version, the Windows app isn't."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Get what signs it
@@ -131,7 +141,9 @@ jobs:
         run: |
           printf '%s\n' \
             "- **Windows 10 or 11:** download \`TuneLink-$VERSION-setup.exe\` and open it." \
-            "- **Android 8 or newer:** download \`TuneLink-$VERSION.apk\` on the phone and open it." "" \
+            "- **Android 8 or newer:** download \`TuneLink-$VERSION.apk\` on the phone and open it." \
+            "- **Wear OS watch:** first the phone, then download \`TuneLink-watch-install.bat\` on a Windows PC and open it. Needed once." "" \
             "If you have 0.2.0 or newer, TuneLink offers this version by itself. The \`.sig\` file is for that." > ../notes.md
+          cp ../watch-install.bat TuneLink-watch-install.bat
           gh release create "v$VERSION" TuneLink-* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "TuneLink $VERSION" --notes-file ../notes.md

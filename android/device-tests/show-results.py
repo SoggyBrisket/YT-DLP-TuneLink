@@ -22,6 +22,6 @@ for path in sorted(out.rglob("*.png")):
 log = out / "logcat.txt"
 if log.exists():
     print("@@logcat")
-    words = ("AndroidRuntime", "tunelink", "TuneLink", "TestRunner", "FATAL", "python")
+    words = ("AndroidRuntime", "tunelink", "TuneLink", "TestRunner", "FATAL", "python", "GmsWear", "GmsClient", "WearableService", "PackageInstaller")
     lines = [x for x in log.read_text(errors="replace").splitlines() if any(w in x for w in words)]
     print("\n".join(lines[-600:]))

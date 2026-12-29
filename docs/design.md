@@ -107,6 +107,13 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
 - Half folded on a table (`FoldingFeature.State.HALF_OPENED`, horizontal fold): cover above the fold,
   controls below it. Never put a button on the fold.
 
+**Watch** (`docs/watch.md`). Round, 228 dp wide and scaled to other sizes, with three pages side by side and dots below:
+the player, the lyrics, and more. The player has title and artist, previous, play and next, then dislike, score and like;
+Save takes the place of dislike and score for a song that isn't saved. The ring around the edge is the position. The
+**crown is the volume on every page**, and shows it large for a moment. More has smart shuffle, repeat, up next (pressing it
+skips to it) and the app's version. Swiping right on the player closes the app, as everywhere on the watch. The screen
+stays on only while lyrics are followed. It uses the phone's theme, but Midnight for the light ones. The font size counts up to 1.15.
+
 ## How things behave
 
 - **Playing a song** in a list plays it, then the rest of that list. It ends smart shuffle. Songs that
