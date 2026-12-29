@@ -107,7 +107,8 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
 - `Extras` keeps covers, details and lyrics, and looks up what songs lack while the app is open or playing. The
   screens take saved covers from `LocalPictures`, as `file://` addresses.
 - The queue holds songs that aren't here yet. `SongDataSource` finds each one when the player opens it: on
-  this phone, on a connected PC, or on YouTube, which downloads it first.
+  this phone, on a connected PC, or on YouTube. From there it plays while
+  it arrives, into `PlayedSongs`, which keeps the last 15 and gives `Downloads` its copy when one is saved.
 - `Updates` asks GitHub for the releases at most every 6 hours, and takes the highest finished version with a
   file `TuneLink-<version>.apk`. Android then checks that it is this app, newer and signed with the same key.
   From Android 12 on it installs without another question, once the person allowed TuneLink to install apps.

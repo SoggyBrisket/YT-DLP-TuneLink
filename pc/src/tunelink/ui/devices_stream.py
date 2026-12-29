@@ -12,6 +12,7 @@ from tunelink.core.model import LocalFile
 from tunelink.link.manager import DeviceLink
 from tunelink.link.session import ProtocolError, RemoteError
 from tunelink.link.stream import StreamClosed
+from tunelink.media.played import Reading
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,11 @@ class RemoteAudio:
         self._disk = tempfile.TemporaryFile(prefix="tunelink-")
         self._thread = threading.Thread(target=self._fill, name="stream", daemon=True)
         self._thread.start()
+
+    @property
+    def is_complete(self) -> bool:
+        with self._changed:
+            return 0 not in self._have
 
     def read(self, offset: int, length: int) -> bytes:
         """Up to length bytes, or b"" at the end, after close() or when the link is lost."""
@@ -101,9 +107,10 @@ class RemoteAudio:
 
 
 class RemoteDevice(QIODevice):
-    """RemoteAudio in the form Qt's player reads. Qt calls readData on its own thread."""
+    """RemoteAudio, or a song from YouTube that is still arriving (played.Reading), in the form
+    Qt's player reads. Qt calls readData on its own thread."""
 
-    def __init__(self, audio: RemoteAudio, parent: QObject | None = None):
+    def __init__(self, audio: RemoteAudio | Reading, parent: QObject | None = None):
         super().__init__(parent)
         self.audio = audio
         self.open(QIODevice.OpenModeFlag.ReadOnly | QIODevice.OpenModeFlag.Unbuffered)

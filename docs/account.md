@@ -1,7 +1,8 @@
 # Signing in to YouTube
 
-Optional. Without it, search, downloads, playlists and syncing work as before. With it, TuneLink shows
-your own mixes and playlists, with YouTube Music and YouTube kept apart. It only reads: nothing in your
+Optional. Without it, search, downloads, playlists and syncing work, except for songs that YouTube gives only to
+someone who is signed in. With it, TuneLink gets those too, and shows your own mixes and playlists, with
+YouTube Music and YouTube kept apart. It only reads: nothing in your
 YouTube account is changed.
 
 ## Steps for the person
@@ -35,7 +36,7 @@ seconds.
 
 - yt-dlp's documentation warns that using an account with it can get the account banned, temporarily or
   permanently. TuneLink keeps this small by using the sign-in only when it is required (see below).
-  The risk isn't zero. A second Google account avoids it, but has its own mixes.
+  The risk isn't zero, and every song that is fetched with the account adds a little. A second Google account avoids it, but has its own mixes.
 - YouTube can end the sign-in at any time. TuneLink then says so, and you sign in again. How long
   the window's sign-in lasts isn't known yet: YouTube renews part of it in a browser every few minutes, and
   TuneLink doesn't. If it keeps ending, use Firefox.
@@ -46,7 +47,9 @@ seconds.
 
 | What you do | Is the sign-in used? |
 |---|---|
-| Start TuneLink, search, play, download, sync | Never |
+| Start TuneLink, search, sync | Never |
+| Play or download a song | YouTube is always asked without it first. Only if it answers that it wants a sign-in for that song, it is asked once more with it |
+| Download many songs together | Never. If YouTube wants a sign-in, the message says so, and the song can still be played or downloaded by itself |
 | Sign in | Once, to check it and get your name |
 | Open your YouTube Music or YouTube page | Only if the copy on this PC is over a day old, or missing |
 | Press Refresh there | Yes |
@@ -56,6 +59,11 @@ seconds.
 
 - Nothing happens at start or in the background.
 - If YouTube can't be reached or asks to slow down, TuneLink does not try again with the sign-in.
+- Songs use the sign-in one at a time, and at most 30 times in an hour. After that they wait, and the message
+  says for how long. The count starts again with the app.
+- **Use my account for songs that need a sign-in** in Settings switches it off for songs. It is on at first.
+- YouTube asks for a sign-in for songs with an age limit, for some private ones, and sometimes for every song,
+  when it isn't sure that a person is asking ("confirm you're not a bot").
 - Once the window's sign-in has ended, it is only tried again if you press Refresh.
 - Opening a page takes a few requests, because long lists arrive in parts.
 
@@ -69,8 +77,8 @@ seconds.
 | Read with | ytmusicapi | yt-dlp, `feed/playlists` and `feed/recommended` |
 
 YouTube and YouTube Music share playlists, so the same one can appear under both. A mix is endless, so
-TuneLink takes the first 50 songs. Songs you uploaded to YouTube Music yourself are listed, but can't be
-downloaded, because downloads don't use the account.
+TuneLink takes the first 50 songs. Songs you uploaded to YouTube Music yourself are listed, but may not
+download: that isn't tested.
 
 ## How it is protected (PC)
 
@@ -83,7 +91,9 @@ downloaded, because downloads don't use the account.
   through stdout, never through a file or a command line. It only opens Google's and YouTube's own addresses, and
   shows which one it is on. It closes without signing out, because that would end TuneLink's sign-in too.
 - `media/account.py` refuses any request with the sign-in that isn't on a short list of reading ones.
-- yt-dlp runs in `media/feed.py`, which gets the cookies through stdin, not a command line or a file.
+- yt-dlp runs in `media/feed.py` for lists and in `media/signed_in.py` for songs. Both get the cookies through
+  stdin, not a command line or a file. `media/fetch.py` has the rules for songs.
+- The log says why a song failed. Should a cookie ever stand in that text, it is taken out first.
 - Reading Firefox's sign-in makes a short-lived copy of its cookie file in the temporary folder (yt-dlp
   does this), which is deleted straight away.
 - Errors from ytmusicapi can contain whole answers, so only their type and place are logged.
@@ -95,7 +105,9 @@ in one helper process. It loads on Python 3.12 on Linux with only ytmusicapi, re
 
     account = Account(store, pages=pages_store, feed=feed_in_process)
 
-- `feed_in_process` runs yt-dlp inside the helper, so the cookies never touch a file or a second process.
+- `feed_in_process` runs yt-dlp inside the helper, so the cookies of a list never touch a file or a second process.
+- A song that needs the sign-in is fetched by `media/signed_in.py`, a second process of the app itself, so that it
+  can be stopped at once. It gets the cookies through stdin, as on the PC.
 - `store` keeps the sign-in: `load() -> bytes | None`, `save(bytes)`, `clear()` (see `SecretStore`).
   Encrypt with an Android Keystore key, in a file excluded from backup and device transfer
   (`dataExtractionRules`). `clear` deletes both. If it can't be opened, raise `secrets.Unreadable`.
@@ -128,7 +140,8 @@ documented, and not tested here. So each device signs in for itself, and the lin
 The parsing, storage and error handling are tested with made-up answers in YouTube's form, run through the real
 ytmusicapi and yt-dlp, and the PC's sign-in window with the real WebView2 and a made-up site
 (`pc/packaging/test_signin_window.py`). It has also been tried with a real account, past
-Google's recovery page. Not tried: reading a real Firefox, how YouTube answers an ended sign-in, how long a
+Google's recovery page. Not tried: fetching a song with a real
+account, reading a real Firefox, how YouTube answers an ended sign-in, how long a
 sign-in lasts, opening a YouTube mix, and signing in inside the phone's WebView.
 
 ## Check on the PC

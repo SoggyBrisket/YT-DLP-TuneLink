@@ -1,6 +1,8 @@
 package tunelink
 
+import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +27,7 @@ import tunelink.media.Extras
 import tunelink.media.YouTube
 import tunelink.play.Dealer
 import tunelink.play.Place
+import tunelink.play.PlayedSongs
 import tunelink.play.Player
 import tunelink.play.Songs
 import tunelink.update.Updates
@@ -49,18 +52,26 @@ class App(
         if (details) library.reload()
         devices.extrasFound()
     }
+
+    /** Songs that were played without being saved. */
+    val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played")) { track, folder, onProgress ->
+        youtube.fetchToPlay(track, folder, settings.accountForSongs.state.value, onProgress)
+    }
+    private val toSave = ConcurrentHashMap.newKeySet<String>()
     val downloads = Downloads(
         scope, youtube, audio, extras, onTurn = { track -> library.edit { addTrack(track) } },
-    ) {
+        mayUseAccount = { settings.accountForSongs.state.value }, played = played,
+    ) { track ->
         scope.launch {
             library.reload()
+            if (toSave.remove(track.id)) say("Saved “${track.title}” to your library")
             extras.refresh()
             devices.extrasFound()
         }
     }
     val devices: Devices =
         Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive)
-    val songs = Songs(audio, downloads, devices::remoteSong)
+    val songs = Songs(audio, downloads, played, devices::remoteSong)
     val dealer = Dealer(SmartShuffle(store), ::playable)
     val player: Player = makePlayer(this)
 
@@ -96,6 +107,16 @@ class App(
 
     fun start() {
         scope.launch {
+            player.state.map { it.track?.id.takeIf { _ -> it.isPlaying && !it.isWaiting } }.distinctUntilChanged()
+                .filterNotNull().collect { id ->
+                    withContext(Dispatchers.IO) { played.heard(id) }
+                    if (isUnsaved(id) && !settings.knowsAboutSaving.state.value && note.value == null) {
+                        settings.knowsAboutSaving.set(true)
+                        say("Songs you play are only kept for a while. Press Save to keep one.")
+                    }
+                }
+        }
+        scope.launch {
             player.state.map { it.track?.id }.distinctUntilChanged().filterNotNull().collect { id ->
                 recentNow.update { (listOf(id) + (it - id)).take(MAX_RECENT) }
                 settings.recent.set(recentNow.value.joinToString("\n"))
@@ -122,14 +143,33 @@ class App(
 
     // --- what the person does ------------------------------------------------------------------
 
+    /** It is only here for a while, because it was played. */
+    fun isUnsaved(trackId: String) = trackId in played.state.value && trackId !in library.view.value.here
+
+    /** Keeps a song that was played. */
+    fun save(track: Track) {
+        toSave += track.id
+        download(listOf(track))
+    }
+
+    /**
+     * What someone likes or puts into the library is saved if it is here anyway. So it never has to be
+     * fetched a second time.
+     */
+    private fun saveCopies(tracks: List<Track>) = tracks.filter { isUnsaved(it.id) }.forEach(downloads::start)
+
     /** Songs from a search can be played without keeping them in the library. */
-    fun keep(track: Track) = act { library.edit { addTrack(track) } }
+    fun keep(track: Track) = act {
+        library.edit { addTrack(track) }
+        saveCopies(listOf(track))
+    }
 
     fun vote(track: Track, like: Boolean) = act {
         library.edit {
             if (like) addTrack(track) // liking a song from a search keeps it
             if (like) like(track.id) else dislike(track.id)
         }
+        if (like) saveCopies(listOf(track))
         player.scoresChanged()
     }
 
@@ -140,6 +180,7 @@ class App(
 
     fun addToPlaylist(playlistId: String, name: String, tracks: List<Track>) = act {
         val added = library.edit { tracks.map { addToPlaylist(playlistId, it) } } ?: return@act
+        saveCopies(tracks)
         say("Added to $name") { act { library.edit { added.forEach(::removeItem) } } }
     }
 
@@ -148,6 +189,7 @@ class App(
             val id = createPlaylist(name)
             tracks.forEach { addToPlaylist(id, it) }
         }
+        saveCopies(tracks)
         say("Created “${name.trim()}”")
     }
 
@@ -211,14 +253,16 @@ class App(
         }
     }
 
-    /** Whether the song can play without a download. */
-    fun isReady(trackId: String) = trackId in library.view.value.here || devices.remoteSong(trackId) != null
+    /** Whether the song can play without asking YouTube. */
+    fun isReady(trackId: String) =
+        trackId in library.view.value.here || played.isHere(trackId) || devices.remoteSong(trackId) != null
 
     /** The size of all audio on this phone, and of what was played but is not in the library. */
     fun storage(): Storage {
         val kept = library.view.value.trackIds
         val files = store.files().mapNotNull { f -> audio.find(f.trackId)?.let { f.trackId to it.length() } }
-        return Storage(files.size, files.sumOf { it.second }, files.filter { it.first !in kept }.sumOf { it.second })
+        val (songs, bytes) = played.size()
+        return Storage(files.size, files.sumOf { it.second }, files.filter { it.first !in kept }.sumOf { it.second }, songs, bytes)
     }
 
     /** Deletes the audio of songs that aren't in the library. Only when the person asks. */
@@ -240,6 +284,6 @@ class App(
     }
 }
 
-class Storage(val songs: Int, val bytes: Long, val looseBytes: Long)
+class Storage(val songs: Int, val bytes: Long, val looseBytes: Long, val played: Int, val playedBytes: Long)
 
 class Note(val text: String, val undo: (() -> Unit)?)

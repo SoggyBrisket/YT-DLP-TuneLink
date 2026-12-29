@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -31,11 +32,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import tunelink.App
 import tunelink.core.Track
+import tunelink.media.Download
 import tunelink.play.PlayerState
 import tunelink.play.Repeat
 
@@ -128,6 +132,7 @@ fun MiniPlayer(app: App, onOpen: () -> Unit) {
         ) {
             Picture(pictureOf(track), track.id, Modifier.size(44.dp), Corners.row)
             TitleAndArtist(track, state.problem ?: track.artists.joinToString(", "), Modifier.weight(1f))
+            SaveButton(app, track, Modifier.padding(end = 8.dp))
             PlayButton(app, state, 40.dp)
             IconButton({ app.player.next() }) { Icon(Icons.Next, "Next song", tint = look.text) }
         }
@@ -155,6 +160,7 @@ fun PlayerBar(app: App, onOpen: () -> Unit) {
             Timeline(app, state, 24.dp)
         }
         Row(Modifier.weight(1f), Arrangement.End, Alignment.CenterVertically) {
+            SaveButton(app, track)
             Votes(app, state)
             IconButton(onOpen) { Icon(Icons.Expand, "Open the player", Modifier.size(20.dp), tint = look.muted) }
         }
@@ -172,6 +178,22 @@ private fun PlayButton(app: App, state: PlayerState, size: Dp) {
         }
         if (state.isWaiting) CircularProgressIndicator(Modifier.size(size + 6.dp), strokeWidth = 3.dp)
     }
+}
+
+/** Only for a song that would be gone again after a while. */
+@Composable
+private fun SaveButton(app: App, track: Track, modifier: Modifier = Modifier) {
+    val library by app.library.view.collectAsState()
+    val played by app.played.state.collectAsState()
+    val downloads by app.downloads.state.collectAsState()
+    if (track.id !in played || track.id in library.here) return
+    val isSaving = downloads[track.id].let { it is Download.Running || it == Download.Waiting }
+    OutlinedButton(
+        { app.save(track) }, modifier, enabled = !isSaving,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = look.accent, disabledContentColor = look.muted),
+        border = BorderStroke(1.dp, if (isSaving) look.line else look.accent),
+        contentPadding = PaddingValues(horizontal = 14.dp),
+    ) { Text(if (isSaving) "Saving…" else "Save", maxLines = 1, style = MaterialTheme.typography.labelLarge) }
 }
 
 /** Dislike, score and like of the playing song. */
@@ -363,7 +385,10 @@ fun NowPlaying(app: App, isWide: Boolean, safe: PaddingValues, onClose: () -> Un
                 val rest = @Composable { modifier: Modifier ->
                     Column(modifier.padding(horizontal = 28.dp), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) {
                         Names(app, state)
-                        Votes(app, state, Modifier.padding(top = 4.dp))
+                        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SaveButton(app, track, Modifier.padding(end = 8.dp))
+                            Votes(app, state)
+                        }
                         Timeline(app, state, 48.dp)
                         Controls(app, state, Modifier.widthIn(max = 420.dp).padding(bottom = 20.dp), 68.dp)
                     }

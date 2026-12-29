@@ -154,6 +154,8 @@ neighbours. Two devices can pick the same rank; order those by item id. See `cor
 
 ## Kept on one device only
 
+Songs that were only played, up to 15 (`docs/design.md`): they have no record at all until they are saved.
+
 Audio files (path, size, SHA-256, type) and paired devices. Files are named by a hash of the track id.
 
 Covers and lyrics are kept the same way, by track id. They are not records: version 0.1.0 refuses a whole

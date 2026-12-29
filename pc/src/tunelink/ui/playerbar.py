@@ -159,6 +159,10 @@ class PlayerBar(QFrame):
         self.score.setToolTip("Score, from −100 to 100")
         self.like.clicked.connect(lambda: self._vote(True))
         self.dislike.clicked.connect(lambda: self._vote(False))
+        self.save = QPushButton("Save")
+        role(self.save, "save")
+        self.save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save.clicked.connect(self._save)
         left = QWidget()
         row = QHBoxLayout(left)
         row.setContentsMargins(0, 0, 0, 0)
@@ -166,7 +170,7 @@ class PlayerBar(QFrame):
         row.addWidget(self.picture)
         row.addSpacing(8)
         row.addLayout(words, 1)
-        for w in (self.like, self.score, self.dislike):
+        for w in (self.save, self.like, self.score, self.dislike):
             row.addWidget(w)
 
         self.shuffle = IconButton("shuffle", "Smart shuffle")
@@ -262,6 +266,25 @@ class PlayerBar(QFrame):
         if self._app.player.track:
             self._app.open("playing", "lyrics")
 
+    def _save(self) -> None:
+        if track := self._app.player.track:
+            self._app.save(track)
+
+    def _show_save(self, track: Track | None) -> None:
+        """Only for a song that would be gone again after a while."""
+        unsaved = track is not None and self._app.is_unsaved(track)
+        self.save.setVisible(unsaved)
+        # Only songs in the library have a score, so there is room for the title instead.
+        scored = not unsaved or self._app.store.track(track.id) is not None
+        self.score.setVisible(scored)
+        self.dislike.setVisible(scored)
+        saving = track is not None and self._app.downloads.is_running(track.id)
+        self.save.setEnabled(not saving)
+        self.save.setText("Saving…" if saving else "Save")
+        name = "Saving this song" if saving else "Save this song to your library"
+        self.save.setToolTip(name)
+        self.save.setAccessibleName(name)
+
     def _vote(self, like: bool) -> None:
         if track := self._app.player.track:
             self._app.vote([track], like)
@@ -291,6 +314,7 @@ class PlayerBar(QFrame):
         self.shuffle.setChecked(player.shuffling)
         self.repeat.setChecked(player.repeat is not Repeat.OFF)
         self.repeat.set_label(player.repeat.value)
+        self._show_save(track)
         if track is None:
             self.picture.show_picture(None, "")
             self.title.setText("Nothing playing")
@@ -299,7 +323,11 @@ class PlayerBar(QFrame):
             return
         self.picture.show_picture(track_picture(track), track.id)
         self.title.setText(track.title)
-        self.artist.setText("Getting the song…" if player.loading else ", ".join(track.artists))
+        self.artist.setText(
+            "Getting the song…" if player.loading
+            else "Waiting for the rest of the song…" if player.stalled
+            else ", ".join(track.artists)
+        )  # fmt: skip
         self.score.setText(signed(self._app.store.score(track.id)))
 
     def _moved(self, ms: int, length: int) -> None:

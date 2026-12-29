@@ -80,9 +80,21 @@ interface YouTube {
 
     /**
      * Downloads into [folder], and looks for the song's cover, details and lyrics meanwhile. An m4a file has
-     * them inside. [lrclib]: whether that site may be asked too.
+     * them inside. [lrclib]: whether that site may be asked too. YouTube is asked as a guest first. Only if it
+     * wants a sign-in for the song and [account] allows it, the sign-in is used for it, and never for one of
+     * [many] songs. Throws [Refused] if there is no point in asking for the next song. [have] is the song's
+     * sound in that folder, if it was just played. Then YouTube isn't asked for it again.
      */
-    suspend fun download(track: Track, folder: File, lrclib: Boolean, onProgress: (Long, Long?) -> Unit): Downloaded
+    suspend fun download(
+        track: Track, folder: File, lrclib: Boolean, account: Boolean, many: Boolean, have: File? = null,
+        onProgress: (Long, Long?) -> Unit,
+    ): Downloaded
+
+    /**
+     * Only the sound, for playing. The file in [folder] can be read while it grows, and its full size is only
+     * told if YouTube said it. By the same rules as [download].
+     */
+    suspend fun fetchToPlay(track: Track, folder: File, account: Boolean, onProgress: (Long, Long?) -> Unit): File
 
     /** Looks for what the song lacks: names from [Extras]. Never uses the sign-in. */
     suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found
@@ -147,11 +159,20 @@ class HelperYouTube(private val helper: Helper) : YouTube {
     }
 
     override suspend fun download(
-        track: Track, folder: File, lrclib: Boolean, onProgress: (Long, Long?) -> Unit,
+        track: Track, folder: File, lrclib: Boolean, account: Boolean, many: Boolean, have: File?,
+        onProgress: (Long, Long?) -> Unit,
     ): Downloaded {
-        val args = arrayOf("track" to fields(track), "folder" to folder.path, "lrclib" to lrclib)
+        val args = arrayOf(
+            "track" to fields(track), "folder" to folder.path, "lrclib" to lrclib, "account" to account, "many" to many,
+            "have" to have?.path,
+        )
         val r = helper.ask("download", *args, settle = true, onProgress = onProgress).asObject()!!
         return Downloaded(File(r["path"] as String), r["mime"] as String, r["extras"].asObject()?.let(::found))
+    }
+
+    override suspend fun fetchToPlay(track: Track, folder: File, account: Boolean, onProgress: (Long, Long?) -> Unit): File {
+        val args = arrayOf("track" to fields(track), "folder" to folder.path, "account" to account)
+        return File(helper.ask("play", *args, settle = true, onProgress = onProgress).asObject()!!["path"] as String)
     }
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =

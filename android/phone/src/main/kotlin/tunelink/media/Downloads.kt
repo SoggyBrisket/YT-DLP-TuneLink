@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import tunelink.core.AudioFolder
 import tunelink.core.Track
+import tunelink.play.PlayedSongs
 
 sealed interface Download {
     data object Waiting : Download
@@ -40,7 +41,8 @@ data class Batch(val total: Int, val done: Int = 0, val failed: List<Track> = em
  * Fetches songs from YouTube into the audio folder, two at a time.
  *
  * Many songs together go into a queue instead. YouTube refuses guests who ask for some 300 songs in an
- * hour, so the queue takes one at a time and rests in between, as yt-dlp's wiki advises.
+ * hour, so the queue takes one at a time and rests in between, as yt-dlp's wiki advises. It
+ * never uses the person's account, and stops when YouTube refuses.
  */
 class Downloads(
     private val scope: CoroutineScope,
@@ -50,6 +52,10 @@ class Downloads(
     private val restMillis: LongRange = 5000L..8000L,
     /** The turn of a song from the queue has come. */
     private val onTurn: suspend (Track) -> Unit = {},
+    /** Whether a song that isn't from the queue may use the person's account if YouTube asks for that. */
+    private val mayUseAccount: () -> Boolean = { true },
+    /** Songs that were just played. Saving one uses that copy. */
+    private val played: PlayedSongs? = null,
     /** A song has arrived. */
     private val onDone: (Track) -> Unit,
 ) {
@@ -70,9 +76,11 @@ class Downloads(
     val batch: StateFlow<Batch?> = batchNow.asStateFlow()
 
     /** Starts the download, or joins the one that is running. Await it for the file. */
-    fun start(track: Track): Deferred<File> = synchronized(jobs) {
+    fun start(track: Track): Deferred<File> = start(track, many = false)
+
+    private fun start(track: Track, many: Boolean): Deferred<File> = synchronized(jobs) {
         if (waiting.remove(track.id) != null) count(total = -1) // it is wanted now, so it leaves the queue
-        jobs[track.id]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) { fetch(track) }.also { job ->
+        jobs[track.id]?.takeIf { it.isActive } ?: scope.async(start = CoroutineStart.LAZY) { fetch(track, many) }.also { job ->
             jobs[track.id] = job
             states.update { it + (track.id to Download.Waiting) }
             job.invokeOnCompletion { problem ->
@@ -85,6 +93,9 @@ class Downloads(
             job.start()
         }
     }
+
+    /** The download of this song, if it is running now. */
+    fun running(trackId: String): Deferred<File>? = synchronized(jobs) { jobs[trackId]?.takeIf { it.isActive } }
 
     /** Stops the download, or clears a failed one away. */
     fun cancel(trackId: String) {
@@ -140,7 +151,7 @@ class Downloads(
             var problem: Exception? = null
             try {
                 onTurn(track)
-                start(track).await()
+                start(track, many = true).await()
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 problem = e
@@ -155,9 +166,7 @@ class Downloads(
                 }
                 failedInARow = if (problem == null) 0 else if (problem is CancellationException) failedInARow else failedInARow + 1
                 val why = problem?.message.orEmpty()
-                if (REFUSED.any { it in why.lowercase() }) {
-                    return end("YouTube refuses more downloads for now. ${doneText()} Try the others again in an hour.")
-                }
+                if (problem is Refused) return end("Stopped. $why ${doneText()}")
                 if (failedInARow == MAX_FAILED) {
                     return end("Stopped after $MAX_FAILED songs in a row that couldn't be downloaded: $why. ${doneText()}")
                 }
@@ -193,7 +202,7 @@ class Downloads(
         audio.root.listFiles { f -> f.name.startsWith(PREFIX) }?.forEach { it.deleteRecursively() }
     }
 
-    private suspend fun fetch(track: Track): File {
+    private suspend fun fetch(track: Track, many: Boolean): File {
         try {
             audio.find(track.id)?.let { return it }
             if (track.videoId == null) throw MediaFailed("Only songs from YouTube can be downloaded.")
@@ -203,9 +212,9 @@ class Downloads(
                 val folder = File(audio.root, PREFIX + UUID.randomUUID())
                 try {
                     if (!folder.mkdirs()) throw MediaFailed("There is no room to download this song.")
-                    val new = youtube.download(track, folder, extras.usesLrclib) { done, total ->
-                        show(track.id, Download.Running(done, total))
-                    }
+                    val onProgress = { done: Long, total: Long? -> show(track.id, Download.Running(done, total)) }
+                    val have = played?.copyTo(track.id, folder, onProgress)
+                    val new = youtube.download(track, folder, extras.usesLrclib, mayUseAccount(), many, have, onProgress)
                     runInterruptible(Dispatchers.IO) {
                         audio.adopt(track.id, new.file, new.mime)
                         new.extras?.let(extras::keep)
@@ -228,6 +237,5 @@ class Downloads(
     private companion object {
         const val PREFIX = ".download-"
         const val MAX_FAILED = 5
-        val REFUSED = listOf("rate-limited", "not a bot", "too many requests")
     }
 }

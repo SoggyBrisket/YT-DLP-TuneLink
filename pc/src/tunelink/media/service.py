@@ -19,7 +19,9 @@ from tunelink.core.store import Store
 
 from .covers import CoverFolder
 from .extras import Extras
+from .fetch import Fetcher
 from .finder import Found
+from .played import PlayedSongs
 from .tags import write_tags
 from .ytdlp import Progress, YtDlp, track_from_entry
 
@@ -87,15 +89,24 @@ class MediaService:
         ytdlp: YtDlp | None = None,
         ytmusic: Any = None,
         extras: Extras | None = None,
+        fetcher: Fetcher | None = None,
     ):
         self._media = media
         self.extras = extras or (Extras(media.store, media.covers) if media else None)
         self._ytdlp = ytdlp or YtDlp()
+        self.fetcher = fetcher or Fetcher(self._ytdlp)
         self._ytmusic = ytmusic
+        self.played = (
+            PlayedSongs(media.root.parent / "played", self.fetch_to_play) if media else None
+        )
 
     def stop(self) -> None:
         """End running searches and downloads, for when the app closes."""
+        if self.played:
+            self.played.stop()
         self._ytdlp.stop()
+        if self.played:
+            self.played.join()
 
     def search(self, query: str, source: Source, limit: int = 20) -> list[Track]:
         query = query.strip()
@@ -121,20 +132,35 @@ class MediaService:
         found = self._ytmusic.search(query, filter="songs", limit=limit)
         return [t for t in map(track_from_music, found[:limit]) if t]
 
+    def fetch_to_play(
+        self, track: Track, folder: Path, on_progress: Progress, cancel: threading.Event
+    ) -> Path:
+        """For `played`, which keeps the file for a while. Asks YouTube by the same rules."""
+        return self.fetcher.download_audio(
+            watch_url(track.video_id), folder, on_progress, cancel, live=True
+        )
+
     def download(
         self,
         track: Track,
         on_progress: Progress | None = None,
         cancel: threading.Event | None = None,
+        *,
+        many: bool = False,
     ) -> LocalFile:
+        """Saves the song. If it was just played, that copy is used and YouTube isn't asked.
+        `many`: the song is one of a long list, for which the account is never used."""
         if track.video_id is None:
             raise ValueError("only YouTube tracks can be downloaded")
         # Same disk as the library, so the last step is a rename and never half a file.
         folder = Path(tempfile.mkdtemp(prefix=".download-", dir=self._media.root))
         try:
             path, _ = download_with(
-                lambda: self._ytdlp.download_audio(
-                    watch_url(track.video_id), folder, on_progress, cancel
+                lambda: (
+                    self.played.copy_to(track.id, folder, on_progress, cancel)
+                    or self.fetcher.download_audio(
+                        watch_url(track.video_id), folder, on_progress, cancel, many=many
+                    )
                 ),
                 lambda: self._extras_of(track),
             )

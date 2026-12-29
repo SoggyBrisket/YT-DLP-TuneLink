@@ -111,6 +111,40 @@ class AppTest {
         waitFor("silence") { !app.player.state.value.isPlaying }
     }
 
+    /** Everything is real except yt-dlp. Its stand-in writes a tone of 40 seconds, and rests after the first 8. */
+    @Test fun playsASongWhileItArrivesAndSavesIt() {
+        runBlocking { app.youtube.account() } // starts the helper, which unpacks yt-dlp
+        val ytdlp = rule.activity.noBackupFilesDir.walk().first { it.isFile && it.name == "yt-dlp" }
+        val real = ytdlp.readBytes()
+        val tone = File(rule.activity.cacheDir, "tone").also { writeTone(it, 330.0, seconds = 40) }
+        val track = Track("yt:p%010d".format(System.nanoTime() / 1000 % 10_000_000_000), "Half here", listOf("Mira Vale"), null, 40_000)
+        fun hears() = app.player.state.value.let { it.track?.id == track.id && it.isPlaying && !it.isWaiting }
+        try {
+            shell("svc wifi disable")
+            shell("svc data disable")
+            ytdlp.writeText(SLOW_YTDLP.replace("TONE", tone.path))
+            rule.runOnUiThread { app.player.play(listOf(track), 0, Place("x", "Search")) }
+            waitQuietly("its start") { hears() }
+            assertTrue("it plays before all of it is here", !app.played.isHere(track.id))
+            picture("unsaved")
+            rule.runOnUiThread { app.player.seekTo(30_000) }
+            waitQuietly("the rest") { app.played.isHere(track.id) }
+            waitQuietly("the place that wasn't here yet") { hears() && rule.runOnUiThread<Long> { app.player.positionMs } >= 30_000 }
+            assertNull("playing isn't saving", app.audio.find(track.id))
+
+            ytdlp.writeText("raise SystemExit(1)") // saving must not ask again
+            app.save(track)
+            waitQuietly("the saved song") { app.audio.find(track.id) != null }
+            waitFor("the library") { !app.isUnsaved(track.id) && app.library.view.value.tracks.any { it.id == track.id } }
+        } finally {
+            ytdlp.writeBytes(real)
+            shell("svc wifi enable")
+            shell("svc data enable")
+            rule.runOnUiThread { if (app.player.state.value.isPlaying) app.player.toggle() }
+            runBlocking { app.library.edit { removeTrack(track.id) } } // other tests count the songs
+        }
+    }
+
     @Test fun smartShuffleGoesOnByItself() {
         addSongs()
         rule.runOnUiThread { app.player.playSmart(Place.LIBRARY) }
@@ -238,6 +272,18 @@ class AppTest {
 
     private companion object {
         val TITLES = listOf("Paper Lanterns", "Glass Orchard", "Copper Wires", "Tangerine Sky", "Saltwater Radio", "Slow Tide")
+
+        val SLOW_YTDLP = """
+            import sys, time
+            data = open("TONE", "rb").read()
+            out = open(sys.argv[sys.argv.index("-o") + 1].replace("%(ext)s", "m4a"), "wb", buffering=0)
+            first = len(data) // 5
+            out.write(data[:first])
+            print("TUNELINK", first, len(data), flush=True)
+            time.sleep(12)
+            out.write(data[first:])
+            print("TUNELINK", len(data), len(data), flush=True)
+        """.trimIndent()
 
         val FAKE_YTDLP = """
             import sys, time

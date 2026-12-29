@@ -77,7 +77,7 @@ the phone.
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
 | Settings | Theme, YouTube account, Playback, Storage, About with app updates and licences |
-| Now playing | Large cover, title, artist, where it plays from, what is up next or the lyrics |
+| Now playing | Large cover, title, artist, Save for a song that isn't saved, where it plays from, what is up next or the lyrics |
 
 **Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
 again only when the page is opened with a copy over a day old, or on Refresh, which the account's own playlists
@@ -110,8 +110,21 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
 ## How things behave
 
 - **Playing a song** in a list plays it, then the rest of that list. It ends smart shuffle. Songs that
-  aren't here are downloaded when the queue reaches them, the next one from halfway through the song before
-  it. With *Download songs when the queue reaches them* off, they are skipped.
+  aren't here come from YouTube when the queue reaches them, the next one at the earliest from halfway through
+  the song before it, and only once that one is all here. With *Play songs from YouTube when the queue reaches
+  them* off, they are skipped.
+- **Playing isn't downloading.** A song starts as soon as its first part is here, and the rest keeps coming.
+  Going to a place that hasn't arrived waits for it. The last 15 songs stay on the device for a while, so
+  playing or saving one again doesn't ask YouTube twice; the oldest goes first, and never one that plays, comes
+  next or is being saved. They aren't in the library, don't sync, and paired devices don't see them. Home shows
+  them under Recently played. Settings says how much room they take and can clear them.
+- **Save** stands in the player while such a song plays. It puts the song into the library with the copy that is
+  here, and then the cover, details and lyrics as for any download. Liking it, or adding it to the library or a
+  playlist, saves it too. The first time, a message explains this, once.
+- **Skipping** fast fetches only the song where it stops: after another one it waits 0.8 seconds. A song that
+  nobody waits for any more is stopped. One is fetched for playing at a time.
+- **When the connection breaks** while a song arrives, what is here plays to its end. Then the song stays, and
+  Play goes on at the same place.
 - **A song that can't be got**: if the queue came to it, say so and go on; after 3 in a row, stop and say
   that. If the person chose the song, stay on it, so that Play tries again.
 - **Download all songs** never starts before the person has seen the list. The same song on several albums is
@@ -121,7 +134,9 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
 - **Many downloads**, more than 3 songs at once, go one after the other with 5 to 8 seconds between them,
   because YouTube refuses guests after some 300 songs in an hour (yt-dlp's wiki). A song that is played doesn't
   wait for them. A song joins the library when its turn comes. One that fails doesn't stop the rest; 5 in a row,
-  or YouTube refusing, does. "Downloading song 12 of 84" with Stop stands on the library, playlists, albums and
+  or YouTube refusing, does. The account is never used for them. A song that is played or downloaded by itself
+  may use it if YouTube asks for a sign-in (`docs/account.md`). When YouTube refuses, the player stops too,
+  instead of asking for the next song, and if a sign-in would help, the message has a **Sign in** button (PC). "Downloading song 12 of 84" with Stop stands on the library, playlists, albums and
   artists, and afterwards how it went, until OK. After the app was closed, Download all songs goes on
   with what is missing.
 - **The queue**: songs added by hand go first, then the list goes on where it was.
@@ -136,7 +151,8 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
   its selection. A part that fails says so and leaves the others.
 - **Empty and failed pages** say why in a sentence, and offer the one thing that helps.
 - **Pictures** come only over https from ytimg.com, ggpht.com and googleusercontent.com, because a paired
-  device can send any address. Never wait for them. A cover saved on the device is used first. The PC keeps 100 MB on disk and 64 MB in memory.
+  device can send any address. Never wait for them. A cover saved on the device is used first. The others take
+  1 GB on disk, or what the person chose in Settings, up to no limit; the oldest go first. The PC keeps 64 MB in memory.
 - **Lyrics** open with the lyrics button of the player. On the PC they share the place of the queue in Now
   playing; on the phone they take the place of the cover. With times, the line being sung is in Text and the
   others in Muted, it stays in the middle, and pressing a line plays from there. After scrolling by hand, wait

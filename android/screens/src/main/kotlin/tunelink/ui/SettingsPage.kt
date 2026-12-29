@@ -3,6 +3,7 @@ package tunelink.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +49,7 @@ import tunelink.App
 import tunelink.Storage
 import tunelink.media.AccountInfo
 import tunelink.media.MediaFailed
+import tunelink.play.PlayedSongs
 
 @Composable
 fun SettingsPage(app: App, nav: Nav) {
@@ -74,7 +77,7 @@ fun SettingsPage(app: App, nav: Nav) {
             item {
                 Panel {
                     Toggle(
-                        "Download songs when the queue reaches them",
+                        "Play songs from YouTube when the queue reaches them",
                         "Off, songs that aren't on this phone or a connected PC are skipped.", inTurn,
                     ) { app.settings.downloadInTurn.set(it) }
                     Toggle(
@@ -172,20 +175,42 @@ private fun Swatch(name: String, looks: List<Look>, isOn: Boolean, onChoose: () 
 @Composable
 private fun StoragePanel(app: App) {
     val library by app.library.view.collectAsState()
-    val storage by produceState<Storage?>(null, library) { value = withContext(Dispatchers.IO) { app.storage() } }
+    val played by app.played.state.collectAsState()
+    val storage by produceState<Storage?>(null, library, played) { value = withContext(Dispatchers.IO) { app.storage() } }
+    val space by app.settings.pictureSpace.state.collectAsState()
     val s = storage
     Panel {
         if (s == null) return@Panel Text("One moment", color = look.muted)
         Text("${songsText(s.songs)} on this phone, ${sizeText(s.bytes)}", style = MaterialTheme.typography.bodyLarge, color = look.text)
         if (s.looseBytes > 0) {
             Text(
-                "${sizeText(s.looseBytes)} of that is from songs you played without adding them to your library.",
+                "${sizeText(s.looseBytes)} of that is from songs that aren't in your library.",
                 style = MaterialTheme.typography.bodySmall, color = look.muted,
             )
             PanelButton("Delete those songs") { app.clearLoose() }
         }
+        Text("${songsText(s.played)} played but not saved, ${sizeText(s.playedBytes)}", style = MaterialTheme.typography.bodyLarge, color = look.text)
+        Text(
+            "The last ${PlayedSongs.KEEP} songs you played without saving stay here for a while, so that playing them again " +
+                "or saving them doesn't load them twice. They aren't in your library and don't go to your PC.",
+            style = MaterialTheme.typography.bodySmall, color = look.muted,
+        )
+        if (s.played > 0) PanelButton("Clear played songs") { app.scope.launch(Dispatchers.IO) { app.played.clear() } }
+        Text("Space for pictures", style = MaterialTheme.typography.bodyLarge, color = look.text)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((name, bytes) in PICTURE_SPACE) Chip(name, space == bytes) { app.settings.pictureSpace.set(bytes) }
+        }
+        Text(
+            "Pictures from searches and pages are kept so that they show at once. When the space is full, the oldest " +
+                "go. Covers of songs in your library are kept with the songs and never removed for this. A new " +
+                "choice counts from the next start of TuneLink.",
+            style = MaterialTheme.typography.bodySmall, color = look.muted,
+        )
     }
 }
+
+private val PICTURE_SPACE =
+    listOf("250 MB" to 250_000_000L, "1 GB" to 1_000_000_000L, "5 GB" to 5_000_000_000L, "No limit" to 0L)
 
 fun sizeText(bytes: Long) = when {
     bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
@@ -195,6 +220,7 @@ fun sizeText(bytes: Long) = when {
 @Composable
 private fun AccountPanel(app: App, nav: Nav) {
     val account by app.account.collectAsState()
+    val forSongs by app.settings.accountForSongs.state.collectAsState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { app.lookAtAccount() }
     Panel {
@@ -203,6 +229,13 @@ private fun AccountPanel(app: App, nav: Nav) {
             null -> Text("One moment", color = look.muted)
             AccountInfo.State.SIGNED_IN -> {
                 Text("Signed in as ${a.name ?: "you"}", style = MaterialTheme.typography.bodyLarge, color = look.text)
+                Toggle(
+                    "Use my account for songs that need a sign-in",
+                    "YouTube refuses some songs without a sign-in. TuneLink then asks once more with your account, for that " +
+                        "song only, at most 30 times an hour. It never does this for many songs at once. Each time adds a " +
+                        "little to the risk that YouTube blocks your account. Off, those songs can't be played or downloaded.",
+                    forSongs,
+                ) { app.settings.accountForSongs.set(it) }
                 PanelButton("Sign out") {
                     scope.launch {
                         try {
@@ -272,6 +305,6 @@ fun SignInPage(app: App, nav: Nav) {
 
 private val RISKS = listOf(
     "YouTube doesn't offer a sign-in for apps like this one. Using an account this way can get it blocked, for a while or for good.",
-    "TuneLink keeps that risk small. It only reads your pages, and downloads never use your account. A second Google account avoids the risk, but has its own mixes.",
+    "TuneLink keeps that risk small. It only reads your pages, and uses your account for a song only if YouTube won't give it to you without a sign-in. A second Google account avoids the risk, but has its own mixes.",
     "The sign-in stays on this phone, encrypted. It never goes to your PC.",
 )

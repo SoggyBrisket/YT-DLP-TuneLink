@@ -19,6 +19,9 @@ open class MediaFailed(message: String) : IOException(message)
 /** YouTube no longer accepts the sign-in. */
 class SignInExpired(message: String) : MediaFailed(message)
 
+/** YouTube refuses this song and would refuse the next one too, so stop asking. */
+class Refused(message: String) : MediaFailed(message)
+
 /**
  * The Python program behind search, downloads and the account pages: android/python/phone_helper.py.
  * It starts at the first question and again if it ended.
@@ -145,6 +148,7 @@ class Helper(
             progress != null -> question.onProgress(progress[0] as Long, progress[1] as Long?)
             error == null -> question.answer.complete(m["result"])
             m["kind"] == "expired" -> question.answer.completeExceptionally(SignInExpired(error))
+            m["kind"] == "refused" -> question.answer.completeExceptionally(Refused(error))
             else -> question.answer.completeExceptionally(MediaFailed(error))
         }
     }

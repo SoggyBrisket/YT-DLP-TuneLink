@@ -3,6 +3,10 @@ package tunelink.android
 import android.app.Application
 import android.content.Intent
 import android.os.Build
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +64,12 @@ class TuneLinkApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        SingletonImageLoader.setSafe { context ->
+            val most = settings.pictureSpace.state.value.takeIf { it > 0 } ?: Long.MAX_VALUE
+            // The folder that Coil uses by itself, which earlier versions of the app left to it.
+            val cache = DiskCache.Builder().directory(context.cacheDir.resolve("coil3_disk_cache")).maxSizeBytes(most)
+            ImageLoader.Builder(context).diskCache { cache.build() }.build()
+        }
         scope.launch(Dispatchers.IO) {
             val store = Store(AndroidDatabase(this@TuneLinkApplication))
             val audio = AudioFolder(File(filesDir, "audio"), store)

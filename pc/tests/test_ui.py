@@ -18,7 +18,9 @@ from tunelink.link.manager import LinkManager
 from tunelink.media.account import AccountError, SignInCancelled
 from tunelink.media.pages import Card, Kind, Page, Shelf
 from tunelink.media.service import MediaFolder, MediaService, Source
+from tunelink.media.ytdlp import YtDlpError
 from tunelink.ui import downloads as downloads_module
+from tunelink.ui.cards import TileButton
 from tunelink.ui.controller import Route
 from tunelink.ui.pages import BatchLine, updated_text
 from tunelink.ui.player import Origin, Repeat
@@ -47,7 +49,7 @@ class FakeService(MediaService):
         self.asked = query
         return FOUND if source is Source.YOUTUBE_MUSIC else [VIDEO]
 
-    def download(self, track, on_progress=None, cancel=None):
+    def download(self, track, on_progress=None, cancel=None, *, many=False):
         if self.error:
             raise self.error
         if track.id in self.broken:
@@ -57,6 +59,16 @@ class FakeService(MediaService):
         source = self._media.root / f"incoming-{track.video_id}"
         source.write_bytes(b"not really audio")
         return self._media.adopt(track.id, source, "audio/mp4")
+
+    def fetch_to_play(self, track, folder, on_progress, cancel):
+        self.fetched = [*getattr(self, "fetched", []), track.id]
+        if self.error:
+            raise self.error
+        if track.id in self.broken:
+            raise RuntimeError("the video was removed")
+        path = folder / "audio.m4a"
+        path.write_bytes(b"not really audio")
+        return path
 
 
 class FakeCatalog:
@@ -235,11 +247,11 @@ def test_deleting_a_playlist_leaves_its_page_and_can_be_undone(app, window):
     window.app.store.add_to_playlist(id, FOUND[0])
     window.open(Route("playlist", id))
     window.app.delete_playlist(id)
-    assert playlists(window) == [] and window.undo.isVisible()
+    assert playlists(window) == [] and window.action.isVisible()
     assert window.route.page == "home"
-    window.undo.click()
+    window.action.click()
     assert window.app.store.playlists()[0].track_count == 1
-    assert playlists(window) == ["Mix"] and not window.undo.isVisible()
+    assert playlists(window) == ["Mix"] and not window.action.isVisible()
 
 
 def test_undoing_a_library_removal_restores_the_song(app, window):
@@ -249,7 +261,7 @@ def test_undoing_a_library_removal_restores_the_song(app, window):
     table.selectRow(0)
     table.remove_selected()
     assert titles(table) == []
-    window.undo.click()
+    window.action.click()
     assert titles(table) == ["First song"]
     assert window.app.store.playlists()[0].track_count == 1
 
@@ -560,7 +572,7 @@ def test_downloading_an_album_after_removing_a_song(app, window, at_once):
     assert titles(page.table) == ["First song", "Third song"]
     page.table.selectRow(0)
     page.table.remove_selected()
-    window.undo.click()
+    window.action.click()
     assert titles(page.table) == ["First song", "Third song"]
     assert page.get.text() == "Download 2 songs"
     page.get.click()
@@ -585,15 +597,70 @@ def test_one_song_that_fails_does_not_stop_the_others(app, window, at_once):
 
 
 def test_the_queue_stops_when_youtube_refuses(app, window, at_once):
-    window.app.service.error = RuntimeError("This session has been rate-limited by YouTube")
+    window.app.service.error = YtDlpError("Too many. Try again in an hour.", refused=True)
     window.app.download_in_turn([other(n) for n in range(4)])
     wait_for(app, lambda: window.app.downloads.batch.ended)
     batch = window.app.downloads.batch
-    assert batch.ended.startswith("YouTube refuses") and len(batch.failed) == 1
+    assert (
+        batch.ended.startswith("Stopped. Too many. Try again in an hour. 0 of 4")
+        and len(batch.failed) == 1
+    )
     window.app.service.error = RuntimeError("broken")
     window.app.download_in_turn([other(n) for n in range(9)])
     wait_for(app, lambda: window.app.downloads.batch.ended)
     assert len(window.app.downloads.batch.failed) == 5
+
+
+def test_a_song_that_needs_a_sign_in_offers_it(app, window):
+    text = "YouTube asks for a sign-in. You can sign in under Settings."
+    window.app.service.error = YtDlpError(text, refused=True, sign_in=True)
+    window.app.play_all([other(n) for n in range(3)], 0, Origin("x"))
+    wait_for(app, lambda: window.action.isVisible())
+    shown = f"Couldn't get “{other(0).title}”: {text}"
+    assert (window.action.text(), window.message.text()) == ("Sign in", shown)
+    assert window.app.player.track == other(0) and not window.app.player.loading
+    window.action.click()
+    assert window.route == Route("settings")
+
+
+def test_the_player_stops_asking_when_youtube_refuses(app, window):
+    window.app.play_all([other(n) for n in range(4)], 0, Origin("x"))
+    wait_for(app, lambda: not window.app.player.loading)
+    window.app.service.error = YtDlpError("Too many.", refused=True)
+    messages = []
+    window.app.said.connect(lambda text, _: messages.append(text))
+    window.app.player._on_status(END)
+    wait_for(app, lambda: messages)
+    assert messages == [f"Couldn't get “{other(1).title}”: Too many."]
+    assert window.app.player.track == other(1) and not window.app.player.loading
+
+
+def test_only_songs_asked_for_alone_may_use_the_account(app, window, at_once, monkeypatch):
+    asked, real = [], window.app.service.download
+
+    def download(track, report=None, cancel=None, *, many=False):
+        asked.append((track.id, many))
+        return real(track, report, cancel)
+
+    monkeypatch.setattr(window.app.service, "download", download)
+    window.app.download_in_turn([other(1), other(2)])
+    wait_for(app, lambda: window.app.downloads.batch.ended)
+    window.app.download([other(3)])
+    wait_for(app, lambda: window.app.media.find(other(3).id))
+    assert asked == [(other(1).id, True), (other(2).id, True), (other(3).id, False)]
+
+
+def test_the_choices_about_account_and_pictures_are_kept(app, window):
+    window.app.account.state = "signed_in"
+    window.open(Route("settings"))
+    page = window.page
+    assert page.for_songs.isChecked() and page.space.currentText() == "1 GB"
+    page.for_songs.click()
+    page.space.setCurrentIndex(page.space.findText("No limit"))
+    assert window.app.service.fetcher.uses_account is False
+    assert window.app.store.setting("account_downloads") is False
+    assert window.app.store.setting("picture_bytes") == 0
+    assert window.app.art._disk.maximumCacheSize() > 10**15
 
 
 def test_a_song_that_is_played_does_not_wait_in_the_queue(app, window):
@@ -602,6 +669,8 @@ def test_a_song_that_is_played_does_not_wait_in_the_queue(app, window):
     wait_for(app, lambda: downloads.batch.done == 1)
     assert downloads.is_waiting(other(4).id)
     window.app.play_all([other(4)], 0, Origin("x"))
+    wait_for(app, lambda: window.app.player.played == [other(4).id])
+    window.app.save(other(4))
     wait_for(app, lambda: window.app.media.find(other(4).id))
     assert (downloads.batch.total, downloads.batch.done) == (4, 1)
     downloads.cancel(other(3).id)
@@ -626,7 +695,7 @@ def test_songs_that_cannot_be_listed(app, window):
     assert len(page.table.rows) == 3
 
 
-def test_playing_a_found_song_downloads_it_first(app, window):
+def test_playing_a_found_song_does_not_save_it(app, window):
     table = search(app, window)
     table.play_row(1)
     player = window.app.player
@@ -635,6 +704,37 @@ def test_playing_a_found_song_downloads_it_first(app, window):
     wait_for(app, lambda: not player.loading)
     assert player.played == [FOUND[1].id]
     assert window.app.store.setting("recent") == [FOUND[1].id]
+    assert not window.app.store.tracks() and not window.app.store.files()
+    assert "Press Save" in said(window)
+    window.open(Route("home"))
+    assert "Second song" in [b.tile.title for b in window.page.findChildren(TileButton)]
+
+    save = window.player_bar.save
+    assert save.isVisible() and save.text() == "Save"
+    save.click()
+    wait_for(app, lambda: "Saved “Second song”" in said(window))
+    assert window.app.media.find(FOUND[1].id) and window.app.store.tracks() == [FOUND[1]]
+    assert not save.isVisible()
+
+
+def test_liking_a_song_that_plays_saves_it(app, window):
+    window.app.play_all([FOUND[0]], 0, Origin("x"))
+    wait_for(app, lambda: window.app.player.played)
+    window.player_bar.like.click()
+    wait_for(app, lambda: window.app.media.find(FOUND[0].id))
+    window.app.vote([THIRD], True)  # not here, so it only joins the library
+    window.app.add_to_library([FOUND[1]])
+    app.processEvents()
+    assert not window.app.downloads.is_running(THIRD.id)
+    assert not window.app.downloads.is_running(FOUND[1].id)
+
+
+def test_skipping_quickly_fetches_only_where_it_stops(app, window):
+    window.app.play_all([other(n) for n in range(6)], 0, Origin("x"))
+    for _ in range(4):
+        window.app.player.next()
+    wait_for(app, lambda: window.app.player.played == [other(4).id])
+    assert set(window.app.service.fetched) <= {other(0).id, other(4).id}
 
 
 def test_a_failed_download_stays_in_the_bar_and_can_be_tried_again(app, window):

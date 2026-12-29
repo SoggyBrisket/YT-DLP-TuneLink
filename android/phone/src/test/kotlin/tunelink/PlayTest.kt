@@ -25,6 +25,7 @@ import tunelink.media.Helper
 import tunelink.media.MediaFailed
 import tunelink.play.Dealer
 import tunelink.play.Place
+import tunelink.play.PlayedSongs
 import tunelink.play.RemoteSong
 import tunelink.play.Songs
 import tunelink.scan.CodeReader
@@ -67,7 +68,8 @@ class PlayTest {
         val web = HelperYouTube(none)
         val extras = Extras(scope, store, audio.covers, web, testSettings(), MutableStateFlow(true)) {}
         val downloads = Downloads(scope, web, audio, extras) {}
-        val songs = Songs(audio, downloads) { if (isConnected) remote else null }
+        val played = PlayedSongs(scope, folder.resolve("played").toFile()) { _, _, _ -> error("not used") }
+        val songs = Songs(audio, downloads, played) { if (isConnected) remote else null }
         val track = Track("file:a", "Mine")
 
         fun readAll(from: Int): ByteArray = songs.open(track).use { reader ->

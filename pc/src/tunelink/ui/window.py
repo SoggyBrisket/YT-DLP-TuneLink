@@ -57,7 +57,7 @@ ROOM_FOR_QUEUE = 1080
 MAX_HISTORY = 100
 MAX_PAGES = 14  # pages kept as they were, so that Back is instant
 WASH_HEIGHT = 380
-TOAST_MS, TOAST_UNDO_MS = 5000, 12_000
+TOAST_MS, TOAST_ACTION_MS = 5000, 12_000
 ICON = Path(__file__).with_name("tunelink.ico")  # also on the shortcuts
 _FIXED = {"home", "devices", "settings", "playing", "account", "library"}
 
@@ -133,9 +133,11 @@ class MainWindow(QMainWindow):
         self._history: list[Route] = []
         self._at = -1
         self._pages: OrderedDict[str, QWidget] = OrderedDict()
-        self._undo_action: Callable[[], None] | None = None
+        self._action: Callable[[], None] | None = None
         self._build()
         self.app.said.connect(self._show_message)
+        self.app.offered.connect(self._show_offer)
+        self.app.explained.connect(self._explain_saving)
         self.app.opened.connect(self.open)
         self.app.library_changed.connect(self._on_library_changed)
         look.changed.connect(self.places.viewport().update)
@@ -233,12 +235,12 @@ class MainWindow(QMainWindow):
         self.toast = QFrame(whole)
         self.toast.setObjectName("toast")
         self.message = label("")
-        self.undo = QPushButton("Undo")
-        self.undo.clicked.connect(self._run_undo)
+        self.action = QPushButton("Undo")
+        self.action.clicked.connect(self._run_action)
         row = QHBoxLayout(self.toast)
         row.setContentsMargins(16, 8, 10, 8)
         row.addWidget(self.message)
-        row.addWidget(self.undo)
+        row.addWidget(self.action)
         self.toast.hide()
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
@@ -415,13 +417,26 @@ class MainWindow(QMainWindow):
     # --- messages -------------------------------------------------------------------
 
     def _show_message(self, text: str, undo: Callable[[], None] | None) -> None:
+        self._show_toast(text, "Undo", undo and (lambda: (undo(), self.app.say("Undone"))))
+
+    def _explain_saving(self, text: str) -> None:
+        """Once ever, and never over a message about something that went wrong."""
+        if not self.toast.isVisible():
+            self.app.store.set_setting("told_unsaved", True)
+            self._show_toast(text, "", None)
+
+    def _show_offer(self, text: str, button: str, action: Callable[[], None]) -> None:
+        self._show_toast(text, button, action)
+
+    def _show_toast(self, text: str, button: str, action: Callable[[], None] | None) -> None:
         self.message.setText(text)
-        self._undo_action = undo
-        self.undo.setVisible(undo is not None)
+        self._action = action
+        self.action.setText(button)
+        self.action.setVisible(action is not None)
         self.toast.show()
         self.toast.raise_()
         self._place_toast()
-        self._toast_timer.start(TOAST_UNDO_MS if undo else TOAST_MS)
+        self._toast_timer.start(TOAST_ACTION_MS if action else TOAST_MS)
         QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, text))
 
     def _place_toast(self) -> None:
@@ -453,11 +468,11 @@ class MainWindow(QMainWindow):
         self.queue.setGeometry(whole.width() - width, 0, width, height)
         self.queue.raise_()
 
-    def _run_undo(self) -> None:
-        if self._undo_action:
-            undo, self._undo_action = self._undo_action, None
-            undo()
-            self.app.say("Undone")
+    def _run_action(self) -> None:
+        if self._action:
+            action, self._action = self._action, None
+            self.toast.hide()
+            action()
 
     # --- the window itself ----------------------------------------------------------
 

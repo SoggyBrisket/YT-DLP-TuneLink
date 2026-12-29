@@ -8,9 +8,10 @@ what the phone needs to do the same.
 The sign-in opens the whole YouTube account, so treat it like a password:
 - it is stored only through `core/secrets.py`, never in the library, which syncs;
 - it is never put in a log, an error message, a command line or a plain file;
-- requests that carry it can only read (`_ReadOnly` refuses the rest). Downloads don't use it;
-- it is used only when it is required: to sign in, and when the person opens or refreshes one of
-  their pages and there is no copy from the last day. Nothing asks YouTube at start or by itself.
+- requests that carry it can only read (`_ReadOnly` refuses the rest);
+- it is used only when it is required: to sign in, when the person opens or refreshes one of
+  their pages and there is no copy from the last day, and for a song that YouTube refuses to
+  give a guest (`lend`, with the rules in fetch.py). Nothing asks YouTube at start or by itself.
   A playlist is first asked for without it.
 
 `home`, `open` and the ways to sign in block, so run them off the window's thread. Failures
@@ -34,7 +35,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import requests
 
@@ -45,9 +46,10 @@ from .pages import Card, Kind, Page, Shelf, tracks_from_music
 from .saved_pages import Saved, SavedPages, SecretStore
 from .service import Source
 from .updater import python
-from .ytdlp import track_from_entry
+from .ytdlp import Cancelled, SignInEnded, YtDlpError, track_from_entry
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 SIGNED_OUT, SIGNED_IN, EXPIRED = "signed_out", "signed_in", "expired"
 
@@ -86,6 +88,8 @@ class _Trouble(AccountError):
 
 class SignInExpired(AccountError):
     """YouTube no longer accepts the sign-in. The person has to sign in again."""
+
+    sign_in = True  # as in YtDlpError
 
     def __init__(self, text: str = "Your YouTube sign-in has ended. Please sign in again."):
         super().__init__(text)
@@ -541,6 +545,17 @@ class Account:
         mixes += [c for c in saved if c.kind is Kind.MIX]
         return _own(mixes, [*fixed, *(c for c in saved if c.kind is Kind.PLAYLIST)])
 
+    def lend(self, work: Callable[[str], T]) -> T:
+        """Do something with the cookies, in the form of a cookie file. Only for `Fetcher`."""
+
+        def run(_: Any, s: SignIn) -> T:
+            try:
+                return work(_cookie_file(s.cookies))
+            except SignInEnded:
+                raise SignInExpired from None
+
+        return self._with_sign_in(run, refresh=False)
+
     def _not_signed_in(self) -> AccountError:
         if self._state == EXPIRED:
             return SignInExpired()
@@ -641,7 +656,7 @@ def _explained() -> Iterator[None]:
     ytmusicapi puts whole answers from the account into its errors."""
     try:
         yield
-    except AccountError:
+    except (AccountError, Cancelled, YtDlpError):
         raise
     except requests.RequestException:
         raise _Trouble("Can't reach YouTube. Check your internet connection.") from None

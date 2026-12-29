@@ -133,6 +133,22 @@ class ScreensTest {
         }
     }
 
+    @Test fun `a song that isn't saved offers to be`() {
+        stage.addSongs(folder.toFile())
+        val songs = listOf(SONGS[0], SONGS[4].copy(id = "yt:unsaved0001"))
+        both { shape ->
+            stage.app.played.open(stage.app.played.get(songs[1])).close()
+            stage.player.play(songs, 1, Place("x", "Search"))
+            nav.open(Route.Home)
+            settle("$shape-unsaved")
+            nav.isPlayerOpen = true
+            settle("$shape-unsaved-playing")
+            nav.isPlayerOpen = false
+            assertTrue(stage.app.isUnsaved(songs[1].id))
+            assertTrue(!stage.app.isUnsaved(songs[0].id))
+        }
+    }
+
     @Test fun `the songs to download can be looked through first`() {
         stage.addSongs(folder.toFile()) // the first four are here
         val artist = Card(Kind.ARTIST, "x", "Mira Vale")

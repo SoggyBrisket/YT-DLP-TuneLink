@@ -195,8 +195,13 @@ class FakeYouTube : YouTube {
 
     override suspend fun savedHome(source: Source): Dated<List<Shelf>>? = null
 
-    override suspend fun download(track: Track, folder: File, lrclib: Boolean, onProgress: (Long, Long?) -> Unit): Downloaded =
-        throw MediaFailed("No downloads here.")
+    override suspend fun download(
+        track: Track, folder: File, lrclib: Boolean, account: Boolean, many: Boolean, have: File?,
+        onProgress: (Long, Long?) -> Unit,
+    ): Downloaded = throw MediaFailed("No downloads here.")
+
+    override suspend fun fetchToPlay(track: Track, folder: File, account: Boolean, onProgress: (Long, Long?) -> Unit): File =
+        folder.resolve("audio.m4a").apply { writeText("sound") }
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
         throw MediaFailed("Nothing to find here.")

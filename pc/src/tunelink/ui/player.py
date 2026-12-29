@@ -1,4 +1,4 @@
-"""Plays songs: the queue, smart shuffle, repeat, and songs that are still on another device."""
+"""Plays songs: the queue, smart shuffle, repeat, and songs that are still on their way here."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from tunelink.core import score
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
+from tunelink.media.played import PlayedSongs, Reading
 from tunelink.media.service import SUFFIX_BY_MIME, MediaFolder
 
 from .devices_stream import RemoteAudio, RemoteDevice
@@ -47,12 +48,19 @@ class Player(QObject):
     queue_changed = Signal()
     moved = Signal(int, int)  # position and length in ms
     said = Signal(str)
-    wanted = Signal(object)  # a Track to download; call arrived() or gone() afterwards
+    wanted = Signal(object)  # a Track to fetch; call arrived() or gone() afterwards
 
-    def __init__(self, store: Store, media: MediaFolder, manager: LinkManager, parent=None):
+    def __init__(
+        self,
+        store: Store,
+        media: MediaFolder,
+        manager: LinkManager,
+        played: PlayedSongs,
+        parent: QObject | None = None,
+    ):
         super().__init__(parent)
-        self._store, self._media, self._manager = store, media, manager
-        self.fetches = True  # download songs when the queue reaches them, or skip them
+        self._store, self._media, self._manager, self._copies = store, media, manager, played
+        self.fetches = True  # play songs from YouTube when the queue reaches them, or skip them
         self.track: Track | None = None
         self.loading = False  # the song is on its way and plays when it's here
         self.origin: Origin | None = None
@@ -76,8 +84,10 @@ class Player(QObject):
         self._media_player.positionChanged.connect(self._on_position)
         self._media_player.durationChanged.connect(lambda _: self._report())
 
-        self._stream: RemoteDevice | None = None  # set while playing from another device
+        self._stream: RemoteDevice | None = None  # set while playing what may not all be here
         self._stream_at = -1
+        self.stalled = False  # it plays, but waits for the next part of the song
+        self._resume: tuple[str, int] | None = None  # a song that broke off, and where
         self._stream_watch = QTimer(self)
         self._stream_watch.setInterval(1000)
         self._stream_watch.timeout.connect(self._watch_stream)
@@ -85,8 +95,18 @@ class Player(QObject):
     # --- choosing what plays --------------------------------------------------------
 
     def is_ready(self, track: Track) -> bool:
-        """It can play now, without a download."""
-        return bool(self._media.find(track.id) or self._manager.remote_file(track.id))
+        """It can play now, without asking YouTube."""
+        copy = self._copies.find(track.id)
+        return bool(
+            self._media.find(track.id)
+            or (copy and copy.done)
+            or self._manager.remote_file(track.id)
+        )
+
+    @property
+    def wants(self) -> set[str]:
+        """Ids of the song that plays and of the one that is got ready to follow it."""
+        return {id for id in (self.track and self.track.id, self._asked_ahead) if id}
 
     def play(self, songs: list[Track], at: int, origin: Origin) -> None:
         """Play this song, then the ones after it. Ends smart shuffle."""
@@ -224,10 +244,17 @@ class Player(QObject):
             self._failed.clear()
         self._at, self._asked_ahead = at, None
         self.track = track
+        if self._resume and self._resume[0] != track.id:
+            self._resume = None
         path = self._media.find(track.id)
-        remote = self._manager.remote_file(track.id) if path is None else None
+        copy = self._copies.find(track.id) if path is None else None
+        if copy and copy.done:
+            path = copy.path
+        elif copy and not copy.can_play:
+            copy = None
+        remote = self._manager.remote_file(track.id) if path is None and copy is None else None
         self._end_stream()
-        self.loading = path is None and remote is None
+        self.loading = path is None and copy is None and remote is None
         if self.loading:
             self._media_player.setSource(QUrl())
             self.changed.emit()
@@ -238,31 +265,29 @@ class Player(QObject):
             return
         self._failed.clear()
         self.played = [*self.played, track.id][-score.MAX_RECENT :]
-        if remote:
-            self._stream = RemoteDevice(RemoteAudio(*remote), self)
-            self._stream_at = -1
-            self._stream_watch.start()
-            name = QUrl(f"song{SUFFIX_BY_MIME[remote[1].mime]}")
-            self._media_player.setSourceDevice(self._stream, name)
-        else:
+        if path:
             self._media_player.setSource(QUrl.fromLocalFile(str(path)))
+        elif copy:
+            self._play_stream(Reading(copy), copy.path.suffix)
+        else:
+            self._play_stream(RemoteAudio(*remote), SUFFIX_BY_MIME[remote[1].mime])
         self._media_player.play()
         self.changed.emit()
 
     def arrived(self, track: Track) -> None:
-        """A download finished."""
+        """It was wanted, and can be played now."""
         if self.loading and self.track and self.track.id == track.id:
             self._start(track, self._at, remember=False)
 
-    def gone(self, track: Track, why: str | None) -> None:
-        """A download failed, or with no reason: was cancelled."""
+    def gone(self, track: Track, why: str | None, stop: bool = False) -> None:
+        """A download failed, or with no reason: was cancelled. `stop`: the next would fail too."""
         here = self.loading and self.track is not None and self.track.id == track.id
         if here:
             self.loading = False  # it stays in the bar, where toggle() tries again
             self.changed.emit()
         if not why:
             return
-        go_on = here and not self._chosen
+        go_on = here and not self._chosen and not stop
         if go_on:
             self._failed.append(track.id)
         if go_on and len(self._failed) >= MAX_FAILED:
@@ -298,7 +323,12 @@ class Player(QObject):
             self._media_player.play()
 
     def seek(self, ms: int) -> None:
-        self._media_player.setPosition(ms)
+        if self.stalled and isinstance(self._stream.audio, Reading):
+            # Qt's player would first wait for the place it was sent to before.
+            self._resume = (self.track.id, ms)
+            self._start(self.track, self._at, remember=False, chosen=self._chosen)
+        else:
+            self._media_player.setPosition(ms)
 
     @property
     def volume(self) -> float:
@@ -318,8 +348,10 @@ class Player(QObject):
 
     def _on_position(self, ms: int) -> None:
         self._report()
-        # Halfway, get the next song ready, so there is no silence between them.
-        if self._asked_ahead is None and ms > self._media_player.duration() / 2 > 0:
+        # Halfway, get the next song ready, so there is no silence between them. Only one song is
+        # fetched at a time, so this one has to be here first.
+        ready = self._stream is None or self._stream.audio.is_complete
+        if self._asked_ahead is None and ready and ms > self._media_player.duration() / 2 > 0:
             self._asked_ahead = ""
             if self.fetches and self.repeat is not Repeat.ONE:
                 if self._extra:
@@ -333,7 +365,12 @@ class Player(QObject):
                     self.wanted.emit(after)
 
     def _on_status(self, status: _Status) -> None:
-        if status != _Status.EndOfMedia or self.track is None:
+        if self.track is None:
+            return
+        if status in (_Status.LoadedMedia, _Status.BufferedMedia) and self._resume:
+            ms, self._resume = self._resume[1], None
+            self.seek(ms)
+        if status != _Status.EndOfMedia:
             return
         if self._stream and self._stream.audio.error:
             self._lose_stream()
@@ -347,21 +384,42 @@ class Player(QObject):
         if self.track and not self.loading:
             self.said.emit(f"Can't play “{self.track.title}”: {text}")
 
-    # --- from another device --------------------------------------------------------
+    # --- while it arrives, from YouTube or another device ----------------------------
+
+    def _play_stream(self, audio: Reading | RemoteAudio, suffix: str) -> None:
+        self._stream = RemoteDevice(audio, self)
+        self._stream_at = -1
+        self._stream_watch.start()
+        self._media_player.setSourceDevice(self._stream, QUrl(f"song{suffix}"))
 
     def _watch_stream(self) -> None:
         """Seeking to a part that never arrived leaves Qt's player "playing" silence for ever."""
         at, self._stream_at = self._stream_at, self._media_player.position()
-        if self._stream.audio.error and self.playing and at == self._stream_at:
+        stands = self.playing and at == self._stream_at
+        if self._stream.audio.error and stands:
             self._lose_stream()
+            return
+        stalled = stands and not self._stream.audio.is_complete
+        if stalled != self.stalled:
+            self.stalled = stalled
+            self.changed.emit()
 
     def _lose_stream(self) -> None:
+        audio = self._stream.audio
+        if isinstance(audio, Reading):  # it stays in the bar, where Play goes on from here
+            self._resume = (self.track.id, self._media_player.position())
+            why = audio.error
+            self._end_stream()
+            self.changed.emit()
+            self.said.emit(f"“{self.track.title}” broke off: {why}")
+            return
         self._end_stream()
         self._forget()
         self.said.emit("The song stopped because the connection to the device was lost")
 
     def _end_stream(self) -> None:
         self._stream_watch.stop()
+        self.stalled = False
         if self._stream:
             self._stream.audio.close()  # first, or the player could wait for the network
             self._media_player.setSource(QUrl())

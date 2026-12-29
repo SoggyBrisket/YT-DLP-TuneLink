@@ -1,7 +1,8 @@
 """Downloads in progress, one per song, and the queue of those that were asked for together.
 
 YouTube refuses guests who ask for some 300 songs in an hour, so the queue takes one at a time and
-rests in between, as yt-dlp's wiki advises. Songs that were asked for alone don't wait for it."""
+rests in between, as yt-dlp's wiki advises. It never uses the person's account, and stops when
+YouTube refuses. Songs that were asked for alone don't wait for it."""
 
 from __future__ import annotations
 
@@ -20,7 +21,6 @@ from .tasks import Tasks
 
 REST_MS = (5000, 8000)
 MAX_FAILED = 5  # in a row, after which the queue stops
-_REFUSED = ("rate-limited", "not a bot", "too many requests")
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,9 @@ class Downloads(QObject):
             return -1
         return None if active is None else -1 if active[1] is None else active[1]
 
+    def is_running(self, track_id: str) -> bool:
+        return track_id in self._active
+
     def is_waiting(self, track_id: str) -> bool:
         return track_id in self._waiting
 
@@ -75,6 +78,7 @@ class Downloads(QObject):
             self._count(total=-1)
         self._store.add_track(track)
         cancel = threading.Event()
+        many = track.id == self._current
         self._active[track.id] = (cancel, None)
         self.changed.emit(track.id)
 
@@ -95,7 +99,7 @@ class Downloads(QObject):
                 self.failed.emit(track, None if cancelled else error)
 
         self._tasks.run(
-            lambda report: self._service.download(track, report, cancel),
+            lambda report: self._service.download(track, report, cancel, many=many),
             lambda _: finish(None),
             finish,
             progress,
@@ -167,11 +171,8 @@ class Downloads(QObject):
         else:
             self._failed_in_a_row += 1
             self._count(failed=(track,))
-            if any(words in str(error).lower() for words in _REFUSED):
-                self._end(
-                    "YouTube refuses more downloads for now. "
-                    f"{self._done_text()} Try the others again in an hour."
-                )
+            if getattr(error, "refused", False):
+                self._end(f"Stopped. {error} {self._done_text()}")
                 return
             if self._failed_in_a_row == MAX_FAILED:
                 self._end(

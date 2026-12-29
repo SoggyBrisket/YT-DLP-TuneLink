@@ -43,7 +43,8 @@ from .icons import draw
 
 log = logging.getLogger(__name__)
 
-DISK_BYTES = 100 * 1024 * 1024
+DISK_BYTES = 10**9  # unless the person chose another size
+NO_LIMIT = 0
 MEMORY_BYTES = 64 * 1024 * 1024
 MAX_PICTURE_BYTES = 4 * 1024 * 1024
 MAX_SIDE = 640
@@ -76,7 +77,7 @@ class Art(QObject):
         self._web = QNetworkAccessManager(self)
         self._disk = QNetworkDiskCache(self)
         self._disk.setCacheDirectory(str(folder))
-        self._disk.setMaximumCacheSize(DISK_BYTES)
+        self.set_limit(DISK_BYTES)
         self._web.setCache(self._disk)
         self._web.finished.connect(self._arrived)
         self._memory: OrderedDict[tuple, QPixmap] = OrderedDict()
@@ -225,6 +226,11 @@ class Art(QObject):
         self._bytes += _bytes_of(picture)
         while self._bytes > MEMORY_BYTES and len(self._memory) > 1:
             self._bytes -= _bytes_of(self._memory.popitem(last=False)[1])
+
+    def set_limit(self, most: int) -> None:
+        """How much of the disk pictures from the web may take. The oldest go first. The covers of
+        saved songs are in the music folder and don't count."""
+        self._disk.setMaximumCacheSize(most or 2**60)
 
     def disk_bytes(self) -> int:
         return self._disk.cacheSize()

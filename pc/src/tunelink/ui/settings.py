@@ -21,16 +21,25 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from tunelink.media.account import AccountError, SignInCancelled, firefox_available
+from tunelink.media.fetch import MOST
+from tunelink.media.played import KEEP
 
+from .art import DISK_BYTES, NO_LIMIT
 from .cards import Switch, label
 from .controller import Controller, songs
 from .icons import draw
-from .pages import Button, ScrollPage, empty
+from .pages import Button, Choice, ScrollPage, empty
 from .theme import BY_ID, SYSTEM, THEMES, Theme, look
 from .updates import UpdatePart, Updates
 
 _CHECK_SECONDS = 45  # YouTube normally answers in two or three
 
+PICTURE_SPACE = (
+    ("250 MB", 250 * 10**6),
+    ("1 GB", DISK_BYTES),
+    ("5 GB", 5 * 10**9),
+    ("No limit", NO_LIMIT),
+)
 LICENCES = Path(sys.prefix).parent / "licences"  # put there by packaging/build_windows.py
 
 
@@ -200,6 +209,7 @@ class SettingsPage(ScrollPage):
                 " out removes the sign-in from this PC."
             )
             add(label(text, "muted", wrap=True))
+            self._song_switch()
             add(Button("Sign out", self._sign_out), 0, Qt.AlignmentFlag.AlignLeft)
             return
         if account.state == "expired":
@@ -207,8 +217,9 @@ class SettingsPage(ScrollPage):
         else:
             text = (
                 "Sign in to see your own mixes and playlists. This is optional. TuneLink only reads"
-                " your account and doesn't use it for downloads. There is still a risk: YouTube can"
-                " block accounts that are used with apps like this, temporarily or permanently."
+                " your account, and uses it for a song only if YouTube won't give it to you without"
+                " a sign-in. There is still a risk: YouTube can block accounts that are used with"
+                " apps like this, temporarily or permanently."
             )
             add(label(text, wrap=True))
         self.problem = label(problem, "strong", wrap=True)
@@ -235,6 +246,24 @@ class SettingsPage(ScrollPage):
             " Google may email you about a new sign-in on Windows. That is this one."
         )
         add(label(text, "muted", wrap=True))
+
+    def _song_switch(self) -> None:
+        fetcher = self.app.service.fetcher
+        self.for_songs = Switch("Use my account for songs that need a sign-in")
+        self.for_songs.setChecked(fetcher.uses_account)
+        self.for_songs.toggled.connect(self._set_for_songs)
+        self._account.addWidget(self.for_songs)
+        text = (
+            "YouTube refuses some songs without a sign-in. TuneLink then asks once more with your"
+            f" account, for that song only, at most {MOST} times an hour. It never does this for"
+            " many songs at once. Each time adds a little to the risk that YouTube blocks your"
+            " account. When it's off, those songs can't be played or downloaded."
+        )
+        self._account.addWidget(label(text, "muted", wrap=True))
+
+    def _set_for_songs(self, on: bool) -> None:
+        self.app.service.fetcher.uses_account = on
+        self.app.store.set_setting("account_downloads", on)
 
     def _with_window(self) -> None:
         text = "Sign in in the window that opens. It closes by itself when you're done."
@@ -299,13 +328,13 @@ class SettingsPage(ScrollPage):
 
     def _playback(self) -> None:
         part = self._part("Playback")
-        self.fetch = Switch("Download songs when the queue reaches them")
+        self.fetch = Switch("Play songs from YouTube when the queue reaches them")
         self.fetch.setChecked(self.app.player.fetches)
         self.fetch.toggled.connect(self._set_fetch)
         part.addWidget(self.fetch)
         text = (
-            "Playlists and mixes from YouTube then play on by themselves, and their songs are kept"
-            " in your library. When it's off, songs that aren't downloaded are skipped."
+            "Playlists and mixes from YouTube then play on by themselves. When it's off, songs that"
+            " aren't on this PC or a connected device are skipped."
         )
         part.addWidget(label(text, "muted", wrap=True))
 
@@ -329,7 +358,39 @@ class SettingsPage(ScrollPage):
     def _storage(self) -> None:
         part = self._part("Storage")
         self._music = self._line(part, Button("Open folder", self._open_folder))
+        self._played = self._line(part, Button("Clear played songs", self._clear_played))
+        text = (
+            f"The last {KEEP} songs you played without saving stay here for a while, so that"
+            " playing them again or saving them doesn't load them twice. They aren't in your"
+            " library and don't go to your devices."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+        part.addSpacing(6)
         self._pictures = self._line(part, Button("Clear pictures", self._clear_pictures))
+        row = QHBoxLayout()
+        title = label("Space for pictures")
+        self.space = Choice()
+        for text, size in PICTURE_SPACE:
+            self.space.addItem(text, size)
+        now = self.app.store.setting("picture_bytes")
+        self.space.setCurrentIndex(self.space.findData(DISK_BYTES if now is None else now))
+        self.space.setAccessibleName("Space for pictures")
+        self.space.currentIndexChanged.connect(self._set_space)
+        row.addWidget(title, 1)
+        row.addWidget(self.space)
+        part.addLayout(row)
+        text = (
+            "Pictures from searches and pages are kept so that they show at once. When the space is"
+            " full, the oldest go. Covers of songs in your library are kept with the songs. They"
+            " don't count here and are never removed."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+        self._show_sizes()
+
+    def _set_space(self) -> None:
+        size = self.space.currentData()
+        self.app.store.set_setting("picture_bytes", size)
+        self.app.art.set_limit(size)
         self._show_sizes()
 
     def _line(self, part: QVBoxLayout, action: QWidget) -> QLabel:
@@ -344,11 +405,18 @@ class SettingsPage(ScrollPage):
         files = self.app.store.files()
         total = size_text(sum(f.size for f in files))
         self._music.setText(f"{songs(len(files))} downloaded, {total}")
+        played = self.app.played
+        size = size_text(played.bytes())
+        self._played.setText(f"{songs(len(played.tracks()))} played but not saved, {size}")
         size = size_text(self.app.art.disk_bytes())
-        self._pictures.setText(f"Album pictures, {size} of at most 100 MB")
+        self._pictures.setText(f"Pictures from the web, {size}")
 
     def _open_folder(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.app.media.root)))
+
+    def _clear_played(self) -> None:
+        self.app.played.clear()
+        self._show_sizes()
 
     def _clear_pictures(self) -> None:
         self.app.art.clear()

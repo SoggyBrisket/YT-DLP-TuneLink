@@ -67,10 +67,11 @@ def run(root: Path) -> int:
     from tunelink.link.manager import LinkManager
     from tunelink.media.account import Account
     from tunelink.media.extras import Extras
+    from tunelink.media.fetch import Fetcher
     from tunelink.media.finder import Finder
     from tunelink.media.pages import Catalog
     from tunelink.media.service import MediaFolder, MediaService
-    from tunelink.media.ytdlp import YtDlp
+    from tunelink.media.ytdlp import YtDlp, signed_in_args
     from tunelink.releases import Releases, start_installer
     from tunelink.ui.window import MainWindow
 
@@ -78,12 +79,15 @@ def run(root: Path) -> int:
     app.setApplicationName("TuneLink")
     store = Store(root / "library.db")
     media = MediaFolder(root / "music", store)
-    ytdlp = YtDlp(lambda: run_module_args("yt_dlp", updater.folder()))
+    ytdlp = YtDlp(
+        lambda: run_module_args("yt_dlp", updater.folder()),
+        lambda: signed_in_args(updater.folder()),
+    )
     name = platform.node() or "My PC"
     manager = LinkManager(store, media, name, root / "device.key", BluetoothListener)
     account = Account(root / "account.bin", updater.folder)
     extras = Extras(store, media.covers, Finder())
-    service = MediaService(media, ytdlp, extras=extras)
+    service = MediaService(media, ytdlp, extras=extras, fetcher=Fetcher(ytdlp, account))
     releases = Releases(root / "update")
     window = MainWindow(store, media, service, manager, Catalog(ytdlp), account, releases)
     installers: list[Path] = []

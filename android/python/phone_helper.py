@@ -5,7 +5,8 @@ stdin and stdout. The first line holds the settings. After that:
 
     app:    {"id": 1, "op": "search", "args": {...}}      {"id": 1, "op": "cancel"}
     helper: {"id": 1, "progress": [done, total]}, then {"id": 1, "result": ...}
-            or {"id": 1, "error": "text for the person", "kind": "failed", "cancelled" or "expired"}
+            or {"id": 1, "error": "text for the person", "kind": "failed", "cancelled",
+             "expired" or "refused"}; refused: YouTube would refuse the next song too
             {"keep": "sign_in", "value": "<base64>" or null}: keep it encrypted, or forget it.
             The same for "pages", the last pages of the account.
 
@@ -27,6 +28,7 @@ from typing import Any, TextIO
 from tunelink.core import secrets
 from tunelink.core.model import Track
 from tunelink.media.account import Account, AccountError, SignInExpired, feed_in_process
+from tunelink.media.fetch import Fetcher
 from tunelink.media.finder import Finder, Found
 from tunelink.media.pages import Card, Catalog, Kind, Page, Shelf
 from tunelink.media.saved_pages import Saved
@@ -66,7 +68,9 @@ class Helper:
         self._out = out
         self._write_lock = threading.Lock()
         self._cancelled: dict[int, threading.Event] = {}
-        ytdlp = parts.get("ytdlp") or YtDlp(lambda: settings["ytdlp"])
+        ytdlp = parts.get("ytdlp") or YtDlp(
+            lambda: settings["ytdlp"], lambda: _signed_in_args(settings["ytdlp"])
+        )
         music = parts.get("ytmusic")
         self._ytdlp = ytdlp
         self._media = MediaService(None, ytdlp, music)  # the app itself keeps the files
@@ -74,8 +78,10 @@ class Helper:
         self._finder = parts.get("finder") or Finder()
         sign_in, pages = (Store(name, settings, self._send) for name in ("sign_in", "pages"))
         self._account = Account(sign_in, pages=pages, feed=feed_in_process)
+        self._fetcher = Fetcher(ytdlp, self._account)
         # Downloads take long, so they must not keep a search waiting.
         self._downloads = ThreadPoolExecutor(2)
+        self._plays = ThreadPoolExecutor(2)  # someone is waiting to hear these
         self._others = ThreadPoolExecutor(4)
 
     def serve(self, lines: TextIO) -> None:
@@ -88,7 +94,7 @@ class Helper:
                     event.set()
                 continue
             self._cancelled[id] = threading.Event()
-            pool = self._downloads if op == "download" else self._others
+            pool = {"download": self._downloads, "play": self._plays}.get(op, self._others)
             pool.submit(self._answer, id, op, message.get("args") or {})
         self._catalog.stop()
 
@@ -104,7 +110,8 @@ class Helper:
         except SignInExpired as e:
             answer = {"id": id, "error": str(e), "kind": "expired"}
         except (AccountError, SongListError, YtDlpError) as e:
-            answer = {"id": id, "error": str(e), "kind": "failed"}
+            kind = "refused" if getattr(e, "refused", False) else "failed"
+            answer = {"id": id, "error": str(e), "kind": kind}
         except Exception as e:  # noqa: BLE001 - its text could hold an answer from the account, so leave it out
             text = f"Something went wrong ({type(e).__name__}). Please try again."
             answer = {"id": id, "error": text, "kind": "failed"}
@@ -149,15 +156,41 @@ class Helper:
         saved = self._account.saved_page(c) if _is_own(c, own) else None
         return saved and {"content": _page(saved.content), "at": _millis(saved)}
 
-    def _do_download(self, id, cancel, track: dict[str, Any], folder: str, lrclib: bool) -> Any:
+    def _do_play(self, id, cancel, track: dict[str, Any], folder: str, account: bool) -> Any:
+        """Only the sound, in a file that can be read while it grows."""
+        self._fetcher.uses_account = account
+
+        def progress(done: int, total: int | None) -> None:
+            self._send({"id": id, "progress": [done, total]})
+
+        url = watch_url(_to_track(track).video_id)
+        path = self._fetcher.download_audio(url, Path(folder), progress, cancel, live=True)
+        return {"path": str(path)}
+
+    def _do_download(
+        self,
+        id,
+        cancel,
+        track: dict[str, Any],
+        folder: str,
+        lrclib: bool,
+        account: bool,
+        many: bool,
+        have: str | None = None,
+    ) -> Any:
+        """`account`: whether the person lets songs use it. See tunelink/media/fetch.py for `many`.
+        `have`: its sound, if it was just played. Then YouTube isn't asked for it again."""
         song = _to_track(track)
+        self._fetcher.uses_account = account
 
         def progress(done: int, total: int | None) -> None:
             self._send({"id": id, "progress": [done, total]})
 
         path, found = download_with(
-            lambda: self._ytdlp.download_audio(
-                watch_url(song.video_id), Path(folder), progress, cancel
+            lambda: Path(have)
+            if have
+            else self._fetcher.download_audio(
+                watch_url(song.video_id), Path(folder), progress, cancel, many=many
             ),
             lambda: self._finder.find(song, lrclib=lrclib),
         )
@@ -193,6 +226,12 @@ class Helper:
     def _do_saved_home(self, _id, _cancel, source: str) -> Any:
         saved = self._account.saved_home(Source[source])
         return saved and {"content": [_shelf(s) for s in saved.content], "at": _millis(saved)}
+
+
+def _signed_in_args(ytdlp: list[str]) -> list[str]:
+    """The same Python and arguments. It finds yt-dlp itself on PYTHONPATH."""
+    python, _, *args = ytdlp
+    return [python, "-m", "tunelink.media.signed_in", "", *args]
 
 
 def _millis(saved: Saved | None) -> int | None:

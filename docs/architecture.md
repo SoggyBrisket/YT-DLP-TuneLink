@@ -25,9 +25,11 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             secrets.py  encrypted files
     media/  service.py  search, download  ytdlp.py  runs yt-dlp
             pages.py  albums, artists, playlists
-            account.py  the person's own pages     feed.py  yt-dlp with their sign-in
+            account.py  the person's own pages     feed.py  lists with their sign-in
+            fetch.py  guest first, then the account     signed_in.py  a song with their sign-in
             saved_pages.py  the last account pages
             finder.py  looks up covers, details, lyrics    extras.py  does so for the whole library
+            played.py  songs that play while they arrive, and the last 15
             covers.py  saved pictures               tags.py  writes them into new m4a files
     link/   stream.py  what Bluetooth must provide   secure.py  encrypted channel
             pairing.py  QR code                      session.py  sync, copy, stream
@@ -69,6 +71,16 @@ two things that Wine lacks and Windows 10 has: `icuuc.dll`, and colour profiles 
 - Search: `--flat-playlist --playlist-end N -J -- ytsearchN:<words>`
 - YouTube Music without ytmusicapi: `https://music.youtube.com/search?q=<words>#songs`
 - Download: `--no-playlist -f "ba[ext=m4a]/ba[ext=webm]/ba" -- <url>`
+- For playing also `--no-part --fixup never`, so that the file can be read while it grows. The size counts only
+  if YouTube said it (`total_bytes`), because the player needs the exact one.
+
+`media/played.py` and the phone's `PlayedSongs.kt` keep these files in `played/`, beside the folder with the
+music, with `played.json` for the next start. Playing loads each song once, as it is listened to. Nothing is
+done to look like another program.
+
+`media/fetch.py` decides whether a song that YouTube refuses to a guest is asked for with the account
+(`docs/account.md`). When a download fails, the PC's log says what yt-dlp answered, and once per run which
+version it is and whether its JavaScript program starts. Cookies are taken out of that.
 
 Audio is stored as YouTube serves it. Nothing is re-encoded, so ffmpeg is not needed.
 

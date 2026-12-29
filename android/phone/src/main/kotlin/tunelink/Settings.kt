@@ -34,11 +34,20 @@ class Settings(private val values: KeyValues) {
     /** For App.searches: one search on each line. */
     internal val searches = Choice("searches", { it ?: "" }, { it })
 
-    /** Songs that aren't on this phone are downloaded when it is their turn, not skipped. */
+    /** Songs that aren't on this phone are played from YouTube when it is their turn, not skipped. */
     val downloadInTurn = switch("download-in-turn", true)
+
+    /** The person has read that songs they play aren't saved. */
+    internal val knowsAboutSaving = switch("knows-about-saving", false)
 
     /** Ask lrclib.net for lyrics that YouTube Music doesn't have. Change it with Extras.setLrclib. */
     val lrclib = switch("lrclib", true)
+
+    /** Use the YouTube sign-in for a song that YouTube doesn't give to guests. */
+    val accountForSongs = switch("account-for-songs", true)
+
+    /** How many bytes of pictures from the web to keep, or 0 for no limit. */
+    val pictureSpace = Choice("picture-space", { it?.toLongOrNull() ?: 1_000_000_000 }, Long::toString)
 
     /** Copy songs from the PC by itself while connected. */
     val copyFromPc = switch("copy-from-pc", false)

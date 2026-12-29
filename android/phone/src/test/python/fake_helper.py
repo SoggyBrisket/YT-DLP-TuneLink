@@ -9,7 +9,7 @@ from pathlib import Path
 from tunelink.media.account import Account, SignInExpired, SignIn
 from tunelink.media.service import Source
 from tunelink.media.pages import Card, Kind, Shelf
-from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
+from tunelink.media.ytdlp import Cancelled, SignInNeeded, YtDlp, YtDlpError
 
 from tunelink.media.finder import Finder
 
@@ -24,18 +24,21 @@ class FakeYtDlp(YtDlp):
             os._exit(1)
         return [{"id": "abcdefghijk", "title": f"Vidéo for {url}", "channel": "Chan", "duration": 61.5}]
 
-    def download_audio(self, url, folder, on_progress=None, cancel=None):
+    def download_audio(self, url, folder, on_progress=None, cancel=None, *, cookies=None, live=False):
         print("a stray print")
         if url.endswith("failsfailsf"):
             raise YtDlpError("Video unavailable")
         if url.endswith("refusedrefu"):
-            raise YtDlpError("The current session has been rate-limited by YouTube")
+            raise YtDlpError("Too many.", refused=True)
+        if url.endswith("wantssignin") and "__Secure-3PAPISID" not in (cookies or ""):
+            raise SignInNeeded("YouTube asks for a sign-in.", refused=True)
         on_progress(1, None)
         if url.endswith("slowslowslo"):
             while not cancel.is_set():
                 time.sleep(0.01)
             (folder / "stopped").write_text("x")
             raise Cancelled
+        (folder / "audio.m4a").write_bytes(b"01234")
         on_progress(5, 10)
         (folder / "audio.m4a").write_bytes(b"0123456789")
         return folder / "audio.m4a"

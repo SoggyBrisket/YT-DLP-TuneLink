@@ -238,7 +238,8 @@ class HomePage(ScrollPage):
             return  # showEvent comes back to it
         store = self.app.store
         known = {t.id: t for t in store.tracks()}
-        recent = [known[id] for id in store.setting("recent") or [] if id in known][:12]
+        played = {t.id: t for t in self.app.played.tracks()} | known
+        recent = [played[id] for id in store.setting("recent") or [] if id in played][:12]
         scores = store.scores()
         liked = sorted((t for t in known.values() if scores.get(t.id, 0) > 0),
                        key=lambda t: -scores[t.id])[:12]  # fmt: skip
@@ -251,11 +252,10 @@ class HomePage(ScrollPage):
         hour = time.localtime().tm_hour
         part = "morning" if 4 <= hour < 12 else "afternoon" if 12 <= hour < 18 else "evening"
         self.body.addWidget(label(f"Good {part}", "display"))
-        if not known and not lists:
+        if not known and not lists and not recent:
             self.notice(
                 "search", "Find your first song",
-                "Search YouTube Music and YouTube. Songs you play, download or add are kept in"
-                " your library.",
+                "Search YouTube Music and YouTube. Songs you save or add are kept in your library.",
                 Button("Search", lambda: self.app.open("search"), "primary"),
             )  # fmt: skip
             return

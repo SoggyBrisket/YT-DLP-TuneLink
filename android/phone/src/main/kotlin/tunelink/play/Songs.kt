@@ -28,19 +28,24 @@ interface RemoteSong {
 
 /**
  * Finds a song wherever it is: on this phone, on a connected PC, or on YouTube. Opening one from YouTube
- * downloads it first, so it blocks for a while. Stop it by interrupting the thread.
+ * blocks until its first part is here. Stop it by interrupting the thread.
  */
 class Songs(
     private val audio: AudioFolder,
     private val downloads: Downloads,
+    private val played: PlayedSongs,
     private val remote: (trackId: String) -> RemoteSong?,
 ) {
     fun open(track: Track): SongReader {
+        // The copy goes first. If the song is saved while it plays, the saved file has its cover and lyrics
+        // inside, so everything in it has moved, and the player may open the song again at any place.
+        played.find(track.id)?.let { return played.open(it) }
         audio.find(track.id)?.let { return LocalReader(it) }
         remote(track.id)?.let { return RemoteReader(it) }
         if (track.videoId == null) throw MediaFailed("This song is on the PC, which isn't connected.")
+        val download = downloads.running(track.id) ?: return played.open(played.get(track))
         val file = try {
-            runBlocking { downloads.start(track).await() }
+            runBlocking { download.await() }
         } catch (_: InterruptedException) {
             throw InterruptedIOException()
         }

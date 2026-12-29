@@ -38,8 +38,9 @@ private fun greeting(hour: Int) = when (hour) {
 fun HomePage(app: App, nav: Nav) {
     val library by app.library.view.collectAsState()
     val recent by app.recent.collectAsState()
-    val last = remember(library, recent) {
-        val byId = library.tracks.associateBy { it.id }
+    val played by app.played.state.collectAsState()
+    val last = remember(library, recent, played) {
+        val byId = played + library.tracks.associateBy { it.id }
         recent.mapNotNull(byId::get).take(12)
     }
     val liked = remember(library) {

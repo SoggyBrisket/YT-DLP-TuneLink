@@ -31,6 +31,8 @@ import tunelink.media.Helper
 import tunelink.media.HelperYouTube
 import tunelink.media.Kind
 import tunelink.media.MediaFailed
+import tunelink.media.Refused
+import tunelink.play.PlayedSongs
 import tunelink.media.SignInExpired
 import tunelink.media.safePicture
 import tunelink.media.Source
@@ -147,7 +149,7 @@ class MediaTest {
 
         quick.startAll(songs("refusedrefu", "ddddddddddd"))
         waitFor("the refusal") { quick.batch.value?.end != null }
-        assertTrue(quick.batch.value!!.end!!.startsWith("YouTube refuses"))
+        assertTrue(quick.batch.value!!.end!!.startsWith("Stopped. Too many. 0 of 2"))
         assertTrue("yt:ddddddddddd" !in quick.state.value)
 
         // A song that is played doesn't wait for the others.
@@ -166,6 +168,59 @@ class MediaTest {
         waitFor("nothing left behind") { audio.root.list()!!.none { it.startsWith(".download") } }
         resting.forgetBatch()
         assertEquals(null, resting.batch.value)
+    }
+
+    @Test fun `uses the account only for a song by itself, and only if it may`(): Unit = runBlocking {
+        val song = Track("yt:wantssignin", "Guarded")
+        suspend fun fetch(account: Boolean = true, many: Boolean = false) =
+            youtube.download(song, java.nio.file.Files.createTempDirectory(folder, "song").toFile(), false, account, many) { _, _ -> }
+        fun refusal(account: Boolean = true, many: Boolean = false) =
+            assertThrows<Refused> { runBlocking { fetch(account, many) } }.message!!
+        assertTrue("sign in under Settings" in refusal())
+        youtube.signIn("SID=a; __Secure-3PAPISID=b")
+        assertEquals("0123456789", fetch().file.readText())
+        assertTrue("switched off" in refusal(account = false))
+        assertTrue("many songs at once" in refusal(many = true))
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val audio = AudioFolder(folder.toFile(), Store(TestDatabase()))
+        val extras = Extras(scope, Store(TestDatabase()), audio.covers, youtube, testSettings(), MutableStateFlow(true)) {}
+        val queue = Downloads(scope, youtube, audio, extras, 1L..2L) {}
+        queue.startAll(listOf(song, Track("yt:aaaaaaaaaaa", "Other")))
+        waitFor("the refusal") { queue.batch.value?.end != null }
+        assertTrue("many songs at once" in queue.batch.value!!.end!!)
+        assertEquals("0123456789", queue.start(song).await().readText())
+    }
+
+    @Test fun `saving a song that was played doesn't fetch it again`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val store = Store(TestDatabase())
+        val audio = AudioFolder(folder.toFile(), store)
+        val extras = Extras(scope, store, audio.covers, youtube, testSettings(), MutableStateFlow(true)) {}
+        var fetched = 0
+        val played = PlayedSongs(scope, folder.resolve("played").toFile(), 0) { track, folder, onProgress ->
+            fetched++
+            youtube.fetchToPlay(track, folder, true, onProgress)
+        }
+        val downloads = Downloads(scope, youtube, audio, extras, played = played) {}
+        val track = Track("yt:abcdefghijk", "A song", listOf("Ann"))
+        played.open(played.get(track)).close()
+        waitFor("the song") { played.isHere(track.id) }
+        assertEquals(null, audio.find(track.id)) // playing puts nothing into the library
+        val sound = played.find(track.id)!!.let { copy -> played.open(copy).use { it.size } }
+        // Longer than what YouTube would answer now, so it shows where the file came from.
+        folder.resolve("played").toFile().walk().single { it.name == "audio.m4a" }.writeText("the copy here")
+        assertEquals("the copy here", downloads.start(track).await().readText())
+        assertEquals(10L to 1, sound to fetched)
+        assertEquals("Words of A song", store.lyrics(track.id)!!.text)
+
+        // One that is skipped is stopped in the helper too.
+        val slow = Track("yt:slowslowslo", "Slow")
+        played.get(slow)
+        waitFor("its folder") { folder.resolve("played").toFile().listFiles { f -> f.isDirectory }!!.size == 2 }
+        played.only(emptySet())
+        waitFor("the end") { played.find(slow.id) == null }
+        waitFor("nothing left behind") { folder.resolve("played").toFile().listFiles { f -> f.isDirectory }!!.size == 1 }
     }
 
     private companion object {

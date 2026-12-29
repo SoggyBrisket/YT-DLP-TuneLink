@@ -9,6 +9,8 @@ and an Android phone over Bluetooth.
   (create, rename, reorder, undo), download, a player with queue and repeat, like and dislike songs, and
   a smart shuffle that favours the ones you like. Seven themes. Tested with made-up search results,
   **not yet against the real YouTube**.
+- In both apps a song plays as soon as its first part is here, without being saved. The last 15 stay for a
+  while, and Save keeps one.
 - Both apps save each song's cover, details and, where there are any, lyrics, and pass them on when they
   sync. They work offline, and new m4a files carry them inside. Lyrics come from YouTube Music, then from
   [LRCLIB](https://lrclib.net), which is sent the song's title, artist, album and length; Settings can turn

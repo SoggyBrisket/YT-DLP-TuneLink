@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QElapsedTimer, QObject, QTimer, Signal
 from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QWidget
 
 from tunelink.core.model import Track
@@ -15,13 +15,14 @@ from tunelink.link.manager import LinkManager
 from tunelink.media.pages import Card, Catalog
 from tunelink.media.service import MediaFolder, MediaService, Source
 
-from .art import Art, track_picture
+from .art import DISK_BYTES, Art, track_picture
 from .downloads import Downloads
 from .player import Origin, Player
 from .tasks import Tasks
 
 MAX_RECENT = 24
 FEW_DOWNLOADS = 3  # more than these go one after the other
+SETTLE_MS = 800  # while someone skips on faster than this, nothing is fetched
 
 
 @dataclass(frozen=True)
@@ -58,8 +59,11 @@ class Controller(QObject):
     library_changed = Signal()  # songs or playlists
     scores_changed = Signal()
     said = Signal(str, object)  # a message, and a function that undoes it or None
+    offered = Signal(str, str, object)  # a message, a button and what it does
+    explained = Signal(str)  # the same, but only if no other message is showing
     opened = Signal(object)  # Route
     extras_changed = Signal(str)  # a song's cover, details or lyrics; its track id
+    played_changed = Signal(str)  # a song that is played without being saved; its track id
 
     def __init__(
         self,
@@ -77,19 +81,31 @@ class Controller(QObject):
         self.catalog, self.account = catalog, account
         self.tasks = Tasks(self, workers=6)
         self.art = Art(media.root.parent / "pictures", self)
+        limit = store.setting("picture_bytes")
+        self.art.set_limit(DISK_BYTES if limit is None else limit)
+        service.fetcher.uses_account = store.setting("account_downloads") is not False
         self.extras = service.extras
         self.extras.on_found = self.extras_changed.emit  # comes from another thread
         self.extras_changed.connect(self._use_cover)
         self.library_changed.connect(self._library_changed)
         self._library_changed()
         self.downloads = Downloads(store, media, service, Tasks(self))
-        self.player = Player(store, media, manager, self)
+        self.played = service.played
+        self.played.on_change = self.played_changed.emit  # comes from another thread
+        self.played_changed.connect(self._play_what_came)
+        self._to_fetch: Track | None = None
+        self._last_wish = QElapsedTimer()
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.timeout.connect(self._fetch_now)
+        self._to_save: set[str] = set()
+        self.player = Player(store, media, manager, self.played, self)
         self.player.fetches = store.setting("fetch") is not False
         self.player.set_volume((store.setting("volume") or 80) / 100)
         self.player.wanted.connect(self._fetch)
         self.player.said.connect(self.say)
         self.player.changed.connect(self._note_recent)
-        self.downloads.finished.connect(self.player.arrived)
+        self.downloads.finished.connect(self._downloaded)
         self.downloads.failed.connect(self._download_failed)
         self.downloads.joined.connect(self.library_changed)
 
@@ -119,19 +135,85 @@ class Controller(QObject):
     # --- playing --------------------------------------------------------------------
 
     def _fetch(self, track: Track) -> None:
-        if self.downloads.start(track):
-            self.library_changed.emit()  # a song that is downloaded is in the library too
+        """For playing. It isn't saved and doesn't join the library."""
+        quick = self._last_wish.isValid() and self._last_wish.elapsed() < SETTLE_MS
+        self._last_wish.start()
+        self._to_fetch = track
+        if quick:
+            self._settle.start(SETTLE_MS)
+        else:
+            self._fetch_now()
+
+    def _fetch_now(self) -> None:
+        self._settle.stop()
+        track, self._to_fetch = self._to_fetch, None
+        if track is None or track.id not in self.player.wants:
+            return
+        if self.downloads.is_running(track.id):
+            return  # it plays when that is done
+        if self.played.get(track).can_play:
+            self.player.arrived(track)
+
+    def _play_what_came(self, track_id: str) -> None:
+        copy = self.played.find(track_id)
+        if copy is None:
+            return
+        if not copy.error:
+            self.player.arrived(copy.track)
+        elif self.player.loading or not self._is_playing(track_id):  # or the player finds out
+            self._gone(copy.track, copy.error)
+        self.player.changed.emit()
+
+    def _is_playing(self, track_id: str) -> bool:
+        return self.player.track is not None and self.player.track.id == track_id
+
+    def _downloaded(self, track: Track) -> None:
+        self.player.arrived(track)
+        if track.id in self._to_save:
+            self._to_save.discard(track.id)
+            self.say(f"Saved “{track.title}” to your library")
+        self.player.changed.emit()
 
     def _download_failed(self, track: Track, e: Exception | None) -> None:
-        playing = self.player.track
-        waits = self.player.loading and playing is not None and playing.id == track.id
+        self._to_save.discard(track.id)
+        waits = self.player.loading and self._is_playing(track.id)
         if waits or not self.downloads.was_in_batch(track):
-            self.player.gone(track, str(e) if e else None)
+            self._gone(track, e)
+        self.player.changed.emit()
+
+    def _gone(self, track: Track, e: Exception | None) -> None:
+        self.player.gone(track, str(e) if e else None, getattr(e, "refused", False))
+        if getattr(e, "sign_in", False):
+            text = f"Couldn't get “{track.title}”: {e}"
+            self.offered.emit(text, "Sign in", lambda: self.open("settings"))
+
+    def is_unsaved(self, track: Track) -> bool:
+        """It is only here for a while, because it was played."""
+        copy = self.played.find(track.id)
+        return bool(copy and not copy.error and not self.media.find(track.id))
+
+    def save(self, track: Track) -> None:
+        """Keeps a song that was played."""
+        if self.is_unsaved(track):
+            self._to_save.add(track.id)
+        self.download([track])
+        self.player.changed.emit()
+
+    def _save_copies(self, tracks: list[Track]) -> None:
+        """What someone likes or puts into the library is saved if it is here anyway. So it never
+        has to be fetched a second time."""
+        started = [self.downloads.start(t) for t in tracks if self.is_unsaved(t)]
+        if any(started):
+            self.player.changed.emit()
 
     def _note_recent(self) -> None:
         t = self.player.track
+        self.played.only(self.player.wants)
         if t is None or self.player.loading:
             return
+        self.played.heard(t.id)
+        if self.is_unsaved(t) and not self.store.setting("told_unsaved"):
+            self.explained.emit("Songs you play are only kept for a while. Press Save to keep one.")
         recent = self.store.setting("recent") or []
         if recent[:1] != [t.id]:
             recent = [t.id, *(id for id in recent if id != t.id)][:MAX_RECENT]
@@ -156,6 +238,8 @@ class Controller(QObject):
             self.say("Only songs in your library can be disliked")
             return
         self.scores_changed.emit()
+        if like:
+            self._save_copies(tracks)
         what = f"“{tracks[0].title}”" if len(tracks) == 1 else songs(len(tracks))
         now = f", score {scores[0]}" if len(tracks) == 1 else ""
         self.say(f"{'Liked' if like else 'Disliked'} {what}{now}")
@@ -164,12 +248,14 @@ class Controller(QObject):
         tracks = _once(tracks)
         for t in tracks:
             self.store.add_track(t)
+        self._save_copies(tracks)
         self.library_changed.emit()
         self.say(f"Added {songs(len(tracks))} to your library")
 
     def add_to_playlist(self, id: str, tracks: list[Track]) -> None:
         for t in tracks:
             self.store.add_to_playlist(id, t)
+        self._save_copies(_once(tracks))
         self.library_changed.emit()
         self.say(f"Added {songs(len(tracks))} to “{self.playlist_name(id)}”")
 

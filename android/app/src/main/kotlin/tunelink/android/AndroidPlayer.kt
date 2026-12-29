@@ -14,6 +14,8 @@ import androidx.media3.common.Player as MediaPlayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -30,6 +32,7 @@ import kotlinx.coroutines.withContext
 import tunelink.App
 import tunelink.core.Track
 import tunelink.media.MediaFailed
+import tunelink.media.Refused
 import tunelink.play.Place
 import tunelink.play.Player
 import tunelink.play.PlayerState
@@ -63,7 +66,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         val music = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(ProgressiveMediaSource.Factory(source))
+            .setMediaSourceFactory(ProgressiveMediaSource.Factory(source).setLoadErrorHandlingPolicy(Retries()))
             .setAudioAttributes(music, true) // pauses for calls and other apps
             .setHandleAudioBecomingNoisy(true) // pauses when headphones are pulled out
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -221,6 +224,12 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
             .build()
     }
 
+    /** What YouTube or the helper said stands, so it isn't asked again at once. Play tries again. */
+    private class Retries : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+            if (loadErrorInfo.exception is MediaFailed) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
+    }
+
     private enum class Origin { LIST, QUEUED, DRAWN }
 
     private val MediaItem.origin: Origin? get() = localConfiguration?.tag as? Origin
@@ -242,7 +251,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
             val title = trackOf(exo.currentMediaItem)?.title.orEmpty()
             val why = reason?.message ?: "it couldn't be played."
             now.update { it.copy(problem = why) }
-            if (exo.currentMediaItem?.mediaId == chosen) {
+            if (reason is Refused || exo.currentMediaItem?.mediaId == chosen) { // the next would be refused too
                 app.say("Couldn't get “$title”: $why")
                 return exo.pause()
             }
@@ -259,6 +268,9 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         override fun onEvents(player: MediaPlayer, events: MediaPlayer.Events) {
             if (player.isPlaying) failures = 0
             if (player.mediaItemCount == 0 && now.value.queue.isEmpty()) return
+            // Whatever else is still on its way for playing is stopped.
+            val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let(player::getMediaItemAt)
+            app.played.only(setOfNotNull(player.currentMediaItem?.mediaId, next?.mediaId))
             val changed = events.contains(MediaPlayer.EVENT_TIMELINE_CHANGED)
             now.update { old ->
                 old.copy(

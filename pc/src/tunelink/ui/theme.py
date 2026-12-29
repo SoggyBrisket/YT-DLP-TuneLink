@@ -171,6 +171,11 @@ QPushButton[role="primary"]:disabled {{ background: {t.surface}; color: {faded};
   border-color: {t.line}; }}
 QPushButton[role="chip"]:checked {{ background: {t.text}; color: {t.background};
   border-color: {t.text}; }}
+QPushButton[role="save"] {{ background: transparent; color: {t.accent};
+  border: 1px solid {t.accent}; border-radius: 14px; padding: 5px 12px; }}
+QPushButton[role="save"]:hover {{ background: {t.surface}; }}
+QPushButton[role="save"]:focus {{ border: 2px solid {t.accent}; padding: 4px 11px; }}
+QPushButton[role="save"]:disabled {{ color: {t.muted}; border-color: {t.line}; }}
 QPushButton[role="link"] {{ background: transparent; border: 1px solid transparent;
   color: {t.muted}; padding: 7px 8px; }}
 QPushButton[role="link"]:hover {{ color: {t.text}; }}
