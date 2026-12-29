@@ -133,6 +133,28 @@ class ScreensTest {
         }
     }
 
+    @Test fun `the songs to download can be looked through first`() {
+        stage.addSongs(folder.toFile()) // the first four are here
+        val artist = Card(Kind.ARTIST, "x", "Mira Vale")
+        both { shape ->
+            nav.open(Route.CardPage(artist, false))
+            settle("$shape-artist")
+            nav.open(Route.SongListPage(artist))
+            settle("$shape-song-list")
+            val list = nav.songLists[artist]!!
+            assertEquals(SONGS.drop(4), list.wanted(stage.app))
+            list.leaveOut(stage.app, SONGS.drop(6))
+            settle()
+            assertEquals(SONGS.subList(4, 6), list.wanted(stage.app))
+            stage.app.note.value!!.undo!!()
+            settle()
+            assertEquals(3, list.wanted(stage.app).size)
+            nav.open(Route.SongListPage(artist.copy(id = "slow")))
+            settle("$shape-song-list-loading")
+            nav.songLists.clear()
+        }
+    }
+
     @Test fun `lyrics follow the music, and saved covers are used`() {
         stage.addSongs(folder.toFile())
         val sung = (1..30).joinToString("\n") { n ->

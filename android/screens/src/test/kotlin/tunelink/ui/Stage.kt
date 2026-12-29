@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -39,9 +40,11 @@ import tunelink.media.Dated
 import tunelink.media.Downloaded
 import tunelink.media.Found
 import tunelink.media.Kind
+import tunelink.media.Listed
 import tunelink.media.MediaFailed
 import tunelink.media.Page
 import tunelink.media.Shelf
+import tunelink.media.SongList
 import tunelink.media.Source
 import tunelink.media.YouTube
 import tunelink.play.Place
@@ -163,6 +166,14 @@ class FakeYouTube : YouTube {
 
     override suspend fun open(card: Card, own: Boolean, refresh: Boolean) =
         Dated(Page(card.title, "Mira Vale · 2024", null, SONGS), if (own) AT else null)
+
+    override suspend fun allSongs(card: Card, onProgress: (Long, Long?) -> Unit): SongList {
+        if (card.id == "slow") {
+            onProgress(11, 60)
+            awaitCancellation()
+        }
+        return SongList(SONGS.map { Listed(it) }, if (card.kind == Kind.ARTIST) listOf("Live in the rain") else emptyList())
+    }
 
     override suspend fun savedPage(card: Card, own: Boolean): Dated<Page>? = null
     override suspend fun account() = info

@@ -1,8 +1,9 @@
 """The person's own YouTube pages: their mixes, playlists and recommendations.
 
 Signing in is optional. YouTube Music and YouTube no longer accept Google's official sign-in for
-apps (OAuth), so this uses the sign-in of the person's browser. docs/account.md has the steps
-for the person and what the phone needs to do the same.
+apps (OAuth), so this uses what a browser gets when the person signs in on Google's own page: in
+a window of ours (ui/signin_window.py), or in their Firefox. docs/account.md has the reasons, and
+what the phone needs to do the same.
 
 The sign-in opens the whole YouTube account, so treat it like a password:
 - it is stored only through `core/secrets.py`, never in the library, which syncs;
@@ -12,7 +13,7 @@ The sign-in opens the whole YouTube account, so treat it like a password:
   their pages and there is no copy from the last day. Nothing asks YouTube at start or by itself.
   A playlist is first asked for without it.
 
-`home`, `open`, `sign_in` and `sign_in_firefox` block, so run them off the window's thread. Failures
+`home`, `open` and the ways to sign in block, so run them off the window's thread. Failures
 are `AccountError`, with a text for the person.
 """
 
@@ -22,7 +23,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -47,6 +51,16 @@ log = logging.getLogger(__name__)
 
 SIGNED_OUT, SIGNED_IN, EXPIRED = "signed_out", "signed_in", "expired"
 
+# What the sign-in window answers.
+WINDOW_SIGNED_IN, WINDOW_CLOSED, WINDOW_REFUSED = "signed_in", "closed", "refused"
+WINDOW_MISSING, WINDOW_FAILED, WINDOW_SLOW = "missing", "failed", "slow"
+_WINDOW_SAYS = {
+    WINDOW_REFUSED: "Google didn't allow signing in from TuneLink's window.",
+    WINDOW_MISSING: "The sign-in window needs Microsoft Edge WebView2, which comes with Windows 11."
+    " On Windows 10, install the “Evergreen” WebView2 Runtime from Microsoft and try again.",
+    WINDOW_SLOW: "The sign-in window was open for too long, so it was closed. Please try again.",
+}
+
 MAX_PLAYLIST_TRACKS = 2000
 MIX_TRACKS = 50  # a mix has no end
 _HOME_ROWS = 8
@@ -54,7 +68,7 @@ _HOME_ENTRIES = 100  # YouTube's home page is mostly videos, with mixes in betwe
 _FEED_SECONDS = 120
 
 _TAG, _PURPOSE = b"TLACCT1", b"TuneLink YouTube sign-in"
-_NEEDED = "__Secure-3PAPISID"  # the part that ytmusicapi and yt-dlp sign requests with
+NEEDED = "__Secure-3PAPISID"  # the part that ytmusicapi and yt-dlp sign requests with
 _NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _VALUE = re.compile(r"[!#-+\--:<-\[\]-~]*")  # what RFC 6265 allows
 # Made for one person: without the sign-in YouTube gives other songs under the same id, or none.
@@ -75,6 +89,13 @@ class SignInExpired(AccountError):
 
     def __init__(self, text: str = "Your YouTube sign-in has ended. Please sign in again."):
         super().__init__(text)
+
+
+class SignInCancelled(AccountError):
+    """The person closed the window or pressed Cancel. Nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__("Signing in was cancelled.")
 
 
 @dataclass(frozen=True)
@@ -98,20 +119,23 @@ def parse_pasted(text: str) -> SignIn:
         text = re.sub(r"\^(.)", r"\1", text)
     text = text.replace('"%"', "%")
     text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
-    line = re.search(rf"[^\r\n'\"]*{_NEEDED}=[^\r\n'\"]*", text)
-    if line is None:
+    at = text.find(f"{NEEDED}=")
+    if at < 0:
         if re.search(r"youtube\.com|cookie", text, re.IGNORECASE):
             raise AccountError(
                 "There is no sign-in in this copy. Check that you are signed in on"
                 " music.youtube.com, and copy a request whose name starts with “browse”."
             )
         raise AccountError("This isn't a copied YouTube request. Please follow the steps again.")
+    # Searching for all of this with one expression took minutes for a long copy, and froze the app.
+    start = max(text.rfind(c, 0, at) for c in "\r\n'\"") + 1
+    line = re.split(r"[\r\n'\"]", text[start:], maxsplit=1)[0]
     cookies = {}
-    for pair in re.sub(r"^.*?cookie:\s*", "", line[0], flags=re.IGNORECASE).split(";"):
+    for pair in re.sub(r"^.*?cookie:\s*", "", line, flags=re.IGNORECASE).split(";"):
         name, _, value = pair.strip().partition("=")
         if _NAME.fullmatch(name) and _VALUE.fullmatch(value):
             cookies[name] = value
-    if not cookies.get(_NEEDED):
+    if not cookies.get(NEEDED):
         raise AccountError("The copy is damaged. Please copy the request again.")
     account = re.search(r"x-goog-authuser\W{1,6}(\d+)", text, re.IGNORECASE)
     if account and int(account[1]):
@@ -138,9 +162,24 @@ def _from_firefox() -> SignIn:
         log.warning("could not read Firefox's cookies: %s", type(e).__name__)
         raise AccountError("Firefox's sign-in could not be read. Try the other way.") from None
     cookies = {c.name: c.value or "" for c in jar if c.domain == ".youtube.com"}
-    if not cookies.get(_NEEDED):
+    if not cookies.get(NEEDED):
         raise SignInExpired("Firefox isn't signed in to YouTube. Sign in there, then try again.")
     return SignIn(cookies, firefox=True)
+
+
+_WINDOW_FOLDER = "tunelink-sign-in-"
+
+
+def _delete_window_folders(folder: Path | None = None) -> None:
+    """The browser's files. They hold no sign-in, because it runs in private mode. Its programs
+    need a moment to let go of them; what stays is deleted the next time."""
+    folders = [folder] if folder else list(Path(tempfile.gettempdir()).glob(f"{_WINDOW_FOLDER}*"))
+    for each in folders:
+        for _ in range(10 if folder else 1):
+            shutil.rmtree(each, ignore_errors=True)
+            if not each.exists():
+                break
+            time.sleep(0.3)
 
 
 class _ReadOnly(requests.Session):
@@ -220,6 +259,8 @@ class Account:
         self._lock = threading.Lock()  # held only briefly, never while asking YouTube
         self._preparing = threading.Lock()
         self._running: set[subprocess.Popen[bytes]] = set()
+        self._window: subprocess.Popen[bytes] | None = None
+        self._attempt = object()  # replaced when signing in starts or is cancelled
         self._client: Any = None
         self._sign_in: SignIn | None = None
         self._state = SIGNED_OUT
@@ -236,14 +277,98 @@ class Account:
     # --- signing in and out -----------------------------------------------------------
 
     def sign_in(self, pasted: str) -> None:
-        self._accept(parse_pasted(pasted))
+        """With cookies or a copied request. The phone gives what its own window got."""
+        attempt = self._begin()
+        self._accept(parse_pasted(pasted), attempt)
 
     def sign_in_firefox(self) -> None:
         """Use whatever Firefox is signed in to, now and from here on."""
-        self._accept(_from_firefox())
+        attempt = self._begin()
+        self._accept(_from_firefox(), attempt)
+
+    def sign_in_window(self, checking: Callable[[], None] = lambda: None) -> None:
+        """Let the person sign in on Google's page in a window of its own. Blocks until they are
+        done with it. `checking` is called when only YouTube's answer is still missing."""
+        attempt = self._begin()
+        answer = self._ask_window(attempt)
+        status = answer.get("status")
+        if status == WINDOW_CLOSED:
+            raise SignInCancelled
+        if status != WINDOW_SIGNED_IN:
+            log.warning("the sign-in window ended: %s %s", status, answer.get("detail", ""))
+            raise AccountError(
+                _WINDOW_SAYS.get(status, "The sign-in window didn't work. Please try again.")
+            )
+        cookies = {
+            name: value
+            for name, value in answer["cookies"].items()
+            if _NAME.fullmatch(name) and _VALUE.fullmatch(value)
+        }
+        if not cookies.get(NEEDED):
+            raise AccountError("The sign-in window didn't work. Please try again.")
+        checking()
+        self._accept(SignIn(cookies), attempt)
+
+    def cancel_sign_in(self) -> None:
+        """Doesn't block. An answer that still arrives is thrown away."""
+        with self._lock:
+            self._attempt = object()
+            window, self._window = self._window, None
+        if window:
+            window.stdin.close()  # asks it to close, so that the browser can end properly
+            late = threading.Timer(5, window.kill)
+            late.daemon = True
+            late.start()
+
+    def _begin(self) -> object:
+        self.cancel_sign_in()  # one at a time
+        with self._lock:
+            return self._attempt
+
+    def _ask_window(self, attempt: object) -> dict[str, Any]:
+        _delete_window_folders()  # of a window that was cut off
+        folder = Path(tempfile.mkdtemp(prefix=_WINDOW_FOLDER))
+        try:
+            process = subprocess.Popen(
+                [python(), "-m", "tunelink.ui.signin_window", str(folder)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            self._running.add(process)
+            try:
+                with self._lock:
+                    cancelled = self._attempt is not attempt
+                    if not cancelled:
+                        self._window = process
+                if cancelled:
+                    raise SignInCancelled
+                if sys.platform == "win32":  # or it could open behind TuneLink
+                    import ctypes
+
+                    ctypes.windll.user32.AllowSetForegroundWindow(process.pid)
+                out = process.stdout.read()
+            finally:
+                with self._lock:
+                    if self._window is process:
+                        self._window = None
+                process.kill()
+                process.wait()
+                self._running.discard(process)
+        finally:
+            _delete_window_folders(folder)
+        with self._lock:
+            if self._attempt is not attempt:
+                raise SignInCancelled
+        try:
+            return json.loads(out)
+        except ValueError:  # it crashed
+            return {"status": WINDOW_FAILED, "detail": f"exit code {process.returncode}"}
 
     def sign_out(self) -> None:
         """Forget everything about the account on this PC."""
+        self.cancel_sign_in()
         with self._lock:
             self._sign_in = self._client = None
             self._state = SIGNED_OUT
@@ -256,13 +381,15 @@ class Account:
         for process in list(self._running):
             process.kill()
 
-    def _accept(self, new: SignIn) -> None:
+    def _accept(self, new: SignIn, attempt: object) -> None:
         """Keep a sign-in only once YouTube has answered to it."""
         with _explained():
             client = self._make_music(new)
             name = client.get_account_info()["accountName"]
         new = SignIn(new.cookies, new.channel, new.firefox, name)
         with self._lock:
+            if self._attempt is not attempt:
+                raise SignInCancelled
             self._pages.clear()  # they may be another account's
             self._save(new)
             self._sign_in, self._client, self._state = new, client, SIGNED_IN

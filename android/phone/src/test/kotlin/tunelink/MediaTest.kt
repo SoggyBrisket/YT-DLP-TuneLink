@@ -22,6 +22,8 @@ import tunelink.core.Lyrics
 import tunelink.core.Store
 import tunelink.core.Track
 import tunelink.media.AccountInfo
+import tunelink.media.Batch
+import tunelink.media.Card
 import tunelink.media.Download
 import tunelink.media.Downloads
 import tunelink.media.Extras
@@ -119,6 +121,51 @@ class MediaTest {
         val less = youtube.extras(song, setOf(Extras.LYRICS), lrclib = false)
         assertEquals(listOf(null, null, setOf(Extras.LYRICS)), listOf(less.cover, less.lyrics, less.looked))
         assertTrue(youtube.extras(song.copy(id = "yt:unreachable"), setOf(Extras.DETAILS), false).looked.isEmpty())
+    }
+
+    @Test fun `lists all songs of an artist`() = runBlocking {
+        val seen = ArrayList<Pair<Long, Long?>>()
+        val found = youtube.allSongs(Card(Kind.ARTIST, "UC1", "Ann")) { read, total -> seen += read to total }
+        assertEquals(listOf("A song"), found.songs.map { it.track.title })
+        assertEquals("LP", found.songs.single().track.album)
+        assertEquals(listOf("Lost"), found.unread)
+        assertEquals(listOf<Pair<Long, Long?>>(0L to 2L, 1L to 2L), seen)
+    }
+
+    @Test fun `many downloads take turns, and one that fails doesn't stop the rest`(): Unit = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val audio = AudioFolder(folder.toFile(), Store(TestDatabase()))
+        val extras = Extras(scope, Store(TestDatabase()), audio.covers, youtube, testSettings(), MutableStateFlow(true)) {}
+        val turns = java.util.concurrent.CopyOnWriteArrayList<String>()
+        fun songs(vararg ids: String) = ids.map { Track("yt:$it", it) }
+        val quick = Downloads(scope, youtube, audio, extras, 1L..2L, { turns += it.title }) {}
+        assertEquals(3, quick.startAll(songs("aaaaaaaaaaa", "failsfailsf", "ccccccccccc", "aaaaaaaaaaa")))
+        waitFor("the end") { quick.batch.value?.end != null }
+        assertEquals("2 of 3 songs downloaded. These didn't work: “failsfailsf”.", quick.batch.value!!.end)
+        assertEquals(listOf("aaaaaaaaaaa", "failsfailsf", "ccccccccccc"), turns)
+        assertEquals(0, quick.startAll(songs("aaaaaaaaaaa"))) // it is here
+
+        quick.startAll(songs("refusedrefu", "ddddddddddd"))
+        waitFor("the refusal") { quick.batch.value?.end != null }
+        assertTrue(quick.batch.value!!.end!!.startsWith("YouTube refuses"))
+        assertTrue("yt:ddddddddddd" !in quick.state.value)
+
+        // A song that is played doesn't wait for the others.
+        val resting = Downloads(scope, youtube, audio, extras, 60_000L..60_001L) {}
+        resting.startAll(songs("eeeeeeeeeee", "fffffffffff", "ggggggggggg", "hhhhhhhhhhh"))
+        waitFor("the first") { resting.batch.value?.done == 1 }
+        assertEquals("0123456789", resting.start(songs("ggggggggggg").single()).await().readText())
+        resting.cancel("yt:hhhhhhhhhhh")
+        assertEquals(Batch(2, 1), resting.batch.value)
+        resting.stopAll()
+        assertEquals("Stopped. 1 of 2 songs downloaded.", resting.batch.value!!.end)
+        assertTrue(resting.state.value.isEmpty())
+        resting.startAll(songs("slowslowslo"))
+        waitFor("progress") { resting.state.value["yt:slowslowslo"] is Download.Running }
+        resting.stopAll()
+        waitFor("nothing left behind") { audio.root.list()!!.none { it.startsWith(".download") } }
+        resting.forgetBatch()
+        assertEquals(null, resting.batch.value)
     }
 
     private companion object {

@@ -2,6 +2,8 @@ package tunelink.android
 
 import android.bluetooth.BluetoothManager
 import android.graphics.Bitmap
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
@@ -143,6 +145,64 @@ class AppTest {
         waitFor("the helper") { app.account.value != null }
     }
 
+    /**
+     * Everything is real except yt-dlp, which a small script stands in for, and the network is off, so
+     * nothing is asked of YouTube. A test keeps its app running, so this can't show that Android would;
+     * it does show that the service holds the phone awake, and lets go at the end.
+     */
+    @Test fun manyDownloadsGoOnWithTheScreenOff() {
+        runBlocking { app.youtube.account() } // starts the helper, which unpacks yt-dlp
+        val ytdlp = rule.activity.noBackupFilesDir.walk().first { it.isFile && it.name == "yt-dlp" }
+        val real = ytdlp.readBytes()
+        val power = rule.activity.getSystemService(PowerManager::class.java)
+        val name = "${rule.activity.packageName}/${DownloadService::class.java.name}"
+        fun service() = shell("dumpsys activity services $name")
+        fun isAwake() = "tunelink:downloads" in shell("dumpsys power").substringAfter("Wake Locks:").substringBefore("Suspend Blockers:")
+        val songs = List(3) { Track("yt:t%09d%d".format(System.nanoTime() / 1000 % 1_000_000_000, it), "Song $it", listOf("Mira Vale")) }
+        try {
+            shell("svc wifi disable")
+            shell("svc data disable")
+            ytdlp.writeText(FAKE_YTDLP)
+            app.downloadInTurn(songs)
+            waitQuietly("the service") { "isForeground=true" in service() }
+            shell("input keyevent KEYCODE_SLEEP")
+            waitQuietly("the dark") { !power.isInteractive }
+            val before = app.downloads.batch.value!!
+            assertTrue("$before", before.end == null && before.done < songs.size)
+            assertTrue("the phone stays awake", isAwake())
+            waitQuietly("all songs") { app.downloads.batch.value?.end != null }
+            assertEquals("3 of 3 songs downloaded.", app.downloads.batch.value!!.end)
+            assertTrue("still dark", !power.isInteractive)
+            assertTrue(songs.all { app.audio.find(it.id) != null })
+            waitQuietly("the service's end") { "isForeground=true" !in service() }
+            waitQuietly("the phone may sleep") { !isAwake() }
+        } finally {
+            ytdlp.writeBytes(real)
+            shell("svc wifi enable")
+            shell("svc data enable")
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            app.downloads.stopAll()
+            app.downloads.forgetBatch()
+            runBlocking { app.library.edit { songs.forEach { removeTrack(it.id) } } } // other tests count the songs
+            waitQuietly("the light") { power.isInteractive }
+        }
+    }
+
+    private fun shell(command: String): String {
+        val answer = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
+        return ParcelFileDescriptor.AutoCloseInputStream(answer).use { it.readBytes().decodeToString() }
+    }
+
+    /** Without a look at the screen, which draws nothing while it is off. */
+    private fun waitQuietly(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 120_000
+        while (!condition()) {
+            assertTrue("waiting for: $what; ${app.downloads.batch.value}", System.currentTimeMillis() < end)
+            Thread.sleep(200)
+        }
+    }
+
     @Test fun keepsSecretsWithTheKeystore() {
         val folder = rule.activity.noBackupFilesDir
         val file = SecretFile(File(folder, "test-secret"), "test")
@@ -178,5 +238,13 @@ class AppTest {
 
     private companion object {
         val TITLES = listOf("Paper Lanterns", "Glass Orchard", "Copper Wires", "Tangerine Sky", "Saltwater Radio", "Slow Tide")
+
+        val FAKE_YTDLP = """
+            import sys, time
+            print("TUNELINK 5 10", flush=True)
+            time.sleep(1)
+            to = sys.argv[sys.argv.index("-o") + 1].replace("%(ext)s", "m4a")
+            open(to, "wb").write(b"0123456789")
+        """.trimIndent()
     }
 }

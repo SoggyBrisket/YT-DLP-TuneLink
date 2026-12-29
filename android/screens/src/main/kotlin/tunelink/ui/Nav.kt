@@ -18,6 +18,9 @@ sealed interface Route {
     data object Licences : Route
     data class PlaylistPage(val id: String) : Route
     data class CardPage(val card: Card, val own: Boolean) : Route
+
+    /** All songs of an artist or an album, to choose from before downloading. */
+    data class SongListPage(val card: Card) : Route
     data class AccountPage(val source: Source) : Route
 }
 
@@ -32,6 +35,11 @@ class Nav {
     /** What pages from the web showed last, so that coming back to one doesn't load it again. */
     internal val loaded = object : LinkedHashMap<Route, WebState<*>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<Route, WebState<*>>) = size > 20
+    }
+
+    /** The same for lists of songs to download. */
+    internal val songLists = object : LinkedHashMap<Card, SongListState>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Card, SongListState>) = size > 5
     }
 
     val page: Route get() = pages.last()

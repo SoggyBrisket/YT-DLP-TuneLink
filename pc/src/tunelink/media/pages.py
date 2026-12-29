@@ -63,6 +63,7 @@ class Catalog:
     def __init__(self, ytdlp: YtDlp | None = None, ytmusic: Any = None):
         self._ytdlp = ytdlp or YtDlp()
         self._ytmusic = ytmusic
+        self.stopped = False
 
     @property
     def _music(self) -> Any:
@@ -74,6 +75,7 @@ class Catalog:
 
     def stop(self) -> None:
         """End what is running, for when the app closes."""
+        self.stopped = True
         self._ytdlp.stop()
 
     def search(self, query: str) -> list[Shelf]:
@@ -132,6 +134,30 @@ class Catalog:
             tracks_from_music((a.get("songs") or {}).get("results"), artist=name),
             tuple(shelves),
         )
+
+    def releases(self, card: Card) -> tuple[list[Card], tuple[Track, ...], list[str]]:
+        """All albums, then all singles and EPs of an artist, also those that the artist's page only
+        links to; the popular songs; and the names of rows that couldn't be read to their end."""
+        a = self._music.get_artist(card.id)
+        name = a.get("name") or card.title
+        cards: dict[str, Card] = {}
+        unread = []
+        for key in ("albums", "singles"):
+            title, kind = _ARTIST_ROWS[key]
+            row = a.get(key) or {}
+            found = row.get("results") or []
+            if row.get("browseId") and row.get("params"):
+                try:
+                    full = self._music.get_artist_albums(row["browseId"], row["params"], limit=None)
+                    found = [*full, *found]
+                except Exception as e:  # keep the first few, which the page itself has
+                    log.warning("not all %s could be listed: %s", key, type(e).__name__)
+                    unread.append(f"more {title.lower().replace('eps', 'EPs')}")
+            for r in found:
+                if c := _artist_card(r, kind, name):
+                    cards.setdefault(c.id, c)
+        popular = tracks_from_music((a.get("songs") or {}).get("results"), artist=name)
+        return list(cards.values()), popular, unread
 
 
 _ARTIST_ROWS = {

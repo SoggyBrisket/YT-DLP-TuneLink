@@ -1,5 +1,6 @@
 package tunelink.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -93,13 +94,15 @@ fun CardPage(app: App, nav: Nav, route: Route.CardPage) {
     var picks by remember { mutableStateOf(false) }
     val page = state.now?.content ?: Page(card.title, card.subtitle, card.thumbnailUrl)
     val picture = safePicture(page.thumbnailUrl)
+    val hasSongList = card.kind == Kind.ARTIST || card.kind == Kind.ALBUM
     Column(Modifier.fillMaxSize().tinted(rememberTint(picture, card.id)).padding(top = room.top)) {
         PageBar(nav, "") {
             if (page.tracks.isNotEmpty() && card.kind != Kind.ARTIST) {
-                val actions = listOf(
+                val actions = listOfNotNull(
                     Action("Add all to a playlist", Icons.Playlist) { picks = true },
                     Action("Save as playlist", Icons.Library) { app.createPlaylist(page.title, page.tracks) },
-                    Action("Download all", Icons.Download) { app.download(page.tracks) },
+                    // Albums have a button for it, which shows the songs first.
+                    Action("Download all", Icons.Download) { app.download(page.tracks) }.takeIf { !hasSongList },
                 )
                 Menu("More for ${page.title}", actions)
             }
@@ -114,6 +117,14 @@ fun CardPage(app: App, nav: Nav, route: Route.CardPage) {
             if (state.now != null) {
                 val place = Place(null, page.title, page.tracks)
                 if (page.tracks.isNotEmpty()) item { PlayButtons(app, page.tracks, place) }
+                if (hasSongList) {
+                    item {
+                        Box(Modifier.padding(start = room.margin, end = room.margin, bottom = 12.dp)) {
+                            SideButton("Download all songs", Icons.Download) { nav.open(Route.SongListPage(card)) }
+                        }
+                    }
+                }
+                item { BatchLine(app) }
                 itemsIndexed(page.tracks) { i, t -> Song(app, facts, t, { app.player.play(page.tracks, i, place) }) }
                 shelves(app, nav, facts, page.shelves, own = false)
                 if (page.tracks.isEmpty() && page.shelves.isEmpty()) item { Message("Nothing here", "YouTube shows no songs on this page.") }

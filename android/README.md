@@ -52,7 +52,7 @@ every release.
 
 Tests use a local socket instead of Bluetooth, and made-up answers from YouTube. Still to be tried on a real phone:
 Bluetooth and Wi-Fi with a real PC (`wifiAddresses` finds the phone's addresses by connection name), the
-camera, saved covers in the notification, an update from GitHub installing over the app, whether Google allows
+camera, saved covers in the notification, `DownloadService` keeping many downloads going with the screen off, an update from GitHub installing over the app, whether Google allows
 signing in inside the app, playing for hours with the screen off, and a real phone's Keystore.
 
 ## Using `core`

@@ -48,6 +48,7 @@ from .icons import IconButton, draw
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
 from .settings import SettingsPage
+from .songlist import SongListPage
 from .theme import look, plain
 from .updates import UpdateBar, Updates
 
@@ -313,6 +314,7 @@ class MainWindow(QMainWindow):
             "playlist": lambda: SongsPage(app, value),
             "card": lambda: CardPage(app, value, "card"),
             "mine": lambda: CardPage(app, value, "mine"),
+            "songs-of": lambda: SongListPage(app, value),
             "account": lambda: AccountPage(app, value),
             "settings": lambda: SettingsPage(app, self.updates),
             "playing": lambda: PlayingPage(app),

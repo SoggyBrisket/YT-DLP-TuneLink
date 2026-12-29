@@ -110,6 +110,7 @@ class LinkManager:
         self._identity: Identity | None = None
         self._desk = desk or PairingDesk()
         self._lock = threading.Lock()  # guards _links, _stopped and which peers are paired
+        self._emitting = threading.RLock()  # held while on_event runs, so that stop can wait
         self._links: dict[bytes, DeviceLink] = {}
         self._handshakes = threading.BoundedSemaphore(MAX_HANDSHAKES)
         self._copying = threading.Lock()  # one copy at a time: they share the radio and the disk
@@ -138,8 +139,9 @@ class LinkManager:
         self._listener.start()
 
     def stop(self) -> None:
-        """End everything. The store may be closed after this returns."""
-        with self._lock:
+        """End everything. The store may be closed after this returns, and on_event isn't called
+        any more: what it reports to may be gone."""
+        with self._emitting, self._lock:
             self._stopped = True
             links = list(self._links.values())
         self._desk.close()
@@ -328,8 +330,9 @@ class LinkManager:
         self._emit(Event("state"))
 
     def _emit(self, event: Event) -> None:
-        if not self._stopped:
-            self.on_event(event)
+        with self._emitting:
+            if not self._stopped:
+                self.on_event(event)
 
 
 class DeviceLink:

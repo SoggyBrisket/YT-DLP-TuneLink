@@ -21,13 +21,15 @@ from .player import Origin, Player
 from .tasks import Tasks
 
 MAX_RECENT = 24
+FEW_DOWNLOADS = 3  # more than these go one after the other
 
 
 @dataclass(frozen=True)
 class Route:
     """A page and what it shows, like a web address."""
 
-    page: str  # home, search, library, playlist, card, account, devices, settings or playing
+    # home, search, library, playlist, card, mine, songs-of, account, devices, settings or playing
+    page: str
     value: Any = None  # the query, playlist id, Card or Source; for playing "lyrics" or None
 
     @property
@@ -88,9 +90,8 @@ class Controller(QObject):
         self.player.said.connect(self.say)
         self.player.changed.connect(self._note_recent)
         self.downloads.finished.connect(self.player.arrived)
-        self.downloads.failed.connect(
-            lambda track, e: self.player.gone(track, str(e) if e else None)
-        )
+        self.downloads.failed.connect(self._download_failed)
+        self.downloads.joined.connect(self.library_changed)
 
     def say(self, text: str, undo: Callable[[], None] | None = None) -> None:
         self.said.emit(text, undo)
@@ -120,6 +121,12 @@ class Controller(QObject):
     def _fetch(self, track: Track) -> None:
         if self.downloads.start(track):
             self.library_changed.emit()  # a song that is downloaded is in the library too
+
+    def _download_failed(self, track: Track, e: Exception | None) -> None:
+        playing = self.player.track
+        waits = self.player.loading and playing is not None and playing.id == track.id
+        if waits or not self.downloads.was_in_batch(track):
+            self.player.gone(track, str(e) if e else None)
 
     def _note_recent(self) -> None:
         t = self.player.track
@@ -167,8 +174,14 @@ class Controller(QObject):
         self.say(f"Added {songs(len(tracks))} to “{self.playlist_name(id)}”")
 
     def download(self, tracks: list[Track]) -> None:
-        if any([self.downloads.start(t) for t in tracks]):
+        if len(tracks) > FEW_DOWNLOADS:
+            self.download_in_turn(tracks)
+        elif any([self.downloads.start(t) for t in tracks]):
             self.library_changed.emit()
+
+    def download_in_turn(self, tracks: list[Track]) -> None:
+        if n := self.downloads.start_all(tracks):
+            self.say(f"Downloading {songs(n)}, one after the other")
 
     def remove(self, rows: list[Row]) -> None:
         """From the library, or from the playlist these rows are entries of."""

@@ -6,36 +6,39 @@ YouTube account is changed.
 
 ## Steps for the person
 
-There is no token to request from Google. That route (OAuth) no longer works for YouTube Music, so
-TuneLink uses the sign-in your browser already has.
+In Settings, press **Sign in with Google**. A small window opens with Google's own page. Sign in there, and it
+closes by itself. If Firefox is on the PC, **Use my Firefox sign-in** is a second way: it uses whatever Firefox
+is signed in to at music.youtube.com, for as long as that lasts.
 
-**Firefox, the better choice:** sign in at music.youtube.com in Firefox, then press **Use my Firefox sign-in** in TuneLink's
-Settings. Nothing to copy, and it keeps working for as long as Firefox stays signed in.
+Google sometimes asks for a recovery phone or email after signing in. If that page has no way past it, press
+**Skip to YouTube Music** at the top of the window. The button appears only once Google counts you as signed in,
+and leaves that page as it is. If Google really needs something first, it shows its page again.
 
-**Chrome or Edge** (Firefox works this way too). This sign-in can end after some hours, days or weeks, and
-then has to be done again:
+This signs in only TuneLink. The window is private: the account isn't added to Windows or to a browser, and the
+Windows account isn't used to sign in. Google may email you about a new sign-in on Windows, which is this one.
 
-1. Open a private window: Ctrl+Shift+N in Chrome and Edge.
-2. Go to music.youtube.com and sign in to the one account you want.
-3. Press F12, and choose the **Network** tab at the top of the panel that opens.
-4. Type `browse` in that panel's filter box. Then click **Library** on the YouTube Music page.
-5. A line starting with `browse` appears. Right-click it, then **Copy**, then **Copy as cURL** (any of them).
-6. In TuneLink, open Settings and press **Paste and sign in**. TuneLink takes the copy straight from the
-   clipboard, so it is never on the screen, and clears it from there once you are signed in.
-   If you use Windows clipboard history, also delete it there: Windows key + V.
-7. Close the private window without signing out. Signing out there would end TuneLink's sign-in too.
+Both can be cancelled at any time. The window closes after 15 minutes, and YouTube's answer is awaited for 45
+seconds.
 
-**Never paste that text anywhere else**, also not in a chat or an email. It opens your YouTube account
-without your password.
+## Why a window, and not Google's sign-in for apps
+
+- **OAuth**, the "TuneLink wants to access your account" page, isn't accepted by YouTube Music (ytmusicapi issue
+  813, still open in December 2026) or by yt-dlp. Google's official YouTube Data API does accept it, but has no
+  mixes, and everybody would need a Google Cloud project.
+- **The person's own Chrome or Edge**: Windows programs can't read its cookies any more, and steering it from
+  outside means switching on its debugging port, which opens it to every other program.
+- **A WebView2 window**, which this is. WebView2 is the part of Edge that Windows 11 has built in, so it adds only a
+  small library to the installer. Google's help page says that it may refuse to sign in inside other apps. We don't
+  disguise the window as another browser. If Google shows its refusal, the window says so.
 
 ## The risks
 
 - yt-dlp's documentation warns that using an account with it can get the account banned, temporarily or
   permanently. TuneLink keeps this small by using the sign-in only when it is required (see below).
   The risk isn't zero. A second Google account avoids it, but has its own mixes.
-- YouTube can end the sign-in at any time. TuneLink then says so, and you sign in again. A copied one ends
-  sooner: YouTube renews part of it in the browser every few minutes, and newer Chrome on Windows can tie a
-  sign-in to the browser it was made in. If it keeps ending, use Firefox.
+- YouTube can end the sign-in at any time. TuneLink then says so, and you sign in again. How long
+  the window's sign-in lasts isn't known yet: YouTube renews part of it in a browser every few minutes, and
+  TuneLink doesn't. If it keeps ending, use Firefox.
 - **Sign out** removes the sign-in from this PC. To make it useless everywhere, also remove that session at
   myaccount.google.com, under Security, Your devices.
 
@@ -53,7 +56,7 @@ without your password.
 
 - Nothing happens at start or in the background.
 - If YouTube can't be reached or asks to slow down, TuneLink does not try again with the sign-in.
-- Once a copied sign-in has ended, it is only tried again if you press Refresh.
+- Once the window's sign-in has ended, it is only tried again if you press Refresh.
 - Opening a page takes a few requests, because long lists arrive in parts.
 
 ## What each page gets
@@ -75,6 +78,10 @@ downloaded, because downloads don't use the account.
   `library.db`, so it never syncs. For Firefox, only the fact that Firefox is used is stored.
 - The last pages are kept in `account-pages.bin`, encrypted the same way: your two pages and the last 30
   playlists and mixes you opened. They never sync. Signing out deletes them, and so does a new sign-in.
+- The sign-in window is a separate program (`ui/signin_window.py`), so nothing in it can freeze or crash TuneLink.
+  Its browser runs in private mode with an empty folder, which is deleted afterwards. It hands the cookies over
+  through stdout, never through a file or a command line. It only opens Google's and YouTube's own addresses, and
+  shows which one it is on. It closes without signing out, because that would end TuneLink's sign-in too.
 - `media/account.py` refuses any request with the sign-in that isn't on a short list of reading ones.
 - yt-dlp runs in `media/feed.py`, which gets the cookies through stdin, not a command line or a file.
 - Reading Firefox's sign-in makes a short-lived copy of its cookie file in the temporary folder (yt-dlp
@@ -118,22 +125,22 @@ documented, and not tested here. So each device signs in for itself, and the lin
 
 ## Not proven yet
 
-The parsing, storage and error handling are tested with made-up
-answers in YouTube's form, run through the real ytmusicapi and yt-dlp. DPAPI was tried with the official
-Windows Python under Wine. Not tried: a real account, a real copy from a browser, reading a real Firefox,
-how YouTube answers an ended sign-in, how
-long a copied sign-in lasts, opening a YouTube mix, and signing in inside a WebView.
+The parsing, storage and error handling are tested with made-up answers in YouTube's form, run through the real
+ytmusicapi and yt-dlp, and the PC's sign-in window with the real WebView2 and a made-up site
+(`pc/packaging/test_signin_window.py`). It has also been tried with a real account, past
+Google's recovery page. Not tried: reading a real Firefox, how YouTube answers an ended sign-in, how long a
+sign-in lasts, opening a YouTube mix, and signing in inside the phone's WebView.
 
 ## Check on the PC
 
-1. Settings, sign in with the steps above. Your account name should appear.
+1. Settings, sign in with the button. Your account name should appear.
 2. Open YouTube Music's page: are your mixes and playlists there? Open one of each, and play a song.
 3. Do the same on YouTube's page.
 4. Open the lists made for you: Liked Music and My Supermix under YouTube Music, and Liked videos, Watch later
    and My Mix under YouTube. Compare the first few songs with the same list in your browser. Mixes change, so
    they only have to be your kind of music, not the same songs. Also open one playlist you know is private.
-5. Close TuneLink and start it again. You should still be signed in. Look again the next day: a sign-in
-   copied from Chrome may have ended by then.
+5. Close TuneLink and start it again. You should still be signed in. Look again the next day: the
+   sign-in may have ended by then.
 6. Open the same pages again. They should appear at once, with the time they were read. Press Refresh, and
    that time should change.
 7. Sign out. The pages should be gone, and search should still work.

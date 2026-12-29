@@ -37,6 +37,7 @@ from tunelink.media.service import (
     download_with,
     watch_url,
 )
+from tunelink.media.songlist import SongListError, all_songs
 from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
 
 
@@ -89,7 +90,7 @@ class Helper:
             self._cancelled[id] = threading.Event()
             pool = self._downloads if op == "download" else self._others
             pool.submit(self._answer, id, op, message.get("args") or {})
-        self._ytdlp.stop()
+        self._catalog.stop()
 
     def _answer(self, id: int, op: str, args: dict[str, Any]) -> None:
         cancel = self._cancelled[id]
@@ -102,7 +103,7 @@ class Helper:
             answer = {"id": id, "error": "Cancelled", "kind": "cancelled"}
         except SignInExpired as e:
             answer = {"id": id, "error": str(e), "kind": "expired"}
-        except (AccountError, YtDlpError) as e:
+        except (AccountError, SongListError, YtDlpError) as e:
             answer = {"id": id, "error": str(e), "kind": "failed"}
         except Exception as e:  # noqa: BLE001 - its text could hold an answer from the account, so leave it out
             text = f"Something went wrong ({type(e).__name__}). Please try again."
@@ -132,6 +133,16 @@ class Helper:
         page = self._account.open(c, refresh)
         saved = self._account.saved_page(c)
         return {"content": _page(page), "at": _millis(saved)}
+
+    def _do_songs(self, id, cancel, card: dict[str, Any]) -> Any:
+        """Everything of an artist or on an album. Never uses the sign-in."""
+
+        def progress(read: int, total: int | None) -> None:
+            self._send({"id": id, "progress": [read, total]})
+
+        found = all_songs(self._catalog, _to_card(card), progress, cancel)
+        songs = [{"track": _track(s.track), "others": s.others} for s in found.songs]
+        return {"songs": songs, "unread": found.unread}
 
     def _do_saved_page(self, _id, _cancel, card: dict[str, Any], own: bool) -> Any:
         c = _to_card(card)

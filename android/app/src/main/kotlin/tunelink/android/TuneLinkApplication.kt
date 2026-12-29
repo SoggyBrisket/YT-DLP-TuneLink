@@ -84,6 +84,10 @@ class TuneLinkApplication : Application() {
             app.start()
             built.value = app
             launch { runtime.keepCurrent() }
+            launch {
+                app.downloads.batch.map { it != null && it.end == null }.distinctUntilChanged()
+                    .collect { if (it) DownloadService.start(this@TuneLinkApplication) }
+            }
             app.devices.view.map { all -> all.any { it.isConnected } }.distinctUntilChanged()
                 .collect { if (it) LinkService.start(this@TuneLinkApplication) }
         }

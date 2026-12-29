@@ -70,7 +70,8 @@ the phone.
 |---|---|
 | Home | Greeting, Recently played, Songs you like most, Your playlists. Empty: one button to Search |
 | Search | Before: recent searches. After: chips All, YouTube Music, YouTube, then Songs (6, with Show all), Artists, Albums, Playlists, Videos |
-| Album, artist, playlist, mix | Cover, name, facts, Play, Smart shuffle, Save as playlist, songs; an artist also has albums and similar artists |
+| Album, artist, playlist, mix | Cover, name, facts, Play, Smart shuffle, Save as playlist, songs; an artist also has albums and similar artists. Artists, albums, EPs and singles have Download all songs |
+| Download all songs | Number of songs, length and size, Download, Cancel, then every song with a ✕. For an artist: all albums, singles and EPs |
 | Library | Play, Smart shuffle, find, sort by title, artist, album or score, all songs |
 | A playlist of ours | The same, with rename, delete and moving songs, in its own order |
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
@@ -113,6 +114,16 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
   it. With *Download songs when the queue reaches them* off, they are skipped.
 - **A song that can't be got**: if the queue came to it, say so and go on; after 3 in a row, stop and say
   that. If the person chose the song, stay on it, so that Play tries again.
+- **Download all songs** never starts before the person has seen the list. The same song on several albums is
+  listed once (same title apart from "feat." and "Remastered", same artist, within 3 seconds in length), and
+  not at all if any copy is here. While an artist's albums are read it says how many, and Cancel stops it. An
+  album that can't be read is named, and the rest is shown. It never uses the sign-in.
+- **Many downloads**, more than 3 songs at once, go one after the other with 5 to 8 seconds between them,
+  because YouTube refuses guests after some 300 songs in an hour (yt-dlp's wiki). A song that is played doesn't
+  wait for them. A song joins the library when its turn comes. One that fails doesn't stop the rest; 5 in a row,
+  or YouTube refusing, does. "Downloading song 12 of 84" with Stop stands on the library, playlists, albums and
+  artists, and afterwards how it went, until OK. After the app was closed, Download all songs goes on
+  with what is missing.
 - **The queue**: songs added by hand go first, then the list goes on where it was.
 - **Previous** starts the song again after 3 seconds of playing, before that it goes to the song before.
 - **Repeat** goes from off to the queue to one song. Pressing Next leaves a repeated song.

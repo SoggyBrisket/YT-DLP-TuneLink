@@ -1,6 +1,7 @@
 import os
 import stat
 import sys
+import threading
 import time
 
 import pytest
@@ -483,3 +484,24 @@ def test_unpairing_ends_both_links(pc, both, side):
         both.wifi[0].unpair()
     wait_for(lambda: both.session.closed and both.wifi[0].closed)
     assert pc.manager.devices() == [] and not pc.manager._links
+
+
+def test_stopping_waits_for_an_event_on_its_way(pc):
+    """The window is deleted after stop, and an event that reached it later crashed the app."""
+    began, finished, late = threading.Event(), threading.Event(), []
+
+    def slow(_):
+        began.set()
+        time.sleep(0.2)
+        finished.set()
+
+    pc.manager.on_event = slow
+    thread = threading.Thread(target=pc.manager._changed)
+    thread.start()
+    assert began.wait(5)
+    pc.manager.stop()
+    assert finished.is_set()
+    pc.manager.on_event = late.append
+    pc.manager._changed()
+    thread.join(5)
+    assert not late

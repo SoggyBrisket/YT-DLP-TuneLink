@@ -77,6 +77,7 @@ class _Model(QAbstractTableModel):
         self.rows: list[Row] = []
         self.scores: dict[str, int] = {}
         self.saved: set[str] = set()
+        self.last_tip = "More"
 
     def reset(self, rows: list[Row]) -> None:
         self.beginResetModel()
@@ -106,6 +107,8 @@ class _Model(QAbstractTableModel):
 
     def status(self, row: Row) -> str:
         done = self._app.downloads.progress(row.track.id)
+        if self._app.downloads.is_waiting(row.track.id):
+            return "Waiting"
         if done is not None:
             return "Getting…" if done < 0 else f"{done}%"
         if self._app.media.find(row.track.id):
@@ -137,7 +140,7 @@ class _Model(QAbstractTableModel):
                 Column.ALBUM: plain(t.album or ""),
                 Column.STATUS: plain(self.status(row)) or "Not downloaded",
                 Column.SCORE: "Like or dislike. Songs you like come up more in smart shuffle.",
-                Column.MORE: "More",
+                Column.MORE: self.last_tip,
             }.get(column)
         return None
 
@@ -190,6 +193,8 @@ class _Delegate(QStyledItemDelegate):
         elif column == Column.LENGTH:
             text = clock_text(row.track.duration_ms)
             self._text(p, box.adjusted(0, 0, -8, 0), text, muted, Qt.AlignmentFlag.AlignRight)
+        elif column == Column.MORE and view.has_crosses:
+            self._icon(p, box, "close", t.text if over or selected else t.muted, 18)
         elif column == Column.MORE and (over or selected):
             self._icon(p, box, "more", t.text)
         p.restore()
@@ -247,15 +252,18 @@ class _Delegate(QStyledItemDelegate):
 class TrackList(QTableView):
     """As tall as its songs, so that the page around it scrolls as one."""
 
-    def __init__(self, app: Controller, headed: bool = True):
+    def __init__(self, app: Controller, headed: bool = True, has_crosses: bool = False):
+        """has_crosses: each row ends in a cross that takes it off the list, instead of its menu."""
         super().__init__()
-        self._app, self._headed = app, headed
+        self._app, self._headed, self.has_crosses = app, headed, has_crosses
         self.hovered = -1
         self._pressed_at = 0.0
         self.origin = Origin("")
         self.on_remove: Callable[[list[Row]], None] | None = None
         self.on_move: Callable[[Row, int], None] | None = None
         self.setModel(_Model(app))
+        if has_crosses:
+            self.model().last_tip = "Remove from this list"
         self.setItemDelegate(_Delegate(self, app))
         self.setAccessibleName("Songs")
         self.setMouseTracking(True)
@@ -392,6 +400,8 @@ class TrackList(QTableView):
             self.click_score(row, x / max(1, box.width()))
         elif column == Column.STATUS and not self.model().status(row):
             self._app.download([row.track])
+        elif column == Column.MORE and self.has_crosses:
+            self.on_remove([row])
         elif column == Column.MORE:
             self.menu().exec(self.viewport().mapToGlobal(QPoint(box.left(), box.bottom())))
 
@@ -438,6 +448,7 @@ class TrackList(QTableView):
             if self.on_remove:
                 menu.addSeparator()
                 where = "this playlist" if rows[0].item_id else "library"
+                where = "this list" if self.has_crosses else where
                 menu.addAction(f"Remove from {where}\tDel", self.remove_selected)
 
         menu = self._app.song_menu(rows, self, more)

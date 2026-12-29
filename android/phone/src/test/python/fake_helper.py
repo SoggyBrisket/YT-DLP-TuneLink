@@ -9,7 +9,7 @@ from pathlib import Path
 from tunelink.media.account import Account, SignInExpired, SignIn
 from tunelink.media.service import Source
 from tunelink.media.pages import Card, Kind, Shelf
-from tunelink.media.ytdlp import Cancelled, YtDlp
+from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
 
 from tunelink.media.finder import Finder
 
@@ -26,6 +26,10 @@ class FakeYtDlp(YtDlp):
 
     def download_audio(self, url, folder, on_progress=None, cancel=None):
         print("a stray print")
+        if url.endswith("failsfailsf"):
+            raise YtDlpError("Video unavailable")
+        if url.endswith("refusedrefu"):
+            raise YtDlpError("The current session has been rate-limited by YouTube")
         on_progress(1, None)
         if url.endswith("slowslowslo"):
             while not cancel.is_set():
@@ -44,7 +48,13 @@ class FakeMusic:
                      "album": {"name": "LP"}, "duration_seconds": 100, "thumbnails": [{"url": "https://x/1"}]}]
         return [{"resultType": "album", "browseId": "MPREb1", "title": "LP", "artists": [{"name": "Ann"}]}]
 
+    def get_artist(self, id):
+        more = [{"browseId": "MPREb1", "title": "LP"}, {"browseId": "gone", "title": "Lost"}]
+        return {"name": "Ann", "albums": {"results": more}}
+
     def get_album(self, id):
+        if id == "gone":
+            raise KeyError("contents")
         return {"title": "LP", "type": "Album", "tracks": [{"videoId": "abcdefghijk", "title": "A song"}]}
 
 

@@ -99,6 +99,7 @@ private fun AllSongs(app: App) {
             return@LazyColumn
         }
         item { PlayButtons(app, songs, Place.LIBRARY) }
+        item { BatchLine(app) }
         item { SearchField(words, { words = it }, "Find in ${songsText(library.tracks.size)}") {} }
         item {
             Row(Modifier.padding(horizontal = room.margin), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -188,6 +189,7 @@ fun PlaylistPage(app: App, nav: Nav, id: String) {
             }
             val place = Place(id, playlist.name)
             item { PlayButtons(app, songs, place) }
+            item { BatchLine(app) }
             if (items.isEmpty()) item { Message("Nothing in here yet", "Use “Add to playlist” in a song's menu.") }
             itemsIndexed(items, { _, item -> item.id }) { i, item ->
                 val index by rememberUpdatedState(i)

@@ -25,6 +25,8 @@ PYTHON = "3.13.17"
 PYTHON_SHA256 = "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5"
 INNO = "7.1.1"
 INNO_SHA256 = "116cc1548c861f2f9bb9aef9b3017ed834e49804b6435853a8b6ba2e8f76ba67"
+WEBVIEW2 = "1.0.4443.33"
+WEBVIEW2_SHA256 = "a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b"
 PC = Path(__file__).resolve().parents[1]
 
 # Add a module here when the app starts to import it. DLLs they need are found automatically.
@@ -40,8 +42,10 @@ QT_UNWANTED = {"qpdf.dll"}
 GPL_PACKAGES = ("pyside6", "shiboken6")
 
 
-def from_nuget(name: str, version: str, sha256: str, cache: Path, target: Path) -> None:
-    """Unpack the tools folder of a package."""
+def from_nuget(
+    name: str, version: str, sha256: str, cache: Path, target: Path, part: str = "tools/"
+) -> None:
+    """Unpack a package's tools folder, or another part."""
     package = cache / f"{name}-{version}.nupkg"
     if not package.exists():
         url = f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.{version}.nupkg"
@@ -51,8 +55,8 @@ def from_nuget(name: str, version: str, sha256: str, cache: Path, target: Path) 
         raise SystemExit(f"the download of {name} does not match its checksum")
     with zipfile.ZipFile(package) as z:
         for entry in z.namelist():
-            if entry.startswith("tools/") and not entry.endswith("/"):
-                out = target / entry.removeprefix("tools/")
+            if entry.startswith(part) and not entry.endswith("/"):
+                out = target / entry.removeprefix(part)
                 if not out.resolve().is_relative_to(target.resolve()):
                     raise SystemExit(f"unexpected path in the download of {name}: {entry}")
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -104,12 +108,22 @@ def trim_qt(qt: Path) -> None:
             path.unlink()
 
 
-def licences(python: Path, target: Path) -> None:
+def webview2(site: Path, out: Path) -> None:
+    """The small library that finds the PC's own WebView2, for the sign-in window."""
+    parts = out / "webview2"
+    from_nuget("microsoft.web.webview2", WEBVIEW2, WEBVIEW2_SHA256, out, parts, "")
+    loader = parts / "build" / "native" / "x64" / "WebView2Loader.dll"
+    shutil.copy(loader, site / "tunelink" / "ui")
+
+
+def licences(python: Path, webview2: Path, target: Path) -> None:
     target.mkdir()
     shutil.copy(PC.parent / "LICENSE", target / "LICENSE.txt")
     shutil.copy(PC.parent / "licences" / "WINDOWS.txt", target)
     (target / "Python").mkdir()
     shutil.copy(python / "LICENSE.txt", target / "Python")
+    (target / "WebView2Loader").mkdir()
+    shutil.copy(webview2 / "LICENSE.txt", target / "WebView2Loader")
     for info in sorted((python / "Lib" / "site-packages").glob("*.dist-info")):
         name = info.name.partition("-")[0]
         if name.startswith(GPL_PACKAGES):
@@ -163,7 +177,8 @@ def main() -> None:
     from_nuget("python", PYTHON, PYTHON_SHA256, out, python)
     packages(site)
     trim_qt(site / "PySide6")
-    licences(python, folder / "app" / "licences")
+    webview2(site, out)
+    licences(python, out / "webview2", folder / "app" / "licences")
     shutil.copy(site / "tunelink" / "ui" / "tunelink.ico", folder / "app")
     longest = max(len(str(p.relative_to(folder))) for p in folder.rglob("*"))
     made = installer(folder, out)

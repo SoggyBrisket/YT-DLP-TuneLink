@@ -516,6 +516,39 @@ class Banner(QWidget):
         self.picture.show_picture(url, seed)
 
 
+class BatchLine(QWidget):
+    """How far the downloads are that were asked for together, or how they went."""
+
+    def __init__(self, app: Controller):
+        super().__init__()
+        self._app = app
+        self.text = label("", "strong", wrap=True)
+        self.button = Button("Stop", self._press)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        row.addWidget(self.text, 1)
+        row.addWidget(self.button)
+        app.downloads.batch_changed.connect(self._show)
+        self._show()
+
+    def _show(self) -> None:
+        b = self._app.downloads.batch
+        self.setVisible(b is not None)
+        if b is None:
+            return
+        now = min(b.done + len(b.failed) + 1, b.total)
+        self.text.setText(b.ended or f"Downloading song {now:,} of {b.total:,}")
+        self.button.setText("OK" if b.ended else "Stop")
+
+    def _press(self) -> None:
+        downloads = self._app.downloads
+        if downloads.batch and downloads.batch.ended:
+            downloads.forget_batch()
+        else:
+            downloads.stop_all()
+
+
 class SongsPage(ScrollPage):
     """The library, or one of our playlists."""
 
@@ -566,6 +599,7 @@ class SongsPage(ScrollPage):
         self.table = TrackList(app)
         self.table.on_remove = app.remove
         self.body.addWidget(self.banner)
+        self.body.addWidget(BatchLine(app))
         self.body.addWidget(tools)
         self.body.addWidget(self.table)
         self._empty: QWidget | None = None
@@ -650,6 +684,8 @@ def _searchable(t: Track) -> str:
 class CardPage(ScrollPage):
     """An album, artist, playlist or mix from YouTube."""
 
+    TOP = 4  # what is always there: the banner, and the lines for messages
+
     def __init__(self, app: Controller, card: Card, page: str):
         super().__init__(app)
         self.card, self._page = card, page
@@ -667,10 +703,19 @@ class CardPage(ScrollPage):
             "Smart shuffle", lambda: app.player.shuffle(self.origin), "", "shuffle"
         )
         self.keep = Button("Save as playlist", self._keep, "", "plus")
-        self.keep.setToolTip("Copies these songs into a playlist of your own, which also syncs")
+        self.keep.setAccessibleName("Save as playlist")
+        self.keep.setToolTip(
+            "Save as playlist: copies these songs into a playlist of your own, which also syncs"
+        )
         for w in (self.play, self.shuffle, self.keep):
             w.setEnabled(False)
             self.banner.buttons.addWidget(w)
+        self.get_all = Button(
+            "Download all songs", lambda: app.open("songs-of", card), "", "download"
+        )
+        self.get_all.setToolTip("Shows the songs first, so that you can remove some")
+        self.get_all.setVisible(card.kind in (Kind.ARTIST, Kind.ALBUM))
+        self.banner.buttons.addWidget(self.get_all)
         self.again = IconButton("repeat", "Refresh from YouTube")
         self.again.clicked.connect(lambda: self.load(refresh=True))
         self.again.setVisible(page == "mine")
@@ -683,6 +728,7 @@ class CardPage(ScrollPage):
         self.body.addWidget(self.banner)
         self.body.addWidget(self.updated)
         self.body.addWidget(self.trouble)
+        self.body.addWidget(BatchLine(app))
         self.table: TrackList | None = None
         self._shown: Page | None = None
         if page != "mine":
@@ -696,6 +742,12 @@ class CardPage(ScrollPage):
 
     def tint(self):
         return self.app.art.tint(self.banner.url, self.banner.seed)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        crowded = self.width() < 720 and not self.get_all.isHidden()
+        self.keep.setText("" if crowded else "Save as playlist")
+        self.get_all.setText("Download all" if crowded else "Download all songs")
 
     def _keep(self) -> None:
         self.app.new_playlist(self.tracks, self.card.title)
@@ -714,7 +766,7 @@ class CardPage(ScrollPage):
             self.updated.hide()
             for w in (self.play, self.shuffle, self.keep):
                 w.setEnabled(False)
-            self.clear(keep=3)
+            self.clear(keep=self.TOP)
             self.body.addWidget(label("Loading…", "muted"))
         self.again.setEnabled(False)
         self._for = self._whose()
@@ -745,7 +797,7 @@ class CardPage(ScrollPage):
         if page == self._shown:
             return  # nothing new, so leave what is selected as it is
         self._shown = page
-        self.clear(keep=3)
+        self.clear(keep=self.TOP)
         self.tracks = list(page.tracks)
         self.banner.title.setText(page.title)
         count = "" if self.card.kind is Kind.ARTIST else songs(len(self.tracks))
@@ -775,7 +827,7 @@ class CardPage(ScrollPage):
         if self._shown:
             self._complain(str(e))
             return
-        self.clear(keep=3)
+        self.clear(keep=self.TOP)
         self.notice("music", "This page didn't open", str(e),
                     Button("Try again", lambda: self.load(refresh=True), "primary"))  # fmt: skip
 

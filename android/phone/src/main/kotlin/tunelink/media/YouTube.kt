@@ -41,6 +41,12 @@ data class Page(
     val shelves: List<Shelf> = emptyList(),
 )
 
+/** A song, and the ids that the same song has on other albums. */
+class Listed(val track: Track, val others: List<String> = emptyList())
+
+/** [unread] names the albums that couldn't be read. */
+class SongList(val songs: List<Listed>, val unread: List<String> = emptyList())
+
 data class AccountInfo(val state: State = State.SIGNED_OUT, val name: String? = null) {
     enum class State { SIGNED_OUT, SIGNED_IN, EXPIRED }
 }
@@ -65,6 +71,12 @@ interface YouTube {
 
     /** The last copy of [open], without asking YouTube. */
     suspend fun savedPage(card: Card, own: Boolean): Dated<Page>?
+
+    /**
+     * Every song of an artist, or on an album, each once. For an artist with many albums it can take a
+     * minute; [onProgress] tells how many are read, and of how many. Never uses the sign-in.
+     */
+    suspend fun allSongs(card: Card, onProgress: (Long, Long?) -> Unit): SongList
 
     /**
      * Downloads into [folder], and looks for the song's cover, details and lyrics meanwhile. An m4a file has
@@ -101,6 +113,14 @@ class HelperYouTube(private val helper: Helper) : YouTube {
 
     override suspend fun savedPage(card: Card, own: Boolean) =
         dated(helper.ask("saved_page", "card" to fields(card), "own" to own), ::page)
+
+    override suspend fun allSongs(card: Card, onProgress: (Long, Long?) -> Unit): SongList {
+        val r = helper.ask("songs", "card" to fields(card), onProgress = onProgress).asObject()!!
+        return SongList(
+            r["songs"].list { s -> Listed(track(s["track"].asObject()!!), (s["others"] as List<*>).map { it as String }) },
+            (r["unread"] as List<*>).map { it as String },
+        )
+    }
 
     override suspend fun home(source: Source, refresh: Boolean) =
         dated(helper.ask("home", "source" to source.name, "refresh" to refresh)) { it.list(::shelf) }!!

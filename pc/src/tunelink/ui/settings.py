@@ -6,8 +6,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
@@ -18,8 +18,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
-from tunelink.media.account import AccountError, firefox_available
+from tunelink.media.account import AccountError, SignInCancelled, firefox_available
 
 from .cards import Switch, label
 from .controller import Controller, songs
@@ -28,16 +29,7 @@ from .pages import Button, ScrollPage, empty
 from .theme import BY_ID, SYSTEM, THEMES, Theme, look
 from .updates import UpdatePart, Updates
 
-_STEPS = (
-    "Open a private window: Ctrl+Shift+N in Chrome and Edge.",
-    "Go to music.youtube.com and sign in to the one account you want.",
-    "Press F12, and choose the Network tab at the top of the panel that opens.",
-    "Type “browse” in that panel's filter box. Then click Library on the YouTube Music page.",
-    "A line starting with “browse” appears. Right-click it, then Copy, then Copy as cURL"
-    " (any of them).",
-    "Come back here and press Paste and sign in.",
-    "Close the private window without signing out. Signing out there would end this sign-in too.",
-)
+_CHECK_SECONDS = 45  # YouTube normally answers in two or three
 
 LICENCES = Path(sys.prefix).parent / "licences"  # put there by packaging/build_windows.py
 
@@ -121,7 +113,7 @@ class ThemeButton(QAbstractButton):
 class SettingsPage(ScrollPage):
     def __init__(self, app: Controller, updates: Updates):
         super().__init__(app)
-        self._busy = False
+        self._busy: object = None  # the attempt to sign in that is running
         self.body.addWidget(label("Settings", "heading"))
         self._themes()
         self._account_part()
@@ -210,7 +202,6 @@ class SettingsPage(ScrollPage):
             add(label(text, "muted", wrap=True))
             add(Button("Sign out", self._sign_out), 0, Qt.AlignmentFlag.AlignLeft)
             return
-        firefox = firefox_available()
         if account.state == "expired":
             add(label("Your YouTube sign-in has ended. Please sign in again.", "strong"))
         else:
@@ -223,83 +214,81 @@ class SettingsPage(ScrollPage):
         self.problem = label(problem, "strong", wrap=True)
         self.problem.setVisible(bool(problem))
         add(self.problem)
-        add(label("Firefox, the better choice", "strong"))
-        if firefox:
-            text = (
-                "Sign in at music.youtube.com in Firefox first. It lasts as long as you stay signed"
-                " in there."
-            )
-        else:
-            text = (
-                "It lasts longest. Install Firefox, sign in there at music.youtube.com, then come"
-                " back to this page."
-            )
-        add(label(text, "muted", wrap=True))
-        self.firefox = Button("Use my Firefox sign-in", self._with_firefox, "primary")
-        self.firefox.setVisible(firefox)
-        add(self.firefox, 0, Qt.AlignmentFlag.AlignLeft)
-        add(label("Chrome or Edge", "strong"))
-        text = (
-            "This sign-in can end after some hours, days or weeks, and then has to be done again."
-            " Firefox lasts longer."
-        )
-        add(label(text, "muted", wrap=True))
-        add(label("\n".join(f"{n}. {step}" for n, step in enumerate(_STEPS, 1)), wrap=True))
-        warning = (
-            "What you copy opens your account without a password, so paste it only here. TuneLink"
-            " takes it straight from the clipboard, and clears it from there after signing in."
-            " If you use Windows clipboard history, also delete it there: Windows key + V."
-        )
-        add(label(warning, "muted", wrap=True))
+        self.window_way = Button("Sign in with Google", self._with_window, "primary")
+        self.firefox = Button("Use my Firefox sign-in", self._with_firefox)
+        self.firefox.setVisible(firefox_available())
+        self.cancel = Button("Cancel", self._cancel)
+        self.cancel.hide()
+        self.leave = Button("Sign out", self._sign_out)
+        self.leave.setVisible(account.state == "expired")
         ways = QHBoxLayout()
-        self.paste = Button("Paste and sign in", self._with_clipboard, "" if firefox else "primary")
-        ways.addWidget(self.paste)
-        if account.state == "expired":
-            ways.addWidget(Button("Sign out", self._sign_out))
+        ways.setContentsMargins(0, 0, 0, 0)
+        for b in (self.window_way, self.firefox, self.cancel, self.leave):
+            ways.addWidget(b)
         ways.addStretch(1)
         holder = QWidget()
-        ways.setContentsMargins(0, 0, 0, 0)
         holder.setLayout(ways)
         add(holder)
+        text = (
+            "Google's own page opens in a small window. TuneLink never sees your password. This"
+            " signs in only TuneLink: your account isn't added to Windows or to any browser."
+            " Google may email you about a new sign-in on Windows. That is this one."
+        )
+        add(label(text, "muted", wrap=True))
+
+    def _with_window(self) -> None:
+        text = "Sign in in the window that opens. It closes by itself when you're done."
+        self._sign_in(self.app.account.sign_in_window, text)
 
     def _with_firefox(self) -> None:
-        self._sign_in(self.app.account.sign_in_firefox, lambda: None)
+        def how(checking: Callable[[], None]) -> None:
+            checking()
+            self.app.account.sign_in_firefox()
 
-    def _with_clipboard(self) -> None:
-        """Straight from the clipboard, so the sign-in is never on the screen."""
-        clipboard = QGuiApplication.clipboard()
-        copied = clipboard.text()
-        if not copied.strip():
-            self._show_account("Nothing is copied yet. Follow the steps above first.")
-            return
+        self._sign_in(how, "Reading Firefox's sign-in…")
 
-        def forget() -> None:
-            if clipboard.text() == copied:
-                clipboard.clear()
-
-        self._sign_in(lambda: self.app.account.sign_in(copied), forget)
-
-    def _sign_in(self, how: Callable[[], None], after: Callable[[], None]) -> None:
+    def _sign_in(self, how: Callable[[Callable[[], None]], None], text: str) -> None:
+        """Off this thread. Cancel or a slow answer ends it here at once, whatever it still does."""
         self._show_account()
-        self._busy = True
-        for b in (self.paste, self.firefox):
-            b.setEnabled(False)
-        self.problem.setText("Checking with YouTube…")
+        self._busy = attempt = object()
+        for b in (self.window_way, self.firefox, self.leave):
+            b.hide()
+        self.cancel.show()
+        self.problem.setText(text)
         self.problem.show()
 
+        def current() -> bool:
+            return isValid(self) and self._busy is attempt
+
+        def checking(*_) -> None:
+            if current():
+                self.problem.setText("Checking with YouTube…")
+                QTimer.singleShot(_CHECK_SECONDS * 1000, self, too_slow)
+
+        def too_slow() -> None:
+            if current():
+                self._cancel("YouTube took too long to answer. Please try again.")
+
         def done(_) -> None:
-            self._busy = False
-            after()
-            self._show_account()
-            self.app.say("Signed in to YouTube")
+            if current():
+                self._busy = None
+                self._show_account()
+                self.app.say("Signed in to YouTube")
 
         def failed(e: Exception) -> None:
-            self._busy = False
-            # Any other error could contain part of what was copied.
-            known = isinstance(e, AccountError)
-            self._show_account(str(e) if known else "Signing in didn't work. Please try again.")
+            if current():
+                self._busy = None
+                # Any other error could contain part of the sign-in.
+                known = "" if isinstance(e, SignInCancelled) else str(e)
+                other = "Signing in didn't work. Please try again."
+                self._show_account(known if isinstance(e, AccountError) else other)
 
-        self.work(how, done, failed)
+        self.app.tasks.run(lambda step: how(lambda: step(0, None)), done, failed, checking)
+
+    def _cancel(self, why: str = "") -> None:
+        self._busy = None
+        self.app.account.cancel_sign_in()
+        self._show_account(why)
 
     def _sign_out(self) -> None:
         self.app.account.sign_out()

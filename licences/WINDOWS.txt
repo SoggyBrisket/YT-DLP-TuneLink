@@ -27,6 +27,7 @@ cryptography, copyright its individual contributors; also available under the BS
 # Under MIT, BSD, ISC and similar licences
 
 Deno, copyright the Deno authors, with the V8 engine, copyright the V8 project authors, and Rust libraries by many authors. Source: https://github.com/denoland/deno
+WebView2Loader, copyright Microsoft Corporation. Source: https://www.nuget.org/packages/Microsoft.Web.WebView2
 ytmusicapi, by sigma67. Source: https://github.com/sigma67/ytmusicapi
 noiseprotocol, by Piotr Lizończyk. Source: https://github.com/plizonczyk/noiseprotocol
 segno, by Lars Heuer. Source: https://github.com/heuer/segno

@@ -111,6 +111,7 @@ private fun Page(app: App, nav: Nav) {
         when (val page = nav.page) {
             is Route.PlaylistPage -> PlaylistPage(app, nav, page.id)
             is Route.CardPage -> CardPage(app, nav, page)
+            is Route.SongListPage -> SongListPage(app, nav, page.card)
             else -> Box(Modifier.fillMaxSize().padding(top = room.top)) {
                 when (page) {
                     Route.Home -> HomePage(app, nav)

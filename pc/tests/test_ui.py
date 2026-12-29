@@ -15,11 +15,12 @@ from simulated import FakeListener
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
-from tunelink.media.account import AccountError
+from tunelink.media.account import AccountError, SignInCancelled
 from tunelink.media.pages import Card, Kind, Page, Shelf
 from tunelink.media.service import MediaFolder, MediaService, Source
+from tunelink.ui import downloads as downloads_module
 from tunelink.ui.controller import Route
-from tunelink.ui.pages import updated_text
+from tunelink.ui.pages import BatchLine, updated_text
 from tunelink.ui.player import Origin, Repeat
 from tunelink.ui.tracklist import Column
 from tunelink.ui.window import MainWindow
@@ -76,11 +77,18 @@ class FakeAccount:
     def __init__(self):
         self.state, self.name, self.asked, self.error = "signed_out", None, [], None
         self.kept = {}
+        self.window_closed = threading.Event()
+        self.cancelled = 0
 
-    def sign_in(self, text):
-        self.asked.append(text)
+    def cancel_sign_in(self):
+        self.cancelled += 1
+
+    def sign_in_window(self, checking):
+        self.asked.append("window")
+        self.window_closed.wait(10)
         if self.error:
             raise self.error
+        checking()
         self.state, self.name = "signed_in", "Somebody"
 
     def sign_out(self):
@@ -346,28 +354,60 @@ def test_themes_apply_and_are_kept(app, window):
 # --- account ------------------------------------------------------------------------
 
 
-def test_signing_in_from_the_clipboard(app, window):
-    account, clipboard = window.app.account, app.clipboard()
+def test_signing_in_with_the_window(app, window):
+    account = window.app.account
     window.open(Route("settings"))
     page = window.page
-    clipboard.clear()
-    page.paste.click()
-    assert "Nothing is copied" in page.problem.text() and not account.asked
+    page.window_way.click()
+    app.processEvents()
+    assert page.cancel.isVisible() and not page.window_way.isVisible()
+    assert "window that opens" in page.problem.text()
 
-    clipboard.setText("secret")
-    account.error = AccountError("The copy is damaged.")
-    page.paste.click()
-    wait_for(app, lambda: "damaged" in page.problem.text())
-    assert clipboard.text() == "secret"  # so that they can try again
+    account.error = AccountError("Google didn't allow it.")
+    account.window_closed.set()
+    wait_for(app, lambda: "didn't allow" in page.problem.text())
     account.error = KeyError("secret")
-    page.paste.click()
+    page.window_way.click()
     wait_for(app, lambda: "didn't work" in page.problem.text())
     assert "secret" not in texts(window)
+    account.error = SignInCancelled()  # they closed the window, and know that
+    page.window_way.click()
+    wait_for(app, lambda: page.window_way.isVisible())
+    assert not page.problem.text()
 
     account.error = None
-    page.paste.click()
+    page.window_way.click()
     wait_for(app, lambda: "Signed in as Somebody" in texts(page))
-    assert clipboard.text() == "" and "secret" not in texts(window)
+
+
+def test_a_sign_in_can_be_cancelled_at_once(app, window):
+    account = window.app.account
+    window.open(Route("settings"))
+    page = window.page
+    page.window_way.click()
+    page.cancel.click()
+    app.processEvents()
+    assert account.cancelled and page.window_way.isVisible() and not page.cancel.isVisible()
+    account.error = AccountError("too late")
+    account.window_closed.set()
+    window.app.tasks.wait()
+    app.processEvents()
+    assert "too late" not in texts(page)
+
+
+def test_a_slow_check_ends_with_a_message(app, window, monkeypatch):
+    from tunelink.ui import settings
+
+    monkeypatch.setattr(settings, "_CHECK_SECONDS", 0)
+    hold, account = threading.Event(), window.app.account
+    account.sign_in_window = lambda checking: (checking(), hold.wait(10))
+    window.open(Route("settings"))
+    page = window.page
+    page.window_way.click()
+    wait_for(app, lambda: "too long" in page.problem.text())
+    app.processEvents()
+    assert account.cancelled and page.window_way.isVisible()
+    hold.set()
 
 
 def test_account_pages_keep_music_and_youtube_apart(app, window):
@@ -494,6 +534,96 @@ def test_download_updates_the_row(app, window):
     assert choose(table.menu(), "Download")
     wait_for(app, lambda: cells(table)[0][2] == "Yes")
     assert [t.title for t in window.app.store.tracks()] == ["First song"]
+
+
+@pytest.fixture
+def at_once(monkeypatch):
+    monkeypatch.setattr(downloads_module, "REST_MS", (1, 1))
+
+
+def song_list(app, w, card=ALBUM):
+    w.app.open("card", card)
+    wait_for(app, lambda: w.page.tracks)
+    button(w.page, "Download all songs").click()
+    wait_for(app, lambda: w.page.found)
+    return w.page
+
+
+def line(w):
+    return w.page.findChild(BatchLine)
+
+
+def test_downloading_an_album_after_removing_a_song(app, window, at_once):
+    page = song_list(app, window)
+    assert page.get.text() == "Download 3 songs" and not window.app.store.tracks()
+    page.table.clicked.emit(page.table.model().index(1, Column.MORE))  # its cross
+    assert titles(page.table) == ["First song", "Third song"]
+    page.table.selectRow(0)
+    page.table.remove_selected()
+    window.undo.click()
+    assert titles(page.table) == ["First song", "Third song"]
+    assert page.get.text() == "Download 2 songs"
+    page.get.click()
+    assert window.route.page == "card" and line(window).text.text() == "Downloading song 1 of 2"
+    wait_for(app, lambda: window.app.downloads.batch.ended)
+    assert line(window).text.text() == "2 of 2 songs downloaded."
+    assert [t.title for t in window.app.store.tracks()] == ["First song", "Third song"]
+    line(window).button.click()
+    assert line(window).isHidden()
+    page = song_list(app, window)
+    assert titles(page.table) == ["Second song"] and "2 songs are on this PC" in page.facts.text()
+
+
+def test_one_song_that_fails_does_not_stop_the_others(app, window, at_once):
+    window.app.service.broken = {FOUND[0].id}
+    messages = []
+    window.app.said.connect(lambda text, _: messages.append(text))
+    song_list(app, window).get.click()
+    wait_for(app, lambda: window.app.downloads.batch.ended)
+    assert line(window).text.text() == ("2 of 3 songs downloaded. These didn't work: “First song”.")
+    assert messages == ["Downloading 3 songs, one after the other"]
+
+
+def test_the_queue_stops_when_youtube_refuses(app, window, at_once):
+    window.app.service.error = RuntimeError("This session has been rate-limited by YouTube")
+    window.app.download_in_turn([other(n) for n in range(4)])
+    wait_for(app, lambda: window.app.downloads.batch.ended)
+    batch = window.app.downloads.batch
+    assert batch.ended.startswith("YouTube refuses") and len(batch.failed) == 1
+    window.app.service.error = RuntimeError("broken")
+    window.app.download_in_turn([other(n) for n in range(9)])
+    wait_for(app, lambda: window.app.downloads.batch.ended)
+    assert len(window.app.downloads.batch.failed) == 5
+
+
+def test_a_song_that_is_played_does_not_wait_in_the_queue(app, window):
+    downloads = window.app.downloads
+    window.app.download([other(n) for n in range(5)])  # rests for seconds after the first
+    wait_for(app, lambda: downloads.batch.done == 1)
+    assert downloads.is_waiting(other(4).id)
+    window.app.play_all([other(4)], 0, Origin("x"))
+    wait_for(app, lambda: window.app.media.find(other(4).id))
+    assert (downloads.batch.total, downloads.batch.done) == (4, 1)
+    downloads.cancel(other(3).id)
+    downloads.stop_all()
+    assert downloads.batch.ended == "Stopped. 1 of 3 songs downloaded."
+    assert len(window.app.store.tracks()) == 2  # those that never had their turn stay out
+
+
+def test_songs_that_cannot_be_listed(app, window):
+    def fail(card):
+        raise RuntimeError("no internet")
+
+    song_list(app, window)
+    good, window.app.catalog.open = window.app.catalog.open, fail
+    page = window.page
+    page.load()
+    wait_for(app, lambda: "no internet" in texts(page))
+    assert not page.get.isEnabled()
+    window.app.catalog.open = good
+    button(page, "Try again").click()
+    wait_for(app, lambda: page.found)
+    assert len(page.table.rows) == 3
 
 
 def test_playing_a_found_song_downloads_it_first(app, window):
@@ -730,7 +860,7 @@ def test_every_page_fits_the_window(app, window, width):
     window.player_bar.queue.click()
     play_library(window)
     pages = [Route(p) for p in ("home", "library", "settings", "devices", "playing", "search")]
-    for route in (*pages, Route("search", "x"), Route("card", ALBUM)):
+    for route in (*pages, Route("search", "x"), Route("card", ALBUM), Route("songs-of", ALBUM)):
         window.open(route)
         app.processEvents()
         inside = window.page.widget() if hasattr(window.page, "widget") else window.page

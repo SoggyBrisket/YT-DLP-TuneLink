@@ -2,6 +2,8 @@
 
 import json
 import logging
+import subprocess
+import sys
 import threading
 import time
 
@@ -17,6 +19,7 @@ from tunelink.media.account import (
     Account,
     AccountError,
     SignIn,
+    SignInCancelled,
     SignInExpired,
     parse_pasted,
 )
@@ -814,3 +817,114 @@ def test_network_trouble_is_told_from_a_refusal():
     assert feed._is_trouble(failed(TransportError("no route")))
     assert feed._is_trouble(DownloadError("Sign in to confirm you're not a bot"))
     assert not feed._is_trouble(DownloadError("The playlist does not exist."))
+
+
+# --- the sign-in window -------------------------------------------------------------
+
+
+def window_that(monkeypatch, tmp_path, code):
+    """Another program in place of the window. It gets the folder like the real one."""
+    program = tmp_path / "window.py"
+    program.write_text(f"import json, sys, time\n{code}")
+    real = subprocess.Popen
+    monkeypatch.setattr(
+        account.subprocess,
+        "Popen",
+        lambda args, **options: real([sys.executable, str(program), args[-1]], **options),
+    )
+    monkeypatch.setattr(account.tempfile, "tempdir", str(tmp_path))
+
+
+def answer(**content):
+    return f"print(json.dumps({content!r}))"
+
+
+def test_the_window_signs_in_and_leaves_no_files(web, file, tmp_path, monkeypatch):
+    code = "open(sys.argv[1] + '/browser', 'w').close();"
+    cookies = {**COOKIES, "bad name": "x"}
+    window_that(monkeypatch, tmp_path, code + answer(status="signed_in", cookies=cookies))
+    a, steps = Account(file), []
+    a.sign_in_window(lambda: steps.append(a.state))
+    assert (a.state, a._sign_in.cookies, steps) == (SIGNED_IN, COOKIES, ["signed_out"])
+    assert not list(tmp_path.glob("tunelink-sign-in-*"))
+
+
+@pytest.mark.parametrize(
+    "code, error, says",
+    [
+        (answer(status="closed"), SignInCancelled, "cancelled"),
+        (answer(status="refused"), AccountError, "Google didn't allow"),
+        (answer(status="missing"), AccountError, "WebView2"),
+        (answer(status="slow"), AccountError, "too long"),
+        (answer(status="signed_in", cookies={}), AccountError, "didn't work"),
+        ("sys.exit(3)", AccountError, "didn't work"),
+    ],
+)
+def test_a_window_without_a_sign_in_changes_nothing(
+    web, file, tmp_path, monkeypatch, code, error, says
+):
+    window_that(monkeypatch, tmp_path, code)
+    a = Account(file)
+    with pytest.raises(error, match=says):
+        a.sign_in_window()
+    assert a.state == SIGNED_OUT and not file.exists() and not web.asked
+
+
+def test_cancelling_closes_the_window(web, file, tmp_path, monkeypatch):
+    window_that(monkeypatch, tmp_path, f"sys.stdin.read(); {answer(status='closed')}")
+    a, ended = Account(file), []
+
+    def sign_in():
+        with pytest.raises(SignInCancelled):
+            a.sign_in_window()
+        ended.append(True)
+
+    thread = threading.Thread(target=sign_in)
+    thread.start()
+    while not a._window:
+        time.sleep(0.01)
+    a.cancel_sign_in()
+    thread.join(5)
+    assert ended and a.state == SIGNED_OUT
+
+
+def test_an_answer_after_cancelling_is_thrown_away(file):
+    class Slow:
+        def __init__(self, _):
+            pass
+
+        def get_account_info(self):
+            a.cancel_sign_in()
+            return {"accountName": "Somebody"}
+
+    a = Account(file, music=Slow)
+    with pytest.raises(SignInCancelled):
+        a.sign_in(BASH)
+    assert a.state == SIGNED_OUT and not file.exists()
+
+
+def test_a_long_copy_is_read_quickly():
+    """It once took minutes, in which the whole app stood still."""
+    started = time.monotonic()
+    with pytest.raises(AccountError, match="no sign-in"):
+        parse_pasted("youtube.com " + "a" * 1_000_000)
+    assert parse_pasted("a" * 1_000_000 + "\n" + BASH).cookies == COOKIES
+    assert time.monotonic() - started < 2
+
+
+def test_the_window_stays_on_googles_pages():
+    from tunelink.ui.signin_window import START, is_google, is_refusal
+
+    for good in (START, "https://accounts.google.co.uk/x", "https://consent.youtube.com/m"):
+        assert is_google(good)
+    for bad in (
+        "http://accounts.google.com/",
+        "https://google.com.example.org/",
+        "https://notyoutube.com/",
+        "https://accounts.google.com@example.org/",
+        "file:///c:/x",
+        "https://[",
+    ):
+        assert not is_google(bad)
+    assert is_refusal("https://accounts.google.com/v3/signin/rejected?rrk=46")
+    assert not is_refusal("https://accounts.google.com/v3/signin/identifier?x=/signin/rejected")

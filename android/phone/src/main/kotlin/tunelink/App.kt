@@ -49,7 +49,9 @@ class App(
         if (details) library.reload()
         devices.extrasFound()
     }
-    val downloads = Downloads(scope, youtube, audio, extras) {
+    val downloads = Downloads(
+        scope, youtube, audio, extras, onTurn = { track -> library.edit { addTrack(track) } },
+    ) {
         scope.launch {
             library.reload()
             extras.refresh()
@@ -163,10 +165,19 @@ class App(
 
     fun moveItem(itemId: String, newIndex: Int) = act { library.edit { moveItem(itemId, newIndex) } }
 
-    /** Downloads to keep, so the song joins the library too. */
+    /** Downloads to keep, so the song joins the library too. More than a few go one after the other. */
     fun download(tracks: List<Track>) = act {
+        if (tracks.size > FEW_DOWNLOADS) return@act queue(tracks)
         library.edit { tracks.forEach(::addTrack) }
         tracks.filter { it.videoId != null && it.id !in library.view.value.here }.forEach(downloads::start)
+    }
+
+    /** Downloads them one after the other. Each joins the library when its turn comes. */
+    fun downloadInTurn(tracks: List<Track>) = act { queue(tracks) }
+
+    private fun queue(tracks: List<Track>) {
+        val n = downloads.startAll(tracks)
+        if (n > 0) say("Downloading ${if (n == 1) "1 song" else "$n songs, one after the other"}")
     }
 
     /** Finds out whether anyone is signed in. Doesn't ask YouTube. */
@@ -223,6 +234,7 @@ class App(
     }
 
     private companion object {
+        const val FEW_DOWNLOADS = 3
         const val MAX_SEARCHES = 8
         const val MAX_RECENT = 30
     }

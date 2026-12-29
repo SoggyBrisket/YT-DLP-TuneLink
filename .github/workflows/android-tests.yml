@@ -108,6 +108,12 @@ jobs:
         run: |
           mkdir "$env:RUNNER_TEMP/results"
           python packaging/test_installer.py "$env:RUNNER_TEMP/built" "$env:RUNNER_TEMP/results/windows.png"
+      - name: Try the sign-in window
+        if: always()
+        working-directory: pc
+        run: |
+          $python = "$env:RUNNER_TEMP/built/TuneLink/app/python/python.exe"
+          & $python packaging/test_signin_window.py "$env:RUNNER_TEMP/results/sign-in.png"
       - name: Test the app's code
         if: always()
         working-directory: pc
