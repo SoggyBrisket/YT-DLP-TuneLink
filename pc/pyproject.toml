@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tunelink"
-version = "0.1.0"
+version = "0.2.0"
 description = "Search YouTube and YouTube Music, organise playlists, sync with your phone"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,6 +15,8 @@ dependencies = [
   "noiseprotocol==0.3.1", # pinned: old but matches the published Noise vectors, see tests
   "cryptography>=43",
   "segno>=1.6",
+  "mutagen>=1.47",        # writes titles, covers and lyrics into m4a files
+  "requests>=2.32",       # also used by ytmusicapi
 ]
 
 [project.optional-dependencies]

@@ -15,6 +15,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlinx.coroutines.flow.filterNotNull
@@ -74,6 +75,13 @@ class AppTest {
             }
         }
         waitFor("the songs") { app.library.view.value.here.size >= TITLES.size }
+    }
+
+    @Test fun hearsWhyAndroidRefusesAnUpdate() {
+        val file = File(rule.activity.cacheDir, "broken.apk").apply { writeText("not an app") }
+        val answer = AtomicReference<String?>()
+        application.updater.install(file, answer::set)
+        waitFor("Android's answer") { answer.get() != null }
     }
 
     @Test fun playsAListAndCountsVotes() {

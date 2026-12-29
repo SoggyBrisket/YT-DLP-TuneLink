@@ -37,11 +37,22 @@ class Settings(private val values: KeyValues) {
     /** Songs that aren't on this phone are downloaded when it is their turn, not skipped. */
     val downloadInTurn = switch("download-in-turn", true)
 
+    /** Ask lrclib.net for lyrics that YouTube Music doesn't have. Change it with Extras.setLrclib. */
+    val lrclib = switch("lrclib", true)
+
     /** Copy songs from the PC by itself while connected. */
     val copyFromPc = switch("copy-from-pc", false)
 
     /** Keep trying to reach paired PCs. */
     val stayConnected = switch("stay-connected", true)
+
+    /** Ask GitHub now and then whether there is a newer version of the app. */
+    val lookForUpdates = switch("look-for-updates", true)
+
+    /** For Updates: when it last asked, what it found, and the version whose notice was put away. */
+    internal val updateChecked = Choice("update-checked", { it?.toLongOrNull() ?: 0 }, Long::toString)
+    internal val updateFound = Choice("update-found", { it ?: "" }, { it })
+    val updateLater = Choice("update-later", { it ?: "" }, { it })
 
     /** Where a paired PC was reached, by its device id. */
     fun addressOf(deviceId: String): String? = values["address-$deviceId"]

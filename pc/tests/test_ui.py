@@ -725,6 +725,8 @@ def test_a_mix_from_youtube_can_be_shuffled_before_it_is_downloaded(app, window)
 def test_every_page_fits_the_window(app, window, width):
     fill(window, *FOUND, Track("yt:eeeeeeeeeee", "Long " * 60, ("Name " * 40,), "Album " * 40))
     window.resize(width, 560)
+    app.processEvents()
+    width = window.width()  # Windows makes it no wider than the screen
     window.player_bar.queue.click()
     play_library(window)
     pages = [Route(p) for p in ("home", "library", "settings", "devices", "playing", "search")]

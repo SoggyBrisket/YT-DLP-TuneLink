@@ -11,6 +11,8 @@ from tunelink.media.service import Source
 from tunelink.media.pages import Card, Kind, Shelf
 from tunelink.media.ytdlp import Cancelled, YtDlp
 
+from tunelink.media.finder import Finder
+
 import phone_helper
 
 
@@ -46,6 +48,44 @@ class FakeMusic:
         return {"title": "LP", "type": "Album", "tracks": [{"videoId": "abcdefghijk", "title": "A song"}]}
 
 
+PICTURE = b"\xff\xd8\xff\xc0\x00\x11\x08\x00\x40\x00\x40" + bytes(range(256))
+
+
+class Watch:
+    """YouTube Music about a song that plays."""
+
+    def get_watch_playlist(self, videoId, limit):
+        if videoId == "unreachable":
+            raise ConnectionError
+        art = [{"url": "https://lh3.googleusercontent.com/a=w60-h60"}]
+        song = {"videoId": videoId, "title": "Other", "album": {"name": "LP"}, "year": "1999", "thumbnail": art}
+        return {"tracks": [song], "lyrics": None}
+
+
+class Web:
+    def get(self, url, params=None, **_):
+        return Answer(json=params and {"plainLyrics": f"Words of {params['track_name']}", "syncedLyrics": None})
+
+
+class Answer:
+    status_code = 200
+
+    def __init__(self, json):
+        self._json = json
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def iter_content(self, _size):
+        return iter([PICTURE])
+
+    def json(self):
+        return self._json
+
+
 class Client:
     def get_account_info(self):
         return {"accountName": "Ann"}
@@ -65,6 +105,6 @@ class Client:
 
 out, sys.stdout = sys.stdout, sys.stderr
 settings = json.loads(sys.stdin.readline())
-helper = phone_helper.Helper(out, settings, ytdlp=FakeYtDlp(), ytmusic=FakeMusic())
+helper = phone_helper.Helper(out, settings, ytdlp=FakeYtDlp(), ytmusic=FakeMusic(), finder=Finder(Watch(), Web()))
 helper._account._make_music = lambda s: Client()
 helper.serve(sys.stdin)

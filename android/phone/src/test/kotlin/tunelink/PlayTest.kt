@@ -6,6 +6,7 @@ import java.nio.file.Path
 import java.util.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -18,6 +19,7 @@ import tunelink.core.SmartShuffle
 import tunelink.core.Store
 import tunelink.core.Track
 import tunelink.media.Downloads
+import tunelink.media.Extras
 import tunelink.media.HelperYouTube
 import tunelink.media.Helper
 import tunelink.media.MediaFailed
@@ -61,7 +63,10 @@ class PlayTest {
         }
         var isConnected = true
         val none = Helper({ error("not used") }, { emptyMap() }, { _, _ -> })
-        val downloads = Downloads(CoroutineScope(Dispatchers.Default), HelperYouTube(none), audio) {}
+        val scope = CoroutineScope(Dispatchers.Default)
+        val web = HelperYouTube(none)
+        val extras = Extras(scope, store, audio.covers, web, testSettings(), MutableStateFlow(true)) {}
+        val downloads = Downloads(scope, web, audio, extras) {}
         val songs = Songs(audio, downloads) { if (isConnected) remote else null }
         val track = Track("file:a", "Mine")
 

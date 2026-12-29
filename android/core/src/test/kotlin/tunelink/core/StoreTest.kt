@@ -4,6 +4,7 @@ import java.io.File
 import java.util.Random
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -281,6 +282,55 @@ class StoreTest {
         assertEquals(listOf(Peer(key, "pc-1", "PC", 5)), second.peers())
         second.removePeer(second.peers().single())
         assertEquals(emptyList<Peer>(), second.peers())
+    }
+
+    @Test
+    fun `a library from 0_1_0 opens with everything in it`(@TempDir folder: File) {
+        val path = File(folder, "library.db").path
+        Store(TestDatabase(path)).use {
+            it.addToPlaylist(it.createPlaylist("Kept"), song(1))
+            it.like(song(1).id)
+        }
+        // That version made exactly these tables, without the later ones.
+        TestDatabase(path).use { db -> for (t in listOf("covers", "lyrics", "looked")) db.execute("DROP TABLE $t") }
+        repeat(2) {
+            Store(TestDatabase(path)).use {
+                assertEquals(listOf(song(1)), it.tracks())
+                assertEquals(1, it.playlists().single().trackCount)
+                assertEquals(10, it.score(song(1).id))
+                assertEquals(0, it.extrasAfter(0).second)
+                assertNull(it.lyrics(song(1).id))
+            }
+        }
+        Store(TestDatabase(path)).use {
+            it.setLyrics(song(1).id, Lyrics("Words"))
+            it.setLooked(song(1).id, setOf("cover"))
+        }
+        Store(TestDatabase(path)).use {
+            assertEquals(Lyrics("Words"), it.lyrics(song(1).id))
+            assertEquals(setOf(song(1).id to "cover"), it.looked(60_000))
+            assertEquals(1, it.extrasRev())
+        }
+    }
+
+    @Test
+    fun `details only fill gaps and do not revive`() {
+        val a = Store(TestDatabase())
+        val b = Store(TestDatabase())
+        a.addTrack(song(1))
+        sync(a, b)
+        val found = song(1).copy(title = "Other", album = "LP", year = 1999)
+        assertTrue(b.amendTrack(found))
+        assertFalse(b.amendTrack(found.copy(album = "Else")))
+        assertFalse(b.amendTrack(song(2)))
+        assertEquals(1, b.amendments)
+        a.removeTrack(song(1).id)
+        sync(a, b)
+        assertEquals(emptyList<Track>(), a.tracks() + b.tracks())
+        a.restoreTrack(song(1).id)
+        sync(a, b)
+        assertEquals(song(1).copy(album = "LP", year = 1999), a.track(song(1).id))
+        assertEquals(a.tracks(), b.tracks())
     }
 
     @Test

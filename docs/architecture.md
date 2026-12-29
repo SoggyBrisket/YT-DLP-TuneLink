@@ -9,6 +9,8 @@
 | YouTube on PC | yt-dlp as a separate program, with Deno | yt-dlp now needs a JavaScript runtime for YouTube; `pip` installs both. A separate program can be cancelled and updated alone. |
 | YouTube Music search | ytmusicapi, falling back to yt-dlp | yt-dlp's music search returns only titles. ytmusicapi adds artist, album and length. |
 | Account pages | The browser's sign-in, with ytmusicapi and yt-dlp | OAuth no longer works for either (ytmusicapi issue 813, yt-dlp's wiki). Google's official YouTube API has no mixes. See `docs/account.md`. |
+| Covers, details and lyrics | YouTube Music through ytmusicapi, then LRCLIB for lyrics | See below. |
+| Tags in audio files | Mutagen | Pure Python, writes m4a without touching the sound, and youtubedl-android already contains it. |
 | Phone app | Kotlin, native Android | Bluetooth, background playback and the camera are all Android APIs. |
 | yt-dlp on the phone | youtubedl-android 0.18.1 | Its package contains Python 3.12 and QuickJS, and can update yt-dlp in place. Its README still says Python 3.8; the package itself was checked. |
 | Pairing and encryption | Noise framework (IKpsk2, IK) | Published and analysed, with test vectors for both platforms. |
@@ -25,6 +27,8 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             pages.py  albums, artists, playlists
             account.py  the person's own pages     feed.py  yt-dlp with their sign-in
             saved_pages.py  the last account pages
+            finder.py  looks up covers, details, lyrics    extras.py  does so for the whole library
+            covers.py  saved pictures               tags.py  writes them into new m4a files
     link/   stream.py  what Bluetooth must provide   secure.py  encrypted channel
             pairing.py  QR code                      session.py  sync, copy, stream
             keys.py  this device's key               manager.py  links to all paired devices
@@ -43,6 +47,16 @@ Everything above it is finished and does not know what carries the bytes.
 `pc/packaging/build_windows.py` puts together the official Python from nuget.org (checksum pinned),
 the dependencies in `pyproject.toml`, and this app. A new dependency is picked up by itself. A new
 **Qt module** must be added to `QT_MODULES` there, because unused parts of Qt are left out.
+It also collects the licences, and fails if a part has none. `windows.iss` turns the result into an
+installer. The program is in `{app}\app`, and an update replaces all of `{app}\app\python`.
+
+`releases.py` looks at the GitHub releases for the highest version that has an installer, so releases
+for the phone only, or without files, are passed over. The installer is run only if its `.sig` file is
+right: a signature over the version and the SHA-256, made by the release job with the key that also signs
+the Android app. The public half is in `releases.py`. If that key is ever replaced, installed copies
+refuse later updates, and people have to install once by hand. The app closes before setup starts. Setup
+waits for the mutex from `__main__.py` to disappear, and opens the new version at the end.
+`packaging/test_installer.py` goes through all of that on a throwaway Windows machine.
 
 `media/updater.py` checks PyPI for yt-dlp and ytmusicapi at most every six hours, installs a newer
 version beside the library, tries it out, and only then uses it.
@@ -57,6 +71,28 @@ two things that Wine lacks and Windows 10 has: `icuuc.dll`, and colour profiles 
 - Download: `--no-playlist -f "ba[ext=m4a]/ba[ext=webm]/ba" -- <url>`
 
 Audio is stored as YouTube serves it. Nothing is re-encoded, so ffmpeg is not needed.
+
+## Covers, details and lyrics
+
+`media/finder.py` looks them up, on both devices. **It never uses the YouTube sign-in**: it has its own
+ytmusicapi client without one.
+
+1. YouTube Music's page for the playing song gives the album, the year, the cover and often lyrics.
+2. If there is no such cover, the song's own picture or the video's still is used. Pictures come only from
+   ytimg.com, ggpht.com and googleusercontent.com.
+3. If YouTube Music has no lyrics, [LRCLIB](https://lrclib.net) is asked, a free lyrics site that needs no key.
+   **It is sent the song's title, artist, album and length, and like any website it sees the internet address
+   of the device.** Nothing else is sent. A switch in Settings turns this off; it is on at first. Its
+   documentation names no request limit and no terms of use (looked up in December 2026).
+
+A download looks these up at the same time and waits at most 10 seconds for them. They are saved, and written
+into the file if it is an m4a, before its SHA-256 is taken. Files that were already saved, and other types, are
+left as they are. `media/extras.py` and the phone's `Extras.kt` give songs that are already in the library what
+they lack: one song every 3 seconds, downloaded ones first, with longer and longer pauses while offline. The
+phone does so only while the app is open or playing. Having no lyrics is normal and never shown as an error.
+
+A cover is about 50 KB, so Bluetooth carries one in under half a second, and those of 1,000 albums in a few
+minutes. The figure is an estimate.
 
 ## What Bluetooth can carry
 

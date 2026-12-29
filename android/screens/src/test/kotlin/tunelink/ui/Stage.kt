@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,8 @@ import tunelink.link.LinkConnector
 import tunelink.media.AccountInfo
 import tunelink.media.Card
 import tunelink.media.Dated
+import tunelink.media.Downloaded
+import tunelink.media.Found
 import tunelink.media.Kind
 import tunelink.media.MediaFailed
 import tunelink.media.Page
@@ -45,6 +48,9 @@ import tunelink.play.Place
 import tunelink.play.Player
 import tunelink.play.PlayerState
 import tunelink.play.Repeat
+import tunelink.update.Installer
+import tunelink.update.Releases
+import tunelink.update.Updates
 
 /** The app with a made-up library, YouTube and player, for looking at the screens. */
 class Stage(folder: File) : AutoCloseable {
@@ -55,11 +61,18 @@ class Stage(folder: File) : AutoCloseable {
     val youtube = FakeYouTube()
     val platform = FakePlatform()
     val app: App
+    private val installer = object : Installer {
+        override val isAllowed = false
+        override fun askToAllow() = Unit
+        override fun install(file: File, onEnd: (String?) -> Unit) = Unit
+    }
 
     init {
         val key = javax.crypto.spec.SecretKeySpec(ByteArray(16), "AES")
         val identity = IdentityFile(folder.resolve("identity")) { key }.loadOrCreate()
         val values = HashMap<String, String?>()
+        values["look-for-updates"] = "false"
+        values["update-found"] = "0.2.0 37092093 "
         val settings = Settings(object : KeyValues {
             override fun get(key: String) = values[key]
             override fun set(key: String, value: String?) { values[key] = value }
@@ -72,6 +85,7 @@ class Stage(folder: File) : AutoCloseable {
         app = App(
             scope, store, audio, LinkConnector(identity, store, audio, "Pixel"), dialer, settings, youtube,
             MutableStateFlow(true),
+            Updates(scope, settings, "0.1.0", Releases("http://127.0.0.1:1/"), installer, folder.resolve("update")),
         ) { player }
         settings.theme.set("midnight")
         app.start()
@@ -170,8 +184,11 @@ class FakeYouTube : YouTube {
 
     override suspend fun savedHome(source: Source): Dated<List<Shelf>>? = null
 
-    override suspend fun download(videoId: String, folder: File, onProgress: (Long, Long?) -> Unit): Pair<File, String> =
+    override suspend fun download(track: Track, folder: File, lrclib: Boolean, onProgress: (Long, Long?) -> Unit): Downloaded =
         throw MediaFailed("No downloads here.")
+
+    override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
+        throw MediaFailed("Nothing to find here.")
 
     private fun cards(kind: Kind, vararg titles: String) =
         titles.map { Card(kind, it, it, kind.name.lowercase().replaceFirstChar(Char::uppercase)) }
@@ -186,7 +203,12 @@ class FakePlatform : Platform {
     var fold by mutableStateOf<Fold?>(null)
     var goBack: (() -> Unit)? = null
 
-    @Composable override fun WebPicture(url: String, modifier: Modifier) = Unit
+    val pictures = ConcurrentHashMap.newKeySet<String>()
+
+    @Composable override fun WebPicture(url: String, modifier: Modifier) {
+        pictures += url
+        if (url.startsWith("file:")) Box(modifier.background(Color(0xFF2E7D6B)))
+    }
     override suspend fun averageColor(url: String): Color? = null
     @Composable override fun Scanner(onCode: (String) -> Unit, modifier: Modifier) = Box(modifier.background(Color.DarkGray))
     @Composable override fun SignInPage(onSignIn: (String) -> Unit, modifier: Modifier) = Box(modifier.background(Color.White))

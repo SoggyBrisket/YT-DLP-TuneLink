@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from tunelink.core import rank
+from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Position, Track
 from tunelink.core.store import InvalidRecord, PullAgain, Store, valid_position
 from tunelink.link import session as link
@@ -190,6 +191,29 @@ def add_song(n, size):
     source.write_bytes(random.Random(n).randbytes(size))
     f = pc.media.adopt(t.id, source, "audio/webm")
     return {"track_id": f.track_id, "sha256": f.sha256, "path": str(pc.media.find(t.id))}
+
+
+def add_cover(track_id, hex):
+    pc.media.covers.adopt(track_id, bytes.fromhex(hex))
+
+
+def set_lyrics(track_id, text, timed):
+    pc.store.set_lyrics(track_id, Lyrics(text, timed, "Somebody"))
+
+
+def sync_extras():
+    return list(pc.session.sync_extras())
+
+
+def extras(track_id):
+    cover, lyrics = pc.media.covers.find(track_id), pc.store.lyrics(track_id)
+    return [cover and cover.read_bytes().hex(), lyrics and [lyrics.text, lyrics.timed, lyrics.source]]
+
+
+def act_like_0_1_0():
+    """Its hello said nothing about covers, and a question about them got no answer."""
+    hello = {"t": "hello", "v": 1, "device_id": pc.store.device_id, "name": "Old"}
+    link._hello = lambda store, name: link._encode(hello)
 
 
 def damage(track_id):

@@ -44,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,19 +69,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import tunelink.App
 import tunelink.core.Track
-import tunelink.media.picture
 import tunelink.play.PlayerState
 import tunelink.play.Repeat
 
-/** The place of the playing song, asked twice a second while it moves. */
+/** The place of the playing song, asked again and again while it moves. */
 @Composable
-private fun position(app: App, state: PlayerState): Long {
+internal fun position(app: App, state: PlayerState, everyMillis: Long = 500): Long {
     var at by remember(state.track?.id, state.index) { mutableStateOf(app.player.positionMs) }
     LaunchedEffect(state) {
         while (true) {
             at = app.player.positionMs
             if (!state.isPlaying) break
-            delay(500)
+            delay(everyMillis)
         }
     }
     return at
@@ -126,7 +126,7 @@ fun MiniPlayer(app: App, onOpen: () -> Unit) {
                 .padding(start = 16.dp, end = 4.dp).height(64.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Picture(track.picture, track.id, Modifier.size(44.dp), Corners.row)
+            Picture(pictureOf(track), track.id, Modifier.size(44.dp), Corners.row)
             TitleAndArtist(track, state.problem ?: track.artists.joinToString(", "), Modifier.weight(1f))
             PlayButton(app, state, 40.dp)
             IconButton({ app.player.next() }) { Icon(Icons.Next, "Next song", tint = look.text) }
@@ -147,7 +147,7 @@ fun PlayerBar(app: App, onOpen: () -> Unit) {
             Modifier.weight(1f).clip(Corners.card).clickable(onClickLabel = "Open the player", onClick = onOpen),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Picture(track.picture, track.id, Modifier.size(56.dp), Corners.row)
+            Picture(pictureOf(track), track.id, Modifier.size(56.dp), Corners.row)
             TitleAndArtist(track, state.problem ?: track.artists.joinToString(", "), Modifier.weight(1f))
         }
         Column(Modifier.weight(1.25f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -285,15 +285,18 @@ private fun ToggleIcon(icon: ImageVector, name: String, isOn: Boolean, mark: Str
 }
 
 @Composable
-private fun Names(state: PlayerState, modifier: Modifier = Modifier) {
-    val track = state.track ?: return
+private fun Names(app: App, state: PlayerState, modifier: Modifier = Modifier) {
+    val playing = state.track ?: return
+    val library by app.library.view.collectAsState()
+    // Its details may have been filled in since it was put into the queue.
+    val track = remember(library, playing) { library.tracks.find { it.id == playing.id } ?: playing }
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             track.title, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
             style = MaterialTheme.typography.headlineMedium, color = look.text,
         )
         Text(
-            state.problem ?: track.by(), Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            state.problem ?: listOfNotNull(track.by().ifEmpty { null }, track.year).joinToString(" · "), Modifier.padding(top = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyMedium, color = look.muted,
         )
     }
@@ -323,7 +326,7 @@ fun Queue(app: App, state: PlayerState, modifier: Modifier = Modifier) {
                 Modifier.fillMaxWidth().clickable { app.player.jumpTo(index) }.padding(start = 16.dp, end = 4.dp).height(64.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Picture(track.picture, track.id, Modifier.size(48.dp), Corners.row)
+                Picture(pictureOf(track), track.id, Modifier.size(48.dp), Corners.row)
                 TitleAndArtist(track, track.artists.joinToString(", "), Modifier.weight(1f))
                 IconButton({ app.player.removeAt(index) }) {
                     Icon(Icons.Close, "Take ${track.title} out of the queue", Modifier.size(18.dp), tint = look.muted)
@@ -343,21 +346,23 @@ fun NowPlaying(app: App, isWide: Boolean, safe: PaddingValues, onClose: () -> Un
     val track = state.track ?: return
     var showsQueue by remember { mutableStateOf(false) }
     val fold = LocalPlatform.current.fold()
-    val tint = rememberTint(track.picture, track.id)
+    var showsLyrics by rememberSaveable { mutableStateOf(false) }
+    val tint = rememberTint(pictureOf(track), track.id)
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(tint, look.background))).blockTouches()) {
         Row(Modifier.fillMaxSize().padding(safe)) {
             Column(Modifier.weight(1.4f).fillMaxHeight()) {
                 val cover = @Composable { modifier: Modifier ->
                     Column(modifier) {
-                        PlayerTop(state, onClose, if (isWide) null else ({ showsQueue = true }))
+                        PlayerTop(state, onClose, showsLyrics, { showsLyrics = !showsLyrics }, if (isWide) null else ({ showsQueue = true }))
                         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp), Alignment.Center) {
-                            Picture(track.picture, track.id, Modifier.aspectRatio(1f), Corners.large)
+                            if (showsLyrics) LyricsPane(app, state, track)
+                            else Picture(pictureOf(track), track.id, Modifier.aspectRatio(1f), Corners.large)
                         }
                     }
                 }
                 val rest = @Composable { modifier: Modifier ->
                     Column(modifier.padding(horizontal = 28.dp), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) {
-                        Names(state)
+                        Names(app, state)
                         Votes(app, state, Modifier.padding(top = 4.dp))
                         Timeline(app, state, 48.dp)
                         Controls(app, state, Modifier.widthIn(max = 420.dp).padding(bottom = 20.dp), 68.dp)
@@ -380,14 +385,18 @@ fun NowPlaying(app: App, isWide: Boolean, safe: PaddingValues, onClose: () -> Un
 }
 
 @Composable
-private fun PlayerTop(state: PlayerState, onClose: () -> Unit, onQueue: (() -> Unit)?) {
+private fun PlayerTop(
+    state: PlayerState, onClose: () -> Unit, showsLyrics: Boolean, onLyrics: () -> Unit, onQueue: (() -> Unit)?,
+) {
     Row(Modifier.fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         IconButton(onClose) { Icon(Icons.Down, "Close the player", tint = look.text) }
+        if (onQueue != null) Box(Modifier.size(48.dp)) // as much as on the other side, so the text is in the middle
         Text(
             from(state), Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodySmall, color = look.muted,
         )
-        if (onQueue != null) IconButton(onQueue) { Icon(Icons.Queue, "Up next", tint = look.text) } else Box(Modifier.size(48.dp))
+        ToggleIcon(Icons.Lyrics, if (showsLyrics) "Show the cover" else "Show the lyrics", showsLyrics, onClick = onLyrics)
+        if (onQueue != null) IconButton(onQueue) { Icon(Icons.Queue, "Up next", tint = look.text) }
     }
 }
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPainter, QPen
@@ -17,7 +19,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tunelink import __version__
 from tunelink.media.account import AccountError, firefox_available
 
 from .cards import Switch, label
@@ -25,6 +26,7 @@ from .controller import Controller, songs
 from .icons import draw
 from .pages import Button, ScrollPage, empty
 from .theme import BY_ID, SYSTEM, THEMES, Theme, look
+from .updates import UpdatePart, Updates
 
 _STEPS = (
     "Open a private window: Ctrl+Shift+N in Chrome and Edge.",
@@ -36,6 +38,8 @@ _STEPS = (
     "Come back here and press Paste and sign in.",
     "Close the private window without signing out. Signing out there would end this sign-in too.",
 )
+
+LICENCES = Path(sys.prefix).parent / "licences"  # put there by packaging/build_windows.py
 
 
 def size_text(n: int) -> str:
@@ -115,7 +119,7 @@ class ThemeButton(QAbstractButton):
 
 
 class SettingsPage(ScrollPage):
-    def __init__(self, app: Controller):
+    def __init__(self, app: Controller, updates: Updates):
         super().__init__(app)
         self._busy = False
         self.body.addWidget(label("Settings", "heading"))
@@ -124,12 +128,18 @@ class SettingsPage(ScrollPage):
         self._playback()
         self._storage()
         about = self._part("About")
-        about.addWidget(label(f"TuneLink {__version__}"))
+        about.addWidget(UpdatePart(updates))
         text = (
             "yt-dlp, which finds and downloads the music, updates itself. Only download music you"
             " have the right to download."
         )
         about.addWidget(label(text, "muted", wrap=True))
+        if LICENCES.is_dir():  # not when it runs from the source
+            open_them = Button("Licences", self._open_licences)
+            about.addWidget(open_them, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _open_licences(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(LICENCES)))
 
     def _part(self, title: str) -> QVBoxLayout:
         card = QFrame()
@@ -307,6 +317,18 @@ class SettingsPage(ScrollPage):
         text = (
             "Playlists and mixes from YouTube then play on by themselves, and their songs are kept"
             " in your library. When it's off, songs that aren't downloaded are skipped."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+
+        self.lrclib = Switch("Also look for lyrics on LRCLIB")
+        self.lrclib.setChecked(self.app.extras.uses_lrclib)
+        self.lrclib.toggled.connect(self.app.extras.set_lrclib)
+        part.addSpacing(6)
+        part.addWidget(self.lrclib)
+        text = (
+            "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site,"
+            " is sent the song's title, artist, album and length. Nothing about you or your YouTube"
+            " account is sent."
         )
         part.addWidget(label(text, "muted", wrap=True))
 

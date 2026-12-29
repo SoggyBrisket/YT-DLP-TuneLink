@@ -43,7 +43,19 @@ def show_failure(text: str) -> None:
         print(text, file=sys.stderr)
 
 
+def join_windows() -> None:
+    """Setup waits for the mutex to go away before it replaces files. The id groups the window
+    with its shortcut on the taskbar, instead of with other Python programs.
+    Both names are in packaging/windows.iss too."""
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.kernel32.CreateMutexW(None, False, "TuneLinkRunning")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SoggyBrisket.TuneLink")
+
+
 def run(root: Path) -> int:
+    join_windows()
     updater = Updater(root / "components")
     updater.activate()
 
@@ -54,9 +66,12 @@ def run(root: Path) -> int:
     from tunelink.core.store import Store
     from tunelink.link.manager import LinkManager
     from tunelink.media.account import Account
+    from tunelink.media.extras import Extras
+    from tunelink.media.finder import Finder
     from tunelink.media.pages import Catalog
     from tunelink.media.service import MediaFolder, MediaService
     from tunelink.media.ytdlp import YtDlp
+    from tunelink.releases import Releases, start_installer
     from tunelink.ui.window import MainWindow
 
     app = QApplication(sys.argv)
@@ -67,12 +82,19 @@ def run(root: Path) -> int:
     name = platform.node() or "My PC"
     manager = LinkManager(store, media, name, root / "device.key", BluetoothListener)
     account = Account(root / "account.bin", updater.folder)
-    service = MediaService(media, ytdlp)
-    window = MainWindow(store, media, service, manager, Catalog(ytdlp), account)
+    extras = Extras(store, media.covers, Finder())
+    service = MediaService(media, ytdlp, extras=extras)
+    releases = Releases(root / "update")
+    window = MainWindow(store, media, service, manager, Catalog(ytdlp), account, releases)
+    installers: list[Path] = []
+    window.updates.ready.connect(lambda path: (installers.append(path), window.close()))
     window.show()
     updater.check_in_background()
+    extras.start()
     code = app.exec()
     store.close()
+    if installers:
+        start_installer(installers[0])
     return code
 
 

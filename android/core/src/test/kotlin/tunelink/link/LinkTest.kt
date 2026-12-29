@@ -25,6 +25,7 @@ import tunelink.TestDatabase
 import tunelink.core.AudioFile
 import tunelink.core.AudioFolder
 import tunelink.core.LargeRemoval
+import tunelink.core.Lyrics
 import tunelink.core.Peer
 import tunelink.core.Store
 import tunelink.core.asObject
@@ -130,6 +131,87 @@ class LinkTest {
     fun `only the paired key can reconnect`() {
         pair().close()
         assertRefused { connector(Identity.generate()).reconnect(stream(), store.peers().single()) }
+    }
+
+    private fun picture(n: Int, size: Int) =
+        byteArrayOf(-1, -40, -1, -64, 0, 17, 8, 0, 64, 0, 64) + ByteArray(size).also { Random(n.toLong()).nextBytes(it) }
+
+    private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+
+    private fun onPc(trackId: String) = python.call("extras", "track_id" to trackId) as List<*>
+
+    @Test
+    fun `covers and lyrics travel both ways, and only what is lacking`() {
+        val ids = (0..4).map { song(it).id }
+        for (n in 0..4) store.addTrack(song(n))
+        val session = pair()
+        python.call("sync")
+
+        val shared = picture(1, 40_000)
+        for (n in 0..1) python.call("add_cover", "track_id" to ids[n], "hex" to shared.hex())
+        val own = picture(2, 100)
+        audio.covers.adopt(ids[1], own)
+        audio.covers.adopt(ids[2], own)
+        fun pcLyrics(n: Int, text: String, timed: Boolean) =
+            python.call("set_lyrics", "track_id" to ids[n], "text" to text, "timed" to timed)
+        pcLyrics(0, "[00:01.00]é \"quoted\"\n[00:02.00]Two", true)
+        pcLyrics(1, "Plain", false)
+        pcLyrics(3, "[00:01.00]Better", true)
+        python.call("set_lyrics", "track_id" to "yt:not in here", "text" to "Words", "timed" to false)
+        store.setLyrics(ids[1], Lyrics("Mine"))
+        store.setLyrics(ids[3], Lyrics("Without times"))
+        store.setLyrics(ids[4], Lyrics("From the phone 音楽", false, "Me"))
+
+        val sync = session.syncExtras()
+        assertEquals(listOf(3, false), listOf(sync.came, sync.isMore))
+        assertArrayEquals(shared, audio.covers.find(ids[0])!!.readBytes())
+        assertArrayEquals(own, audio.covers.find(ids[1])!!.readBytes())
+        assertEquals(setOf(ids[0], ids[1], ids[2]), audio.covers.all().keys)
+        assertEquals(Lyrics("[00:01.00]é \"quoted\"\n[00:02.00]Two", true, "Somebody"), store.lyrics(ids[0]))
+        assertEquals("Mine", store.lyrics(ids[1])!!.text)
+        assertTrue(store.lyrics(ids[3])!!.timed)
+        assertNull(store.lyrics("yt:not in here"))
+        assertEquals(0, session.syncExtras().came)
+
+        assertEquals(listOf(2L, false), python.call("sync_extras"))
+        assertEquals(own.hex(), onPc(ids[2])[0])
+        assertEquals(listOf("From the phone 音楽", false, "Me"), onPc(ids[4])[1])
+
+        python.call("add_cover", "track_id" to ids[4], "hex" to shared.hex())
+        assertEquals(1, session.syncExtras().came) // found later, and the same picture isn't sent again
+        assertEquals(audio.covers.find(ids[0]), audio.covers.find(ids[4]))
+        assertFalse(session.isClosed)
+    }
+
+    @Test
+    fun `out of time it goes on later`() {
+        for (n in 0..2) store.addTrack(song(n))
+        val session = pair()
+        for (n in 0..2) python.call("add_cover", "track_id" to song(n).id, "hex" to picture(n, 50).hex())
+        assertEquals(listOf(0, true), session.syncExtras(0).let { listOf(it.came, it.isMore) })
+        assertEquals(3, session.syncExtras().came)
+    }
+
+    @Test
+    fun `version 0_1_0 is never asked`() {
+        store.addTrack(song(1))
+        python.call("act_like_0_1_0")
+        val session = pair()
+        assertEquals(0, session.syncExtras().came)
+        session.syncLibrary()
+    }
+
+    @Test
+    fun `a bad list of covers is refused`() {
+        val good = "a".repeat(64)
+        for (cover in listOf(
+            mapOf("sha256" to "../x", "size" to 5, "mime" to "image/jpeg"),
+            mapOf("sha256" to good, "size" to 1_000_000, "mime" to "image/jpeg"),
+            mapOf("sha256" to good, "size" to 5, "mime" to "image/svg+xml"),
+        )) {
+            assertThrows(ProtocolError::class.java) { remoteExtra(mapOf("track_id" to "yt:1", "cover" to cover)) }
+        }
+        assertThrows(ProtocolError::class.java) { remoteExtra(mapOf("track_id" to "yt:1", "lyrics" to "<b>")) }
     }
 
     @Test

@@ -6,7 +6,7 @@ Both devices keep a full copy and can change it while apart. Reference code: `pc
 
 | kind | id | fields |
 |---|---|---|
-| `track` | `yt:<video id>` or `file:<sha256>` | `title`, `artists` (list), `album`, `duration_ms`, `thumbnail_url` |
+| `track` | `yt:<video id>` or `file:<sha256>` | `title`, `artists` (list), `album`, `duration_ms`, `thumbnail_url`, `year` |
 | `playlist` | UUID | `name` |
 | `item` (a song in a playlist) | UUID | `playlist_id`, `track_id`, `rank` |
 | `vote` (one like or dislike) | UUID | `track_id`, `points` |
@@ -28,6 +28,9 @@ Each record also carries:
 
 - **Write**: next seq into `writes` and `changes`, new stamp, new fields.
 - **Touch**: next seq into `writes` and `changes` only. It means "still in use".
+- **Amend** (tracks only): next seq into `changes` only, new stamp, and values for fields that are missing
+  or empty. For details found later, such as the album. It never replaces a value, and never brings back a
+  song that another device deleted. `year` is written only when it is known.
 - **Delete**: next seq into `changes`, and `seen = max(seen, own vv)`.
 - **Alive** when some `writes[a] > seen[a]`.
 
@@ -152,3 +155,16 @@ neighbours. Two devices can pick the same rank; order those by item id. See `cor
 ## Kept on one device only
 
 Audio files (path, size, SHA-256, type) and paired devices. Files are named by a hash of the track id.
+
+Covers and lyrics are kept the same way, by track id. They are not records: version 0.1.0 refuses a whole
+sync if it meets a kind it doesn't know. A device asks another for the ones it lacks (`docs/protocol.md`).
+Their tables were added without a new `user_version`, so 0.1.0 can still open the library.
+
+- **Cover**: JPEG, PNG or WebP, known by its first bytes, at most 512 KiB. The file is named by its own
+  SHA-256, so the songs of an album share one. The phone also refuses pictures over 4,096 pixels a side.
+- **Lyrics**: plain lines, or timed ones: `[mm:ss.cc]words`, with two or three digits for the minutes. At
+  most 20 KiB of UTF-8, no control characters but the line end, and at least one word. `source` says who
+  wrote them, at most 100 characters. Both platforms must pass `protocol/lyrics-vectors.json`.
+- `extras_rev` counts up with every cover or lyrics saved, and each keeps the number it got.
+- A device keeps its own cover and lyrics. Only timed lyrics replace plain ones.
+- What was looked for on the web and when is remembered, so that "none" is asked again only after 30 days.

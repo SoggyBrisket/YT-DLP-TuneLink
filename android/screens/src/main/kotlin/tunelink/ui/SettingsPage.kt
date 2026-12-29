@@ -54,6 +54,8 @@ fun SettingsPage(app: App, nav: Nav) {
     val copies by app.settings.copyFromPc.state.collectAsState()
     val stays by app.settings.stayConnected.state.collectAsState()
     val inTurn by app.settings.downloadInTurn.state.collectAsState()
+    val looks by app.settings.lookForUpdates.state.collectAsState()
+    val lrclib by app.settings.lrclib.state.collectAsState()
     var wifi by remember { mutableStateOf(app.devices.wifi.isAllowed) }
     Column {
         PageBar(nav, "Settings")
@@ -75,6 +77,11 @@ fun SettingsPage(app: App, nav: Nav) {
                         "Download songs when the queue reaches them",
                         "Off, songs that aren't on this phone or a connected PC are skipped.", inTurn,
                     ) { app.settings.downloadInTurn.set(it) }
+                    Toggle(
+                        "Also look for lyrics on LRCLIB",
+                        "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site, is sent the " +
+                            "song's title, artist, album and length. Nothing about you or your YouTube account is sent.", lrclib,
+                    ) { app.extras.setLrclib(it) }
                 }
             }
             item { Heading("Your PC") }
@@ -95,6 +102,17 @@ fun SettingsPage(app: App, nav: Nav) {
             }
             item { Heading("Storage") }
             item { StoragePanel(app) }
+            app.updates?.let { updates ->
+                item { Heading("Updates") }
+                item {
+                    Panel {
+                        Toggle("Look for new versions", "Asks GitHub a few times a day. Nothing is installed until you press Update.", looks) {
+                            app.settings.lookForUpdates.set(it)
+                        }
+                        UpdateStatus(updates)
+                    }
+                }
+            }
             item { Heading("About") }
             item {
                 Panel {

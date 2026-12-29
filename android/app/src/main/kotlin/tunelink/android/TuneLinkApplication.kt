@@ -1,6 +1,7 @@
 package tunelink.android
 
 import android.app.Application
+import android.content.Intent
 import android.os.Build
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -26,6 +28,8 @@ import tunelink.media.HelperYouTube
 import tunelink.phone.BluetoothDialer
 import tunelink.phone.PreferenceValues
 import tunelink.ui.Nav
+import tunelink.update.Releases
+import tunelink.update.Updates
 
 /** Builds the app's parts once, off the main thread. */
 class TuneLinkApplication : Application() {
@@ -35,6 +39,16 @@ class TuneLinkApplication : Application() {
     val settings by lazy { Settings(PreferenceValues(this)) }
     val dialer by lazy { BluetoothDialer(this) }
     val player by lazy { AndroidPlayer(this, scope) }
+
+    val updater by lazy { UpdateReceiver.updater(this, ::showWhenSeen) }
+
+    /** Android doesn't let an app open a page while it is out of sight. */
+    private fun showWhenSeen(page: Intent) {
+        scope.launch(Dispatchers.Main) {
+            isOnScreen.first { it }
+            startActivity(page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
 
     /** Here, so that it outlives the activity when Android makes that anew. */
     val nav by lazy { Nav() }
@@ -61,6 +75,10 @@ class TuneLinkApplication : Application() {
                 youtube = HelperYouTube(runtime.helper),
                 isActive = combine(isOnScreen, player.state) { seen, p -> seen || p.isPlaying }
                     .stateIn(scope, SharingStarted.Eagerly, false),
+                // The debug version is another app to Android, so a release can't replace it.
+                updates = if (BuildConfig.DEBUG) null else Updates(
+                    scope, settings, BuildConfig.VERSION_NAME, Releases(), updater, File(cacheDir, "update"),
+                ),
                 makePlayer = { player.also { p -> p.use(it) } },
             )
             app.start()

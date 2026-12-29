@@ -30,7 +30,6 @@ import kotlinx.coroutines.withContext
 import tunelink.App
 import tunelink.core.Track
 import tunelink.media.MediaFailed
-import tunelink.media.picture
 import tunelink.play.Place
 import tunelink.play.Player
 import tunelink.play.PlayerState
@@ -211,7 +210,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
             .setTitle(track.title)
             .setArtist(track.artists.joinToString(", "))
             .setAlbumTitle(track.album)
-            .setArtworkUri(track.picture?.let(Uri::parse))
+            .setArtworkUri(app.extras.pictureOf(track)?.let(Uri::parse))
             .setDurationMs(track.durationMs)
             .build()
         return MediaItem.Builder()

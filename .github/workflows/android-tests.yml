@@ -1,5 +1,5 @@
-name: Android tests
-# The commit message names the jobs to run: core, app, size, desktop.
+name: Tests
+# The commit message names the jobs to run: core, app, size, desktop, windows, and temporary to delete the branch afterwards.
 on:
   push:
     branches-ignore: [main]
@@ -86,3 +86,53 @@ jobs:
         run: |
           python3 -m venv /tmp/v && /tmp/v/bin/pip -q install noiseprotocol==0.3.1 'cryptography>=43' ytmusicapi
           TUNELINK_PYTHON=/tmp/v/bin/python ./gradlew --no-daemon --console=plain --continue :core:test :phone:test :screens:test
+
+  windows:
+    if: contains(github.event.head_commit.message, 'windows')
+    name: PC app and its installer on Windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Prepare
+        working-directory: pc
+        run: pip install --quiet uv pillow -e .[dev]
+      - name: Build the installer
+        working-directory: pc
+        run: python packaging/build_windows.py "$env:RUNNER_TEMP/built"
+      - name: Install, update and uninstall it
+        working-directory: pc
+        run: |
+          mkdir "$env:RUNNER_TEMP/results"
+          python packaging/test_installer.py "$env:RUNNER_TEMP/built" "$env:RUNNER_TEMP/results/windows.png"
+      - name: Test the app's code
+        if: always()
+        working-directory: pc
+        env:
+          QT_QPA_PLATFORM: windows # without a window, Qt has no fonts there, and texts get far too wide
+        run: pytest
+      - name: Show the picture
+        if: always()
+        run: python android/device-tests/show-results.py "$env:RUNNER_TEMP/results"
+
+  # Asked for with the word "temporary". Runs last, also after a failure. The logs stay.
+  cleanup:
+    needs: [core, app, size, desktop, windows]
+    if: always() && contains(github.event.head_commit.message, 'temporary')
+    name: Delete the temporary branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main | refs/heads/master) echo "::error::Not this one."; exit 1 ;;
+            refs/heads/*) gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/$GITHUB_REF" ;;
+            *) exit 1 ;;
+          esac

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
@@ -14,6 +15,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QIcon,
     QKeySequence,
     QPainter,
 )
@@ -37,15 +39,17 @@ from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
 from tunelink.media.pages import Catalog
 from tunelink.media.service import MediaFolder, MediaService, Source
+from tunelink.releases import Releases
 
 from .cards import label
 from .controller import Controller, Route
 from .devices import DevicesPage
-from .icons import IconButton, draw, icon
+from .icons import IconButton, draw
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
 from .settings import SettingsPage
 from .theme import look, plain
+from .updates import UpdateBar, Updates
 
 SIDEBAR_WIDTH = 232
 ROOM_FOR_QUEUE = 1080
@@ -53,6 +57,7 @@ MAX_HISTORY = 100
 MAX_PAGES = 14  # pages kept as they were, so that Back is instant
 WASH_HEIGHT = 380
 TOAST_MS, TOAST_UNDO_MS = 5000, 12_000
+ICON = Path(__file__).with_name("tunelink.ico")  # also on the shortcuts
 _FIXED = {"home", "devices", "settings", "playing", "account", "library"}
 
 
@@ -111,6 +116,7 @@ class MainWindow(QMainWindow):
         manager: LinkManager,
         catalog: Catalog | None = None,
         account: Any = None,
+        releases: Releases | None = None,
     ):
         super().__init__()
         look.start(QApplication.instance(), store.setting("theme"))
@@ -119,6 +125,7 @@ class MainWindow(QMainWindow):
 
             account = Account(media.root.parent / "account.bin")
         self.app = Controller(self, store, media, service, manager, catalog or Catalog(), account)
+        self.updates = Updates(self.app, releases)
         self.setWindowTitle("TuneLink")
         self.setMinimumSize(780, 560)
         self.resize(1240, 800)
@@ -130,8 +137,8 @@ class MainWindow(QMainWindow):
         self.app.said.connect(self._show_message)
         self.app.opened.connect(self.open)
         self.app.library_changed.connect(self._on_library_changed)
-        look.changed.connect(self._paint_icon)
-        self._paint_icon()
+        look.changed.connect(self.places.viewport().update)
+        self.setWindowIcon(QIcon(str(ICON)))
         self.open(Route("home"))
         self.search_box.setFocus()
         manager.start()
@@ -198,6 +205,10 @@ class MainWindow(QMainWindow):
         middle.setContentsMargins(0, 0, 0, 0)
         middle.setSpacing(0)
         middle.addLayout(top)
+        notice = QHBoxLayout()
+        notice.setContentsMargins(24, 0, 24, 8)
+        notice.addWidget(UpdateBar(self.updates))
+        middle.addLayout(notice)
         middle.addWidget(self.stack, 1)
 
         self.queue = QueuePanel(self.app)
@@ -246,10 +257,6 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, action=action: action())
             self.addAction(a)
 
-    def _paint_icon(self) -> None:
-        self.setWindowIcon(icon("music"))
-        self.places.viewport().update()
-
     # --- pages ----------------------------------------------------------------------
 
     @property
@@ -264,6 +271,8 @@ class MainWindow(QMainWindow):
         if self._at >= 0 and route.key == self.route.key:
             if route.page == "search" and route.value:
                 self.page.search()
+            elif route.page == "playing" and route.value:
+                self.page.show_side(route.value)
             return
         self._history = [*self._history[: self._at + 1], route][-MAX_HISTORY:]
         self._at = len(self._history) - 1
@@ -286,6 +295,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         if route.page in ("library", "playlist"):
             page.refresh()  # it may have changed while it was out of sight
+        elif route.page == "playing" and route.value:
+            page.show_side(route.value)
         self.middle.update()
         self._forget_old_pages()
         self.search_box.setText((route.value or "") if route.page == "search" else "")
@@ -303,7 +314,7 @@ class MainWindow(QMainWindow):
             "card": lambda: CardPage(app, value, "card"),
             "mine": lambda: CardPage(app, value, "mine"),
             "account": lambda: AccountPage(app, value),
-            "settings": lambda: SettingsPage(app),
+            "settings": lambda: SettingsPage(app, self.updates),
             "playing": lambda: PlayingPage(app),
         }[route.page]()
 
@@ -469,7 +480,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.hide()
         app = self.app
+        self.updates.stop()
         app.player.stop()
+        app.extras.stop()
         app.manager.stop()
         app.downloads.cancel_all()
         app.service.stop()
@@ -478,6 +491,7 @@ class MainWindow(QMainWindow):
         app.art.stop()
         app.tasks.wait()
         app.downloads.wait()
+        app.extras.join()
         super().closeEvent(event)
 
 

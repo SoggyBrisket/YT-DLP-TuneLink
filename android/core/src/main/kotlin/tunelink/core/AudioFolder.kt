@@ -13,6 +13,8 @@ class AudioFolder(val root: File, private val store: Store) {
     /** Held while copying a song here. Two links to one device must not fill the same partial file. */
     internal val copyLock = ReentrantLock()
 
+    val covers = CoverFolder(File(root, "covers"), store)
+
     init {
         root.mkdirs()
         check(root.isDirectory) { "can't create the audio folder" }

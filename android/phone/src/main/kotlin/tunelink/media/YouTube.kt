@@ -1,6 +1,8 @@
 package tunelink.media
 
 import java.io.File
+import java.util.Base64
+import tunelink.core.Lyrics
 import tunelink.core.Track
 
 enum class Source(val label: String) { YOUTUBE_MUSIC("YouTube Music"), YOUTUBE("YouTube") }
@@ -48,6 +50,9 @@ val AccountInfo?.isSignedIn: Boolean get() = this?.state == AccountInfo.State.SI
 /** Something from the account and when YouTube was asked for it. Null for what anyone can see. */
 class Dated<T>(val content: T, val atMillis: Long?)
 
+/** [extras] is null if they took too long. */
+class Downloaded(val file: File, val mime: String, val extras: Found?)
+
 /** YouTube and YouTube Music. Every call may take seconds, and throws [MediaFailed]. */
 interface YouTube {
     suspend fun search(query: String, source: Source): List<Track>
@@ -61,8 +66,14 @@ interface YouTube {
     /** The last copy of [open], without asking YouTube. */
     suspend fun savedPage(card: Card, own: Boolean): Dated<Page>?
 
-    /** Downloads into [folder] and returns the file and its type. */
-    suspend fun download(videoId: String, folder: File, onProgress: (Long, Long?) -> Unit): Pair<File, String>
+    /**
+     * Downloads into [folder], and looks for the song's cover, details and lyrics meanwhile. An m4a file has
+     * them inside. [lrclib]: whether that site may be asked too.
+     */
+    suspend fun download(track: Track, folder: File, lrclib: Boolean, onProgress: (Long, Long?) -> Unit): Downloaded
+
+    /** Looks for what the song lacks: names from [Extras]. Never uses the sign-in. */
+    suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found
 
     suspend fun account(): AccountInfo
     suspend fun signIn(cookies: String): AccountInfo
@@ -115,11 +126,28 @@ class HelperYouTube(private val helper: Helper) : YouTube {
         )
     }
 
-    override suspend fun download(videoId: String, folder: File, onProgress: (Long, Long?) -> Unit): Pair<File, String> {
-        val args = arrayOf("video_id" to videoId, "folder" to folder.path)
+    override suspend fun download(
+        track: Track, folder: File, lrclib: Boolean, onProgress: (Long, Long?) -> Unit,
+    ): Downloaded {
+        val args = arrayOf("track" to fields(track), "folder" to folder.path, "lrclib" to lrclib)
         val r = helper.ask("download", *args, settle = true, onProgress = onProgress).asObject()!!
-        return File(r["path"] as String) to r["mime"] as String
+        return Downloaded(File(r["path"] as String), r["mime"] as String, r["extras"].asObject()?.let(::found))
     }
+
+    override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
+        found(helper.ask("extras", "track" to fields(track), "need" to need.toList(), "lrclib" to lrclib).asObject()!!)
+
+    private fun fields(t: Track) = mapOf(
+        "id" to t.id, "title" to t.title, "artists" to t.artists, "album" to t.album,
+        "duration_ms" to t.durationMs, "thumbnail_url" to t.thumbnailUrl, "year" to t.year,
+    )
+
+    private fun found(f: Map<String, Any?>) = Found(
+        track(f["track"].asObject()!!),
+        (f["cover"] as String?)?.let(Base64.getDecoder()::decode),
+        f["lyrics"].asObject()?.let { Lyrics(it["text"] as String, it["timed"] as Boolean, it["source"] as String) },
+        (f["looked"] as List<*>).mapTo(HashSet()) { it as String },
+    )
 
     override suspend fun account() = accountInfo(helper.ask("account"))
     override suspend fun signIn(cookies: String) = accountInfo(helper.ask("sign_in", "cookies" to cookies))
@@ -135,6 +163,7 @@ class HelperYouTube(private val helper: Helper) : YouTube {
     private fun track(t: Map<String, Any?>) = Track(
         t["id"] as String, t["title"] as String, (t["artists"] as List<*>).map { it as String },
         t["album"] as String?, t["duration_ms"] as Long?, t["thumbnail_url"] as String?,
+        (t["year"] as Long?)?.toInt(),
     )
 
     private fun card(c: Map<String, Any?>) = Card(

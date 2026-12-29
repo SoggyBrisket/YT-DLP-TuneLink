@@ -8,12 +8,15 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
+    QStackedWidget,
     QStyle,
     QStyleOptionSlider,
     QVBoxLayout,
@@ -23,9 +26,10 @@ from PySide6.QtWidgets import (
 from tunelink.core.model import Track
 
 from .art import Art, track_picture
-from .cards import Picture, label
+from .cards import Picture, label, role
 from .controller import Controller
 from .icons import IconButton
+from .lyrics import LyricsView
 from .player import Repeat
 from .theme import look, plain
 from .tracklist import clock_text
@@ -208,6 +212,8 @@ class PlayerBar(QFrame):
         stack.addLayout(buttons)
         stack.addLayout(line)
 
+        self.lyrics = IconButton("lyrics", "Lyrics")
+        self.lyrics.clicked.connect(self._open_lyrics)
         self.queue = IconButton("queue", "Queue")
         self.queue.setCheckable(True)
         self.queue.toggled.connect(self.queue_wanted)
@@ -224,7 +230,7 @@ class PlayerBar(QFrame):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(4)
         row.addStretch(1)
-        for w in (self.queue, self.mute, self.volume):
+        for w in (self.lyrics, self.queue, self.mute, self.volume):
             row.addWidget(w)
 
         layout = QHBoxLayout(self)
@@ -252,6 +258,10 @@ class PlayerBar(QFrame):
         if self._app.player.track:
             self._app.open("playing")
 
+    def _open_lyrics(self) -> None:
+        if self._app.player.track:
+            self._app.open("playing", "lyrics")
+
     def _vote(self, like: bool) -> None:
         if track := self._app.player.track:
             self._app.vote([track], like)
@@ -272,7 +282,7 @@ class PlayerBar(QFrame):
     def refresh(self) -> None:
         player = self._app.player
         track = player.track
-        for w in (self.play, self.previous, self.next, self.like, self.dislike):
+        for w in (self.play, self.previous, self.next, self.like, self.dislike, self.lyrics):
             w.setEnabled(track is not None)
         self.play.setEnabled(track is not None and not player.loading)
         self.play.set_icon("pause" if player.playing else "play")
@@ -456,7 +466,7 @@ class QueuePanel(QFrame):
 
 
 class PlayingPage(QWidget):
-    """The song that plays, large, with what comes next beside it."""
+    """The song that plays, large, with its lyrics or what comes next beside it."""
 
     def __init__(self, app: Controller):
         super().__init__()
@@ -465,7 +475,9 @@ class PlayingPage(QWidget):
         self.title = Elided(26, 700)
         self.artist = Elided(16, muted=True)
         self.origin = Elided(13, muted=True)
-        left = QVBoxLayout()
+        self._left = QWidget()
+        left = QVBoxLayout(self._left)
+        left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(0)
         left.addStretch(1)
         left.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -475,18 +487,38 @@ class PlayingPage(QWidget):
             left.addWidget(w)
             left.addSpacing(6)
         left.addStretch(1)
-        self._next = QWidget()
-        self._next.setMaximumWidth(380)
-        right = QVBoxLayout(self._next)
+        self._side = QWidget()
+        right = QVBoxLayout(self._side)
         right.setContentsMargins(0, 0, 0, 0)
-        right.addWidget(label("Up next", "section"))
-        right.addWidget(QueueList(app, with_current=False), 1)
+        right.setSpacing(12)
+        self.up_next, self.words = QPushButton("Up next"), QPushButton("Lyrics")
+        chips = QHBoxLayout()
+        both = QButtonGroup(self)
+        for chip in (self.up_next, self.words):
+            role(chip, "chip")
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            both.addButton(chip)
+            chips.addWidget(chip)
+        chips.addStretch(1)
+        self.up_next.setChecked(True)
+        right.addLayout(chips)
+        self.lyrics = LyricsView()
+        self.lyrics.seek.connect(app.player.seek)
+        self._stack = QStackedWidget()
+        self._stack.addWidget(QueueList(app, with_current=False))
+        self._stack.addWidget(self.lyrics)
+        right.addWidget(self._stack, 1)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(32, 24, 32, 24)
         layout.setSpacing(32)
-        layout.addLayout(left, 3)
-        layout.addWidget(self._next, 2)
+        layout.addWidget(self._left, 3)
+        layout.addWidget(self._side, 2)
+        both.buttonToggled.connect(lambda *_: self._arrange())
         app.player.changed.connect(self.refresh)
+        app.player.moved.connect(lambda ms, _: self.lyrics.follow(ms))
+        app.library_changed.connect(self._show_lyrics)  # a paired device may have brought them
+        app.extras_changed.connect(self._show_lyrics)
         self.refresh()
 
     def refresh(self) -> None:
@@ -500,12 +532,48 @@ class PlayingPage(QWidget):
         else:
             self.picture.show_picture(track_picture(track), track.id)
             self.title.setText(track.title)
-            self.artist.setText(" · ".join(filter(None, (", ".join(track.artists), track.album))))
+            track = self._app.store.track(track.id) or track  # with details found since
+            facts = (", ".join(track.artists), track.album, str(track.year or ""))
+            self.artist.setText(" · ".join(filter(None, facts)))
             title = player.origin.title if player.origin else ""
             self.origin.setText(f"Playing from {title}" if title else "")
+        self._show_lyrics()
+
+    def show_side(self, name: str) -> None:
+        (self.words if name == "lyrics" else self.up_next).setChecked(True)
+
+    def _show_lyrics(self, track_id: str = "") -> None:
+        track, app = self._app.player.track, self._app
+        if track_id and (track is None or track.id != track_id):
+            return
+        if not self.isVisible() or not self.words.isChecked():
+            return
+        if track is None:
+            self.lyrics.show_lyrics("", None, "Play a song to see its lyrics.")
+            return
+        lyrics, message = app.store.lyrics(track.id), "No lyrics for this song."
+        if lyrics is None:
+            app.extras.ask(app.store.track(track.id) or track)
+            if app.extras.is_finding(track.id):
+                message = "Looking for the lyrics…"
+        self.lyrics.show_lyrics(track.id, lyrics, message)
+        self.lyrics.follow(app.player.position())
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._show_lyrics()
+
+    def _arrange(self) -> None:
+        """In a narrow window there is room for the cover or the lyrics, not both."""
+        words, roomy = self.words.isChecked(), self.width() > 760
+        self._stack.setCurrentIndex(1 if words else 0)
+        self._side.setVisible(roomy or words)
+        self._side.setMaximumWidth(560 if words else 380)
+        self._left.setVisible(roomy or not words)
+        self._show_lyrics()
 
     def resizeEvent(self, event) -> None:
-        self._next.setVisible(self.width() > 760)
+        self._arrange()
         size = max(180, min(460, self.height() - 210, self.width() - 100))
         self.picture.setFixedSize(size, size)
 

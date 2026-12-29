@@ -45,7 +45,6 @@ import tunelink.App
 import tunelink.core.Playlist
 import tunelink.core.Track
 import tunelink.media.Source
-import tunelink.media.picture
 import tunelink.play.Place
 
 private enum class Order(val label: String) { TITLE("Title"), ARTIST("Artist"), ALBUM("Album"), SCORE("Score") }
@@ -139,7 +138,7 @@ private fun PlaylistRow(playlist: Playlist, songs: List<Track>, onOpen: () -> Un
         Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = room.margin, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Picture(songs.firstOrNull()?.picture, playlist.id, Modifier.size(56.dp), Corners.row)
+        Picture(songs.firstOrNull()?.let { pictureOf(it) }, playlist.id, Modifier.size(56.dp), Corners.row)
         Column(Modifier.padding(start = 14.dp)) {
             Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, color = look.text)
             Text(songsText(playlist.trackCount), style = MaterialTheme.typography.bodySmall, color = look.muted)
@@ -162,7 +161,7 @@ fun PlaylistPage(app: App, nav: Nav, id: String) {
     var moved by remember { mutableStateOf(0f) }
     val rowPixels = with(LocalDensity.current) { ROW.toPx() }
 
-    val cover = songs.firstOrNull()?.picture
+    val cover = songs.firstOrNull()?.let { pictureOf(it) }
     Column(Modifier.fillMaxSize().tinted(rememberTint(cover, id)).padding(top = room.top)) {
         PageBar(nav, "") {
             if (playlist != null) {

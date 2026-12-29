@@ -1,22 +1,29 @@
 package tunelink.ui
 
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.nio.file.Path
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
-import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import tunelink.core.Lyrics
 import tunelink.media.AccountInfo
 import tunelink.media.Card
 import tunelink.media.Kind
@@ -31,6 +38,13 @@ class ScreensTest {
     private val nav = Nav()
     private var time = 0L
 
+    /** As on a phone, nothing changes what is on screen in the middle of drawing it. */
+    private val screenThread = object : CoroutineDispatcher() {
+        private val waiting = ConcurrentLinkedQueue<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        fun run() { while (true) (waiting.poll() ?: return).run() }
+    }
+
     @BeforeEach fun setUp() {
         stage = Stage(folder.toFile())
     }
@@ -38,16 +52,18 @@ class ScreensTest {
     @AfterEach fun tearDown() = stage.close()
 
     private fun scene(wide: Boolean) = ImageComposeScene(
-        (if (wide) 852 else 411) * 2, (if (wide) 883 else 923) * 2, Density(2f), Dispatchers.Unconfined,
+        (if (wide) 852 else 411) * 2, (if (wide) 883 else 923) * 2, Density(2f), screenThread,
     ) { Root(stage.app, stage.platform, nav) }
 
     /** Lets it work until nothing moves any more, then takes a picture. */
     private fun ImageComposeScene.settle(name: String? = null) {
         repeat(6) {
+            screenThread.run()
             render(time)
             time += 200_000_000
             Thread.sleep(15)
         }
+        screenThread.run()
         val picture = render(time)
         if (name == null) return
         val file = File(System.getProperty("pictures"), "$name.png").apply { parentFile.mkdirs() }
@@ -115,6 +131,62 @@ class ScreensTest {
             stage.platform.fold = null
             nav.isPlayerOpen = false
         }
+    }
+
+    @Test fun `lyrics follow the music, and saved covers are used`() {
+        stage.addSongs(folder.toFile())
+        val sung = (1..30).joinToString("\n") { n ->
+            val words = listOf("The lights went out along the shore", "And every window held a star, as far as anyone could see from here", "")[n % 3]
+            "[%02d:%02d.00]%s".format(n * 4 / 60, n * 4 % 60, words)
+        }
+        val cover = byteArrayOf(-1, -40, -1, -64, 0, 17, 8, 0, 64, 0, 64)
+        runBlocking {
+            stage.app.library.edit {
+                setLyrics(SONGS[0].id, Lyrics(sung, true, "Somebody"))
+                setLyrics(SONGS[1].id, Lyrics("Words without times\nAnd a second line"))
+                stage.audio.covers.adopt(SONGS[0].id, cover)
+                amendTrack(SONGS[0].copy(year = 2024))
+            }
+            stage.app.extras.refresh()
+        }
+        both { shape ->
+            stage.player.play(SONGS, 0, Place.LIBRARY)
+            stage.player.positionMs = 62_500
+            nav.isPlayerOpen = true
+            settle("$shape-playing-saved-cover")
+            click(if (shape == "folded") 411 - 24 - 48 - 4 else 465)
+            repeat(3) { settle() }
+            settle("$shape-lyrics")
+            stage.player.jumpTo(1)
+            settle("$shape-lyrics-without-times")
+            stage.player.jumpTo(2)
+            settle("$shape-no-lyrics")
+            nav.isPlayerOpen = false
+        }
+        assertTrue(stage.platform.pictures.any { it.startsWith("file:///") && it.endsWith(".jpg") })
+    }
+
+    /** On the button that far from the left, in the top row of the player. */
+    private fun ImageComposeScene.click(x: Int) {
+        val at = Offset(x * 2f, (32 + 4 + 24) * 2f)
+        sendPointerEvent(PointerEventType.Press, at)
+        sendPointerEvent(PointerEventType.Release, at)
+    }
+
+    @Test fun `the whole settings page, and an update`() {
+        ImageComposeScene(411 * 2, 2000 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
+            try {
+                nav.open(Route.Settings)
+                settle("folded-settings-whole")
+                stage.app.updates!!.install() // Android wants the person's permission first
+                settle("folded-settings-update-not-allowed")
+            } finally {
+                close()
+            }
+        }
+        val updates = stage.app.updates!!
+        updates.later()
+        assertEquals("0.2.0", stage.app.settings.updateLater.state.value)
     }
 
     @Test fun `every theme`() {

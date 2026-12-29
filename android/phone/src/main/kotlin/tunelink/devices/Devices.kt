@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,12 +73,17 @@ class Devices(
     private val settings: Settings,
     /** The library or the audio on this phone changed. */
     private val onChanged: suspend () -> Unit,
+    /** Covers or lyrics came from a PC. */
+    private val onExtras: suspend () -> Unit,
     /** Turn off to stop looking for PCs, for example when the app is out of sight. */
     private val isActive: StateFlow<Boolean>,
+    /** How long the PC may wait to hear about covers and lyrics found here. */
+    private val quietMillis: Long = 60_000,
 ) {
     private inner class Device(val peer: Peer) {
         val syncs = Channel<Unit>(Channel.CONFLATED)
         val copies = Channel<Unit>(Channel.CONFLATED)
+        val extras = Channel<Unit>(Channel.CONFLATED)
         val wake = Channel<Unit>(Channel.CONFLATED)
         val handover = Channel<LinkSession>(1)
         var job: Job? = null
@@ -87,6 +93,7 @@ class Devices(
         @Volatile var wanted: Set<String>? = null
     }
 
+    private val quiet = Channel<Unit>(Channel.CONFLATED)
     private val devices = HashMap<String, Device>() // by device id; guarded by itself
     private val views = MutableStateFlow<List<DeviceView>>(emptyList())
     val view: StateFlow<List<DeviceView>> = views.asStateFlow()
@@ -101,7 +108,15 @@ class Devices(
     )
 
     /** Starts looking after the PCs that are paired. */
-    suspend fun start() = reconcile()
+    suspend fun start() {
+        scope.launch {
+            for (x in quiet) {
+                delay(quietMillis)
+                libraryEdited()
+            }
+        }
+        reconcile()
+    }
 
     /** Computers to choose from when a pairing code has no address. */
     fun known(): List<Nearby> = dialer.known()
@@ -125,6 +140,11 @@ class Devices(
     /** The person changed the library here. */
     fun libraryEdited() = all().forEach { device ->
         scope.launch(Dispatchers.IO) { device.tell() }
+    }
+
+    /** Covers, details or lyrics were found here. The PC hears of many at once, some time later. */
+    fun extrasFound() {
+        quiet.trySend(Unit)
     }
 
     fun syncNow() = all().forEach { it.syncs.trySend(Unit) }
@@ -167,6 +187,7 @@ class Devices(
 
     private suspend fun lookAfter(device: Device) = coroutineScope {
         launch { for (x in device.syncs) sync(device) }
+        launch { for (x in device.extras) pullExtras(device.peer) }
         launch {
             for (x in device.copies) {
                 device.copyJob = launch { copyWanted(device) }.also { it.join() }
@@ -248,6 +269,7 @@ class Devices(
             change(peer) { v -> v.copy(files = files.associateBy { it.trackId }, question = null, problem = null) }
             if (settings.copyFromPc.state.value && device.wanted == null) device.wanted = emptySet()
             if (device.wanted != null) device.copies.trySend(Unit)
+            device.extras.trySend(Unit)
             return true
         } catch (e: LargeRemoval) {
             change(peer) { it.copy(question = e.removals) }
@@ -261,6 +283,18 @@ class Devices(
             change(peer) { it.copy(isSyncing = false) }
         }
         return false
+    }
+
+    /** Some at a time, so that they show up while more are coming. */
+    private suspend fun pullExtras(peer: Peer) {
+        try {
+            do {
+                val got = runInterruptible(Dispatchers.IO) { wifi.over(peer) { it.syncExtras() } }
+                if (got.came > 0) onExtras()
+            } while (got.isMore)
+        } catch (_: IOException) {
+            // The songs are fine without. The next sync asks again.
+        }
     }
 
     private suspend fun copyWanted(device: Device) {

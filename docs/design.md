@@ -75,8 +75,8 @@ the phone.
 | A playlist of ours | The same, with rename, delete and moving songs, in its own order |
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
-| Settings | Theme, YouTube account, Playback, Storage, About |
-| Now playing | Large cover, title, artist, where it plays from, what is up next |
+| Settings | Theme, YouTube account, Playback, Storage, About with app updates and licences |
+| Now playing | Large cover, title, artist, where it plays from, what is up next or the lyrics |
 
 **Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
 again only when the page is opened with a copy over a day old, or on Refresh, which the account's own playlists
@@ -125,7 +125,12 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
   its selection. A part that fails says so and leaves the others.
 - **Empty and failed pages** say why in a sentence, and offer the one thing that helps.
 - **Pictures** come only over https from ytimg.com, ggpht.com and googleusercontent.com, because a paired
-  device can send any address. Never wait for them. The PC keeps 100 MB on disk and 64 MB in memory.
+  device can send any address. Never wait for them. A cover saved on the device is used first. The PC keeps 100 MB on disk and 64 MB in memory.
+- **Lyrics** open with the lyrics button of the player. On the PC they share the place of the queue in Now
+  playing; on the phone they take the place of the cover. With times, the line being sung is in Text and the
+  others in Muted, it stays in the middle, and pressing a line plays from there. After scrolling by hand, wait
+  5 seconds before following again. A line without words shows ♪. Below them stands who wrote them down.
+  Without lyrics it says "No lyrics for this song.", in Muted: that is normal, not a problem.
 - **Messages** appear above the player for 5 seconds.
 
 ## For everyone

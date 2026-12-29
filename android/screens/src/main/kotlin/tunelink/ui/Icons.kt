@@ -52,6 +52,11 @@ object Icons {
             "M4 6h12M4 11h12M4 16h6M17 19v-6l4 1.5M15 17a2 2 0 1 0 0 4a2 2 0 0 0 0-4z",
         )
     }
+    val Lyrics: ImageVector by lazy {
+        lines(
+            "M4 5h16v11h-8l-4 4v-4H4zM8 9h8M8 12.5h5",
+        )
+    }
     val Plus: ImageVector by lazy {
         lines(
             "M12 5v14M5 12h14",

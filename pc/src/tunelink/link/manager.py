@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 MAX_HANDSHAKES = 4  # strangers in radio range can open connections, so limit the work they cause
 HANDSHAKE_LIMIT_SECONDS = 25  # for all of it; the handshake's own timeout is per read
 CHECK_SECONDS = 1.0  # how often to look for changes made on this device
+QUIET_SECONDS = 60.0  # how long the device may wait to hear about covers and lyrics found here
 RETRY_SECONDS = 30.0  # after an unexpected error while syncing
 WIFI = "wifi"  # name of the setting
 
@@ -352,6 +354,9 @@ class DeviceLink:
         self._keep = False
         # What this device's library looked like when the peer last heard.
         self._told: Any = self._local_version()
+        self._told_quiet: Any = self._quiet_version()
+        self._told_at = time.monotonic()
+        self._more_extras = False
         self._sync_thread = threading.Thread(target=self._sync_loop, name="sync", daemon=True)
         self._copy_thread: threading.Thread | None = None
 
@@ -423,14 +428,19 @@ class DeviceLink:
     # --- library --------------------------------------------------------------------
 
     def _local_version(self) -> Any:
-        return self._store.version_vector(), len(self._store.files())
+        """Without what was only filled in, or each song found would start a sync."""
+        changes = sum(self._store.version_vector().values()) - self._store.amendments
+        return changes, len(self._store.files())
+
+    def _quiet_version(self) -> Any:
+        return self._store.amendments, self._store.extras_rev()
 
     def _sync_loop(self) -> None:
         while not self._ended.is_set():
             self._wake.clear()
             try:
                 self._look()
-                pause = CHECK_SECONDS
+                pause = 0 if self._more_extras else CHECK_SECONDS
             except Exception:
                 if self._ended.is_set():
                     return
@@ -445,9 +455,12 @@ class DeviceLink:
         if self._pull_wanted:
             self._pull_wanted = False
             self._sync()
-        now = self._local_version()
-        if now != self._told:
-            self._told = now
+        elif self._more_extras:
+            self._pull_extras()
+        now, quiet = self._local_version(), self._quiet_version()
+        waited = time.monotonic() - self._told_at >= QUIET_SECONDS
+        if now != self._told or (quiet != self._told_quiet and waited):
+            self._told, self._told_quiet, self._told_at = now, quiet, time.monotonic()
             if session := self.session:
                 session.notify_library_changed()
             self._count_missing()
@@ -487,6 +500,28 @@ class DeviceLink:
         )
         self._count_missing()
         self._manager._emit(Event("library"))  # which songs can be streamed may have changed
+        if not removals:
+            self._pull_extras()
+
+    def _pull_extras(self) -> None:
+        """Some at a time, so that a change to the library never waits for a hundred covers."""
+        self._more_extras = False
+        session = self.session
+        if session is None:
+            return
+        before = self._quiet_version()
+        try:
+            came, self._more_extras = session.sync_extras()
+        except StreamClosed:
+            self._more_extras = True  # another session may be open; a new one lists them again
+            return
+        except (RemoteError, ProtocolError) as e:
+            log.warning("could not get covers from %s: %r", self.peer.name, e)
+            return
+        if came:
+            if before == self._told_quiet:
+                self._told_quiet = self._quiet_version()  # they came from there
+            self._manager._emit(Event("library"))
 
     def _retry(self) -> None:
         """The session went away under a sync. Another may be open, so look again soon."""

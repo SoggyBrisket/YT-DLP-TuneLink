@@ -29,6 +29,7 @@ class Downloads(
     private val scope: CoroutineScope,
     private val youtube: YouTube,
     private val audio: AudioFolder,
+    private val extras: Extras,
     /** A song has arrived. */
     private val onDone: (Track) -> Unit,
 ) {
@@ -70,17 +71,20 @@ class Downloads(
     private suspend fun fetch(track: Track): File {
         try {
             audio.find(track.id)?.let { return it }
-            val videoId = track.videoId ?: throw MediaFailed("Only songs from YouTube can be downloaded.")
+            if (track.videoId == null) throw MediaFailed("Only songs from YouTube can be downloaded.")
             slots.withPermit {
                 show(track.id, Download.Running(0, null))
                 // On the same storage as the library, so the last step is a rename and never half a file.
                 val folder = File(audio.root, PREFIX + UUID.randomUUID())
                 try {
                     if (!folder.mkdirs()) throw MediaFailed("There is no room to download this song.")
-                    val (file, mime) = youtube.download(videoId, folder) { done, total ->
+                    val new = youtube.download(track, folder, extras.usesLrclib) { done, total ->
                         show(track.id, Download.Running(done, total))
                     }
-                    runInterruptible(Dispatchers.IO) { audio.adopt(track.id, file, mime) }
+                    runInterruptible(Dispatchers.IO) {
+                        audio.adopt(track.id, new.file, new.mime)
+                        new.extras?.let(extras::keep)
+                    }
                 } finally {
                     folder.deleteRecursively()
                 }

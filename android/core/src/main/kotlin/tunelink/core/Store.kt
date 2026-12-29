@@ -18,6 +18,11 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     /** New each time the library is opened, so changes made after a restore look different. */
     private val mark = randomMark()
 
+    /** Since it was opened: changes to details, which nobody waits for. */
+    @Volatile
+    var amendments = 0L
+        private set
+
     init {
         transaction {
             when (val version = db.query("PRAGMA user_version") { it.long(0) }.single()) {
@@ -32,8 +37,7 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
                 SCHEMA_VERSION -> Unit
                 else -> error("library was made by a different app version ($version)")
             }
-            // Added later. A library from before starts with no runs.
-            db.execute("CREATE TABLE IF NOT EXISTS runs (first_seq INTEGER PRIMARY KEY, mark TEXT NOT NULL)")
+            ADDITIONS.forEach { db.execute(it) }
         }
     }
 
@@ -52,6 +56,33 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     fun addTrack(track: Track) = transaction {
         if (!isAlive(Record.TRACK, track.id)) write(Record.TRACK, track.id, track.toFields())
     }
+
+    /**
+     * Fills in details that a song in the library lacks. Never replaces any, and is not a use of the song:
+     * a deletion made elsewhere still removes it. False if there was nothing to fill in.
+     */
+    fun amendTrack(found: Track): Boolean = transaction {
+        val old = load(Record.TRACK, found.id)
+        if (old == null || !old.isAlive) return@transaction false
+        val new = found.toFields().filter { (name, value) -> !isMissing(value) && isMissing(old.fields[name]) }
+        if (new.isEmpty()) return@transaction false
+        val change = nextChange()
+        val record = old.copy(
+            fields = old.fields + new, hlc = nextHlc(), hlcActor = change.first, changes = old.changes + change,
+        )
+        record.check()
+        save(record)
+        amendments++
+        true
+    }
+
+    private fun isMissing(value: Any?) = value == null || value == "" || value == 0L || value == emptyList<Any?>()
+
+    /** A song of the library. */
+    fun track(trackId: String): Track? =
+        query("SELECT fields FROM records WHERE kind='track' AND id=? AND alive=1", trackId) {
+            Track.fromFields(trackId, fields(it.string(0)))
+        }.firstOrNull()
 
     fun tracks(): List<Track> = loadTracks(alive = true)
 
@@ -324,6 +355,73 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     private fun audioFile(r: Database.Row) =
         AudioFile(r.string(0), r.string(1), r.long(2), r.string(3), r.string(4))
 
+    // Covers and lyrics are kept here for the same reason as audio: docs/data-model.md.
+
+    /** Grows whenever a cover or lyrics are added. */
+    fun extrasRev(): Long =
+        query("SELECT value FROM meta WHERE key='extras_rev'") { it.string(0) }.firstOrNull()?.toLong() ?: 0
+
+    private fun nextRev(): Long = (extrasRev() + 1).also { set("extras_rev", it) }
+
+    internal fun setCover(c: CoverFile) = transaction {
+        db.execute(
+            "INSERT OR REPLACE INTO covers VALUES (?,?,?,?,?,?)",
+            c.trackId, c.path, c.size, c.sha256, c.mime, nextRev(),
+        )
+    }
+
+    internal fun cover(trackId: String): CoverFile? =
+        query("SELECT * FROM covers WHERE track_id=?", trackId, read = ::coverFile).firstOrNull()
+
+    /** The songs of an album share one picture. */
+    internal fun coverByHash(sha256: String): CoverFile? =
+        query("SELECT * FROM covers WHERE sha256=? LIMIT 1", sha256, read = ::coverFile).firstOrNull()
+
+    internal fun covers(): List<CoverFile> = query("SELECT * FROM covers", read = ::coverFile)
+
+    private fun coverFile(r: Database.Row) =
+        CoverFile(r.string(0), r.string(1), r.long(2), r.string(3), r.string(4))
+
+    fun setLyrics(trackId: String, lyrics: Lyrics) = transaction {
+        db.execute(
+            "INSERT OR REPLACE INTO lyrics VALUES (?,?,?,?,?)",
+            trackId, lyrics.text, lyrics.timed.sql, lyrics.source, nextRev(),
+        )
+    }
+
+    fun lyrics(trackId: String): Lyrics? =
+        query("SELECT text, timed, source FROM lyrics WHERE track_id=?", trackId) {
+            Lyrics(it.string(0), it.long(1) != 0L, it.string(2))
+        }.firstOrNull()
+
+    /** [Lyrics.kind] by track id, of those added after that [extrasRev]. */
+    internal fun lyricsKinds(after: Long = 0): Map<String, String> =
+        query("SELECT track_id, timed FROM lyrics WHERE rev>?", after) {
+            it.string(0) to if (it.long(1) != 0L) Lyrics.TIMED else Lyrics.PLAIN
+        }.toMap()
+
+    fun songsWithLyrics(): Set<String> = lyricsKinds().keys
+
+    /** Covers and lyrics that were added after that [extrasRev], and what it is now. */
+    internal fun extrasAfter(rev: Long): Pair<List<Extra>, Long> = transaction {
+        val covers = db.query("SELECT * FROM covers WHERE rev>?", rev, read = ::coverFile).associateBy { it.trackId }
+        val lyrics = lyricsKinds(rev)
+        (covers.keys + lyrics.keys).sorted().map { Extra(it, covers[it], lyrics[it]) } to extrasRev()
+    }
+
+    /** Remembers that the web was asked, so that it isn't asked again every day. */
+    fun setLooked(trackId: String, what: Set<String>) = transaction {
+        for (name in what) db.execute("INSERT OR REPLACE INTO looked VALUES (?,?,?)", trackId, name, clock())
+    }
+
+    /** Track id and what was looked for, not longer ago than that. */
+    fun looked(maxAgeMs: Long): Set<Pair<String, String>> =
+        query("SELECT track_id, what FROM looked WHERE at>?", clock() - maxAgeMs) {
+            it.string(0) to it.string(1)
+        }.toSet()
+
+    fun forgetLooked(what: String) = transaction { db.execute("DELETE FROM looked WHERE what=?", what) }
+
     /** Devices this one is paired with, oldest first. */
     fun peers(): List<Peer> = query("SELECT * FROM peers ORDER BY paired_at") {
         Peer(it.bytes(0), it.string(1), it.string(2), it.long(3))
@@ -458,6 +556,19 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
                 " sha256 TEXT NOT NULL, mime TEXT NOT NULL)",
             "CREATE TABLE peers (static_key BLOB PRIMARY KEY, device_id TEXT NOT NULL, name TEXT NOT NULL," +
                 " paired_at INTEGER NOT NULL)",
+        )
+
+        /** Since later versions. Tables that an older app doesn't know don't disturb it. */
+        val ADDITIONS = listOf(
+            // A library from before starts with no runs.
+            "CREATE TABLE IF NOT EXISTS runs (first_seq INTEGER PRIMARY KEY, mark TEXT NOT NULL)",
+            // Beside the songs, on this device only. rev grows with every change.
+            "CREATE TABLE IF NOT EXISTS covers (track_id TEXT PRIMARY KEY, path TEXT NOT NULL," +
+                " size INTEGER NOT NULL, sha256 TEXT NOT NULL, mime TEXT NOT NULL, rev INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS lyrics (track_id TEXT PRIMARY KEY, text TEXT NOT NULL," +
+                " timed INTEGER NOT NULL, source TEXT NOT NULL, rev INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS looked (track_id TEXT NOT NULL, what TEXT NOT NULL," +
+                " at INTEGER NOT NULL, PRIMARY KEY (track_id, what))",
         )
 
         val Boolean.sql: Long get() = if (this) 1 else 0

@@ -15,7 +15,7 @@ from tunelink.link.manager import LinkManager
 from tunelink.media.pages import Card, Catalog
 from tunelink.media.service import MediaFolder, MediaService, Source
 
-from .art import Art
+from .art import Art, track_picture
 from .downloads import Downloads
 from .player import Origin, Player
 from .tasks import Tasks
@@ -28,12 +28,14 @@ class Route:
     """A page and what it shows, like a web address."""
 
     page: str  # home, search, library, playlist, card, account, devices, settings or playing
-    value: Any = None  # the query, playlist id, Card or Source
+    value: Any = None  # the query, playlist id, Card or Source; for playing "lyrics" or None
 
     @property
     def key(self) -> str:
         value = self.value
-        if isinstance(value, Card):
+        if self.page == "playing":
+            value = None  # one page, whichever of its sides is asked for
+        elif isinstance(value, Card):
             value = f"{value.source.name}:{value.id}"
         elif isinstance(value, Source):
             value = value.name
@@ -55,6 +57,7 @@ class Controller(QObject):
     scores_changed = Signal()
     said = Signal(str, object)  # a message, and a function that undoes it or None
     opened = Signal(object)  # Route
+    extras_changed = Signal(str)  # a song's cover, details or lyrics; its track id
 
     def __init__(
         self,
@@ -72,6 +75,11 @@ class Controller(QObject):
         self.catalog, self.account = catalog, account
         self.tasks = Tasks(self, workers=6)
         self.art = Art(media.root.parent / "pictures", self)
+        self.extras = service.extras
+        self.extras.on_found = self.extras_changed.emit  # comes from another thread
+        self.extras_changed.connect(self._use_cover)
+        self.library_changed.connect(self._library_changed)
+        self._library_changed()
         self.downloads = Downloads(store, media, service, Tasks(self))
         self.player = Player(store, media, manager, self)
         self.player.fetches = store.setting("fetch") is not False
@@ -89,6 +97,23 @@ class Controller(QObject):
 
     def open(self, page: str, value: Any = None) -> None:
         self.opened.emit(Route(page, value))
+
+    # --- covers and lyrics ----------------------------------------------------------
+
+    def _library_changed(self) -> None:
+        saved = {c.track_id: c for c in self.store.covers()}
+        pictures = {}
+        for t in self.store.tracks():
+            path = self.media.covers.path_of(saved.get(t.id))
+            if path and (url := track_picture(t)):
+                pictures[url] = path
+        self.art.use(pictures)
+        self.extras.look_again()
+
+    def _use_cover(self, track_id: str) -> None:
+        track, path = self.store.track(track_id), self.media.covers.find(track_id)
+        if track and path and (url := track_picture(track)):
+            self.art.add(url, path)
 
     # --- playing --------------------------------------------------------------------
 

@@ -9,6 +9,10 @@ and an Android phone over Bluetooth.
   (create, rename, reorder, undo), download, a player with queue and repeat, like and dislike songs, and
   a smart shuffle that favours the ones you like. Seven themes. Tested with made-up search results,
   **not yet against the real YouTube**.
+- Both apps save each song's cover, details and, where there are any, lyrics, and pass them on when they
+  sync. They work offline, and new m4a files carry them inside. Lyrics come from YouTube Music, then from
+  [LRCLIB](https://lrclib.net), which is sent the song's title, artist, album and length; Settings can turn
+  that off. Tested with made-up answers.
 - Devices page in the PC app: pair with a QR code, automatic library sync, copy songs to the PC, play
   songs that are only on the phone, unpair. Tested between two simulated devices, **not yet with a
   real phone or on Windows**.
@@ -17,14 +21,20 @@ and an Android phone over Bluetooth.
 - Bluetooth on Windows (`pc/src/tunelink/bluetooth`): written, tested with a simulated radio only.
   `bluetooth-speed-test.bat` measures the real speed to a paired phone, without the phone app.
 - Phone app: search, account pages, library and playlists, player, scores and smart shuffle, pairing with
-  the PC, sync, copying and streaming. Tested against the PC's code on one machine, **not yet with a real
-  phone, real Bluetooth or the real YouTube**. How to build it is in `android/README.md`.
+  the PC, sync, copying and streaming, and updates from this page's releases. Tested against the PC's code
+  on one machine, **not yet with a real phone, real Bluetooth or the real YouTube**. How to build it is in
+  `android/README.md`.
 
 ## Run it on Windows
 
-Unzip `TuneLink.zip` and double-click `TuneLink.bat`. It brings its own Python; nothing is installed.
-Needs 64-bit Windows 10 or 11. Your library, the log and yt-dlp updates are in
-`%LOCALAPPDATA%\TuneLink`, so you can replace the app folder without losing anything.
+Download `TuneLink-…-setup.exe` from the [releases](https://github.com/SoggyBrisket/YT-DLP-TuneLink/releases)
+and open it. Needs 64-bit Windows 10 (version 1809 or newer) or 11. You choose the folder, and get a
+Start menu entry and, if you like, a desktop shortcut. It installs for your Windows user, without an
+administrator. The installer has no paid certificate, so Windows may warn that it doesn't know it.
+
+TuneLink looks for new versions on the releases page and installs one when you press **Update and restart**.
+You can turn that off in Settings. Your library, the log and yt-dlp updates are in
+`%LOCALAPPDATA%\TuneLink`; updating keeps them, and so does uninstalling.
 
 ## Work on it
 
@@ -34,7 +44,7 @@ Needs 64-bit Windows 10 or 11. Your library, the log and yt-dlp updates are in
     .venv\Scripts\pytest
     .venv\Scripts\ruff check src tests
 
-To build `TuneLink.zip`, on any system with [uv](https://docs.astral.sh/uv/):
+To build the installer, on Windows or on Linux with wine, with [uv](https://docs.astral.sh/uv/):
 
     python packaging/build_windows.py some-output-folder
 
@@ -45,5 +55,5 @@ Only download music you have the right to download.
 ## Licence
 
 TuneLink is free software under the [GNU General Public License, version 3](LICENSE). The software by others
-that the phone app contains is listed with its licences in [THIRD-PARTY.txt](licences/THIRD-PARTY.txt). When
-a part is added or updated, update that file too: the app shows it under Settings, Licences.
+in the phone app is listed with its licences in [THIRD-PARTY.txt](licences/THIRD-PARTY.txt), and in the Windows
+app in [WINDOWS.txt](licences/WINDOWS.txt). When a part is added, update them too: the apps show them under Settings.

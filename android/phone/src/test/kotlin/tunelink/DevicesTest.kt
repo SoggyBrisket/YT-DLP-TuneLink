@@ -44,6 +44,7 @@ class DevicesTest {
     private lateinit var store: Store
     private lateinit var audio: AudioFolder
     private lateinit var devices: Devices
+    @Volatile private var extrasCame = 0
 
     private val dialer = object : Dialer {
         override val radio = this@DevicesTest.radio
@@ -61,12 +62,8 @@ class DevicesTest {
         audio = AudioFolder(folder.resolve("audio").toFile(), store)
         val key = javax.crypto.spec.SecretKeySpec(ByteArray(16), "AES")
         val identity = IdentityFile(File(folder.toFile(), "identity")) { key }.loadOrCreate()
-        val values = HashMap<String, String?>()
-        val settings = Settings(object : KeyValues {
-            override fun get(key: String) = values[key]
-            override fun set(key: String, value: String?) { values[key] = value }
-        })
-        devices = Devices(scope, store, LinkConnector(identity, store, audio, "Pixel"), dialer, settings, {}, active)
+        devices = Devices(scope, store, LinkConnector(identity, store, audio, "Pixel"), dialer, testSettings(), {}, { extrasCame++ }, active, 200)
+        runBlocking { devices.start() }
         port = ((pc.call("start_pc", "root" to folder.toString()) as Map<*, *>)["port"] as Long).toInt()
     }
 
@@ -105,6 +102,26 @@ class DevicesTest {
         addSong(2, 1000)
         pc.call("notify")
         waitFor("a change over there") { device().files.size == 2 }
+    }
+
+    @Test fun `covers and lyrics follow a sync, and the PC hears of what is found here`() {
+        store.addTrack(song(1))
+        store.addTrack(song(2))
+        val jpeg = "ffd8ffc00011080040004000112233"
+        pc.call("add_cover", "track_id" to song(1).id, "hex" to jpeg)
+        pair()
+        waitFor("the cover") { audio.covers.find(song(1).id) != null && extrasCame > 0 }
+        pc.call("set_lyrics", "track_id" to song(2).id, "text" to "Words", "timed" to false)
+        pc.call("notify")
+        waitFor("the lyrics") { store.lyrics(song(2).id)?.text == "Words" }
+
+        waitFor("a quiet PC") { (pc.call("library_changes") as Long) > 0 }
+        Thread.sleep(300)
+        val before = pc.call("library_changes") as Long
+        repeat(20) { devices.extrasFound() }
+        waitFor("the PC is told") { (pc.call("library_changes") as Long) > before }
+        Thread.sleep(500)
+        assertTrue((pc.call("library_changes") as Long) <= before + 2)
     }
 
     @Test fun `comes back by itself, and goes on copying`() {

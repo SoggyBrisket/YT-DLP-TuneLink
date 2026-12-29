@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,13 @@ import tunelink.media.Download
 import tunelink.media.Kind
 import tunelink.media.picture
 import tunelink.media.safePicture
+
+/** The covers saved on this phone, by track id. */
+val LocalPictures = compositionLocalOf<Map<String, String>> { emptyMap() }
+
+/** The song's saved cover, or else where it is on the web. */
+@Composable
+fun pictureOf(track: Track): String? = LocalPictures.current[track.id] ?: track.picture
 
 /** The song's or album's picture over a colour of its own, so that a missing one still looks fine. */
 @Composable
@@ -97,7 +105,7 @@ fun SongRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
-        Picture(track.picture, track.id, Modifier.size(48.dp), Corners.row)
+        Picture(pictureOf(track), track.id, Modifier.size(48.dp), Corners.row)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(
                 track.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -208,7 +216,7 @@ fun TrackTiles(tracks: List<Track>, onPlay: (Int) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(GAP)) {
         items(tracks.size) { i ->
             val t = tracks[i]
-            Tile(t.title, t.artists.joinToString(", "), t.picture, t.id) { onPlay(i) }
+            Tile(t.title, t.artists.joinToString(", "), pictureOf(t), t.id) { onPlay(i) }
         }
     }
 }

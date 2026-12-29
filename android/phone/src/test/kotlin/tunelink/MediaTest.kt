@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -17,11 +18,13 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import tunelink.core.AudioFolder
+import tunelink.core.Lyrics
 import tunelink.core.Store
 import tunelink.core.Track
 import tunelink.media.AccountInfo
 import tunelink.media.Download
 import tunelink.media.Downloads
+import tunelink.media.Extras
 import tunelink.media.Helper
 import tunelink.media.HelperYouTube
 import tunelink.media.Kind
@@ -105,19 +108,39 @@ class MediaTest {
         assertTrue("copied YouTube request" in problem.message!!, problem.message)
     }
 
+    @Test fun `finds what a song lacks`() = runBlocking {
+        val song = Track("yt:abcdefghijk", "A song", listOf("Ann"))
+        val all = setOf(Extras.DETAILS, Extras.COVER, Extras.LYRICS)
+        val found = youtube.extras(song, all, lrclib = true)
+        assertEquals(song.copy(album = "LP", year = 1999), found.track.copy(thumbnailUrl = null))
+        assertEquals(PICTURE_SIZE, found.cover!!.size.toLong())
+        assertEquals("Words of A song", found.lyrics!!.text)
+        assertEquals(all, found.looked)
+        val less = youtube.extras(song, setOf(Extras.LYRICS), lrclib = false)
+        assertEquals(listOf(null, null, setOf(Extras.LYRICS)), listOf(less.cover, less.lyrics, less.looked))
+        assertTrue(youtube.extras(song.copy(id = "yt:unreachable"), setOf(Extras.DETAILS), false).looked.isEmpty())
+    }
+
+    private companion object {
+        const val PICTURE_SIZE = 11L + 256
+    }
+
     @Test fun `downloads, joins and cancels`(): Unit = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val store = Store(TestDatabase())
         val audio = AudioFolder(folder.toFile(), store)
         File(audio.root, ".download-old").mkdir()
         val done = ArrayList<Track>()
-        val downloads = Downloads(scope, youtube, audio) { done += it }
+        val extras = Extras(scope, store, audio.covers, youtube, testSettings(), MutableStateFlow(true)) {}
+        val downloads = Downloads(scope, youtube, audio, extras) { done += it }
         downloads.cleanUp()
 
-        val track = Track("yt:abcdefghijk", "A song")
+        val track = Track("yt:abcdefghijk", "A song", listOf("Ann"))
         val both = listOf(downloads.start(track), downloads.start(track))
         assertEquals("0123456789", both.awaitAll().toSet().single().readText())
         assertEquals(listOf(track), done)
+        assertEquals(PICTURE_SIZE, audio.covers.find(track.id)!!.length())
+        assertEquals(Lyrics("Words of A song", source = "LRCLIB"), store.lyrics(track.id))
         waitFor("no state left") { downloads.state.value.isEmpty() }
 
         val slow = Track("yt:slowslowslo", "Slow")

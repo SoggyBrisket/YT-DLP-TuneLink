@@ -1,10 +1,12 @@
 import os
 import stat
 import sys
+import time
 
 import pytest
 from simulated import FakeListener, Phone, State, wait_for
 
+from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link import keys, manager
@@ -247,6 +249,30 @@ def test_changes_on_either_side_arrive_by_themselves(pc, phone):
     phone.session.notify_library_changed()
     wait_for(lambda: "Later" in names(pc.store))
     assert any(e.kind == "library" for e in pc.events)
+
+
+def test_covers_and_lyrics_follow_a_sync_and_are_not_announced_one_by_one(pc, phone, monkeypatch):
+    picture = b"\xff\xd8\xff" + os.urandom(1000)
+    for n in range(3):
+        phone.store.add_track(Track(f"yt:{n}", f"Song {n}"))
+        phone.store.set_lyrics(f"yt:{n}", Lyrics(f"Words {n}"))
+    phone.media.covers.adopt("yt:0", picture)
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: pc.store.lyrics("yt:2") and pc.media.covers.find("yt:0"))
+    assert pc.media.covers.find("yt:0").read_bytes() == picture
+    (link,) = pc.manager._links.values()
+    wait_for(lambda: link._told == link._local_version())
+    time.sleep(0.3)  # the songs that came are announced once, which is not what this is about
+
+    heard = []
+    phone.session.on_library_changed = lambda: heard.append(1)
+    pc.store.set_lyrics("yt:0", Lyrics("[00:01.00]Words", True))
+    time.sleep(manager.CHECK_SECONDS * 2.5)
+    assert heard == []  # it can wait
+    monkeypatch.setattr(manager, "QUIET_SECONDS", 0)
+    wait_for(lambda: heard)
+    phone.session.sync_extras()
+    assert phone.store.lyrics("yt:0").timed
 
 
 @pytest.mark.parametrize("answer", ["allow", "keep"])

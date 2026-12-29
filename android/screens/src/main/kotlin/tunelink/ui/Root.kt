@@ -54,7 +54,8 @@ import tunelink.media.Source
 @Composable
 fun Root(app: App, platform: Platform, nav: Nav = remember { Nav() }) {
     val theme by app.settings.theme.state.collectAsState()
-    CompositionLocalProvider(LocalPlatform provides platform) {
+    val pictures by app.extras.pictures.collectAsState()
+    CompositionLocalProvider(LocalPlatform provides platform, LocalPictures provides pictures) {
         val look = lookFor(theme)
         platform.SystemBars(look.isDark)
         Themed(look) {

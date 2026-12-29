@@ -1,11 +1,13 @@
-# Builds the signed Android app and publishes it as a release, tagged with the app's own version.
+# Builds the signed Android app and the Windows installer, and publishes both as one release, tagged
+# with their version. Installed apps look at the releases and offer the new version by themselves.
 # Start it by hand: Actions > Release > Run workflow. It needs two repository secrets:
 #   TUNELINK_KEY           the PKCS12 key file as base64, with the key named "tunelink"
 #   TUNELINK_KEY_PASSWORD  its password
+# The key signs the Android app and the installer. Apps refuse an update signed with another key.
 name: Release
 on: workflow_dispatch
 permissions:
-  contents: write
+  contents: read
 concurrency: release
 jobs:
   android:
@@ -41,7 +43,6 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/tunelink.p12"
       - name: Check the signature
-        id: apk
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
           built=android/app/build/outputs/apk/release/app-release.apk
@@ -51,11 +52,86 @@ jobs:
           version=$("${tools}aapt2" dump badging "$built" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")
           [[ $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::Unexpected version '$version'."; exit 1; }
           mv "$built" "TuneLink-$version.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: TuneLink-*.apk
+          if-no-files-found: error
+
+  windows: # has no access to the key
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build
+        working-directory: pc
+        run: |
+          pip install --quiet uv pefile cryptography
+          python packaging/build_windows.py "$env:RUNNER_TEMP/built"
+      - name: Install, update and uninstall it
+        working-directory: pc
+        run: python packaging/test_installer.py "$env:RUNNER_TEMP/built"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: ${{ runner.temp }}/built/TuneLink-*-setup.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Check that both have the same version
+        id: files
+        working-directory: files
+        run: |
+          ls -l
+          apk=$(ls TuneLink-*.apk); version=${apk#TuneLink-}; version=${version%.apk}
+          test -f "TuneLink-$version-setup.exe" || { echo "::error::The Android app is $version, the Windows app isn't."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Get what signs it
+        run: |
+          pip install --quiet --require-hashes --only-binary :all: -r pc/packaging/signing-requirements.txt
+      - name: Sign the installer
+        env:
+          TUNELINK_KEY: ${{ secrets.TUNELINK_KEY }}
+          TUNELINK_KEY_PASSWORD: ${{ secrets.TUNELINK_KEY_PASSWORD }}
+          TUNELINK_KEY_FILE: ${{ runner.temp }}/tunelink.p12
+          PYTHONPATH: pc/src
+          VERSION: ${{ steps.files.outputs.version }}
+        run: |
+          umask 077
+          trap 'rm -f "$TUNELINK_KEY_FILE"' EXIT
+          printf %s "$TUNELINK_KEY" | base64 --decode --ignore-garbage > "$TUNELINK_KEY_FILE"
+          python pc/packaging/sign_update.py "files/TuneLink-$VERSION-setup.exe"
       - name: Publish
+        working-directory: files
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.apk.outputs.version }}
+          VERSION: ${{ steps.files.outputs.version }}
         run: |
-          gh release create "v$VERSION" "TuneLink-$VERSION.apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "TuneLink $VERSION" --notes "Android app for Android 8 or newer. Download the APK on the phone and open it."
+          printf '%s\n' \
+            "- **Windows 10 or 11:** download \`TuneLink-$VERSION-setup.exe\` and open it." \
+            "- **Android 8 or newer:** download \`TuneLink-$VERSION.apk\` on the phone and open it." "" \
+            "If you have 0.2.0 or newer, TuneLink offers this version by itself. The \`.sig\` file is for that." > ../notes.md
+          gh release create "v$VERSION" TuneLink-* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "TuneLink $VERSION" --notes-file ../notes.md

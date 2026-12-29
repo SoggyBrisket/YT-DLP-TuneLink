@@ -75,7 +75,9 @@ internal data class Record(
             TRACK -> {
                 for (name in listOf("title", "album", "thumbnail_url")) optional(name) { it is String }
                 optional("artists") { it is List<*> }
-                optional("duration_ms") { it is Long || (it is JsonNumber && WHOLE.matches(it.text)) }
+                for (name in listOf("duration_ms", "year")) {
+                    optional(name) { it is Long || (it is JsonNumber && WHOLE.matches(it.text)) }
+                }
             }
             PLAYLIST -> optional("name") { it is String }
             ITEM -> {

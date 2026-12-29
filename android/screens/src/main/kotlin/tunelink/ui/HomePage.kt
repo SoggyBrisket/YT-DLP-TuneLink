@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import java.time.LocalTime
 import tunelink.App
 import tunelink.core.Track
-import tunelink.media.picture
 import tunelink.play.Place
 
 private fun greeting(hour: Int) = when (hour) {
@@ -60,6 +59,7 @@ fun HomePage(app: App, nav: Nav) {
                 if (!room.isWide) IconButton({ nav.open(Route.Settings) }) { Icon(Icons.Settings, "Settings", tint = look.text) }
             }
         }
+        app.updates?.let { item { UpdateNotice(app, it) } }
         if (library.isLoaded && library.tracks.isEmpty() && library.playlists.isEmpty()) {
             item {
                 Message("Your library is empty", "Search for a song, or connect your PC in Devices to bring its library here.") {
@@ -74,7 +74,7 @@ fun HomePage(app: App, nav: Nav) {
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(GAP)) {
                     items(library.playlists, { it.id }) { p ->
-                        Tile(p.name, songsText(p.trackCount), library.songs(p.id).firstOrNull()?.picture, p.id) {
+                        Tile(p.name, songsText(p.trackCount), library.songs(p.id).firstOrNull()?.let { pictureOf(it) }, p.id) {
                             nav.open(Route.PlaylistPage(p.id))
                         }
                     }

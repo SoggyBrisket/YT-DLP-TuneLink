@@ -52,8 +52,8 @@ every release.
 
 Tests use a local socket instead of Bluetooth, and made-up answers from YouTube. Still to be tried on a real phone:
 Bluetooth and Wi-Fi with a real PC (`wifiAddresses` finds the phone's addresses by connection name), the
-camera, whether Google allows signing in inside the app, playing for hours with the screen off, and a
-real phone's Keystore.
+camera, saved covers in the notification, an update from GitHub installing over the app, whether Google allows
+signing in inside the app, playing for hours with the screen off, and a real phone's Keystore.
 
 ## Using `core`
 
@@ -87,6 +87,7 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
 | Like or dislike | `store.like(track.id)`, `store.dislike(track.id)`; show `store.scores()[track.id] ?: 0` |
 | Smart shuffle | One `SmartShuffle(store)`: `next(playableTrackIds)`, and `played(track.id)` whenever any song starts |
 | Stream a song | `session.remoteFiles()`, then `session.read(f, offset, length)` from the player's data source |
+| Covers and lyrics | After a sync `session.syncExtras()`, again while `isMore`; then `audio.covers.all()` and `store.lyrics(track.id)` |
 | Keep a download | Download into a folder inside `audio.root`, then `audio.adopt(track.id, file, mime)` |
 | Unpair | `session.unpair()`, or `store.removePeer(peer)` when not connected |
 
@@ -103,8 +104,15 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
   yt-dlp at first start and every 12 hours.
 - Lines between the app and the helper can hold the YouTube sign-in. Never log one. When the sign-in may
   be used is in `docs/account.md`.
+- `Extras` keeps covers, details and lyrics, and looks up what songs lack while the app is open or playing. The
+  screens take saved covers from `LocalPictures`, as `file://` addresses.
 - The queue holds songs that aren't here yet. `SongDataSource` finds each one when the player opens it: on
   this phone, on a connected PC, or on YouTube, which downloads it first.
+- `Updates` asks GitHub for the releases at most every 6 hours, and takes the highest finished version with a
+  file `TuneLink-<version>.apk`. Android then checks that it is this app, newer and signed with the same key.
+  From Android 12 on it installs without another question, once the person allowed TuneLink to install apps.
+  Where Google enforces developer verification, updates also need Android's setup for unverified apps to stay
+  on. The debug version doesn't update itself.
 - The app targets API level 36. From 37 on, Wi-Fi also needs the permission `ACCESS_LOCAL_NETWORK`.
 
 ## Why it is built this way

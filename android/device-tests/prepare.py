@@ -11,7 +11,7 @@ RULE = (
     "    private val folder: java.io.File get() = temporary.root\n"
 )
 
-for name in ("core/StoreTest", "core/ScoreTest", "link/NoiseTest", "wifi/WifiDoorTest"):
+for name in ("core/StoreTest", "core/ScoreTest", "core/LyricsTest", "link/NoiseTest", "wifi/WifiDoorTest"):
     text = (TESTS / f"{name}.kt").read_text(encoding="utf-8")
     text = text.replace("import org.junit.jupiter.api.io.TempDir\n", "")
     text = text.replace("@TempDir lateinit var folder: File\n", RULE)

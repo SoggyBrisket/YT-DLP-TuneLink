@@ -1,0 +1,19 @@
+{
+  "timed": [
+    {"text": "[00:01.50]First line\n[00:04.00]\n[01:02.03]Third [live] line", "lines": [[1500, "First line"], [4000, ""], [62030, "Third [live] line"]]},
+    {"text": "[ar:Somebody]\nno time\n[00:61.00]no such second\n[1:02.03]short\n[100:00.00]long", "lines": [[6000000, "long"]]},
+    {"text": "[00:01.00]one\u2028line", "lines": [[1000, "one\u2028line"]]}
+  ],
+  "accepted": [
+    {"text": "One\n\nTwo", "timed": false, "source": "Somebody", "ok": true},
+    {"text": "[00:00.00]é 日本 🎵", "timed": true, "source": "", "ok": true},
+    {"text": "", "timed": false, "source": "", "ok": false},
+    {"text": "\n", "timed": false, "source": "", "ok": false},
+    {"text": "[00:01.00]", "timed": true, "source": "", "ok": false},
+    {"text": "no time", "timed": true, "source": "", "ok": false},
+    {"text": "a\u0000b", "timed": false, "source": "", "ok": false},
+    {"text": "a\r\nb", "timed": false, "source": "", "ok": false},
+    {"text": "a\u0085b", "timed": false, "source": "", "ok": false},
+    {"text": "words", "timed": false, "source": "two\nlines", "ok": false}
+  ]
+}

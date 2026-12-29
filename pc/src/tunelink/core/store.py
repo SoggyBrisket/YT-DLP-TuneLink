@@ -26,7 +26,19 @@ from pathlib import Path
 from typing import Any
 
 from . import rank, score
-from .model import LocalFile, Peer, Playlist, PlaylistItem, Position, Removals, Track, VersionVector
+from .lyrics import Lyrics
+from .model import (
+    CoverFile,
+    Extra,
+    LocalFile,
+    Peer,
+    Playlist,
+    PlaylistItem,
+    Position,
+    Removals,
+    Track,
+    VersionVector,
+)
 
 SCHEMA_VERSION = 1
 MAX_RECORD_BYTES = 16 * 1024
@@ -59,7 +71,15 @@ CREATE TABLE peers (
 _ADDITIONS = (
     "CREATE INDEX IF NOT EXISTS records_vote ON records(track_id) WHERE kind='vote'",
     "CREATE TABLE IF NOT EXISTS runs (first_seq INTEGER PRIMARY KEY, mark TEXT NOT NULL)",
+    # Since 0.2: beside the songs, on this device only. rev grows with every change.
+    "CREATE TABLE IF NOT EXISTS covers (track_id TEXT PRIMARY KEY, path TEXT NOT NULL,"
+    " size INTEGER NOT NULL, sha256 TEXT NOT NULL, mime TEXT NOT NULL, rev INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS lyrics (track_id TEXT PRIMARY KEY, text TEXT NOT NULL,"
+    " timed INTEGER NOT NULL, source TEXT NOT NULL, rev INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS looked (track_id TEXT NOT NULL, what TEXT NOT NULL,"
+    " at INTEGER NOT NULL, PRIMARY KEY (track_id, what))",
 )
+_COVER = "track_id, path, size, sha256, mime"
 _MARK = re.compile(r"[0-9a-f]{16}")
 
 
@@ -97,6 +117,7 @@ class Store:
         self._clock = clock
         self._lock = threading.RLock()
         self._depth = 0
+        self.amendments = 0  # since it was opened: changes that nobody waits for
         self._mark = secrets.token_hex(8)  # tells this opening's changes from a restored copy's
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -235,6 +256,25 @@ class Store:
         r["writes"][actor] = r["changes"][actor] = seq
         self._save(r)
 
+    def amend_track(self, found: Track) -> bool:
+        """Fill in details that a song in the library lacks. Never replaces any, and is not a use
+        of the song: a deletion made elsewhere still removes it."""
+        with self._tx():
+            if not self._is_alive("track", found.id):
+                return False
+            r = self._load("track", found.id)
+            new = {k: v for k, v in found.to_fields().items() if v and not r["fields"].get(k)}
+            if not new:
+                return False
+            r["fields"] = {**r["fields"], **new}
+            _validated(r)
+            actor, seq = self._next_seq()
+            r["stamp"] = [self._next_hlc(), actor]
+            r["changes"][actor] = seq
+            self._save(r)
+            self.amendments += 1
+            return True
+
     def _touch(self, kind: str, id: str) -> None:
         """Count as a use of the record, so a deletion made elsewhere can't remove it unseen."""
         r = self._load(kind, id)
@@ -269,6 +309,13 @@ class Store:
             if self._is_alive("track", track.id):
                 return
             self._write("track", track.id, track.to_fields())
+
+    def track(self, track_id: str) -> Track | None:
+        """A song of the library."""
+        rows = self._query(
+            "SELECT fields FROM records WHERE kind='track' AND id=? AND alive", (track_id,)
+        )
+        return Track.from_fields(track_id, json.loads(rows[0]["fields"])) if rows else None
 
     def tracks(self) -> list[Track]:
         rows = self._query("SELECT id, fields FROM records WHERE kind='track' AND alive")
@@ -553,6 +600,85 @@ class Store:
     def files(self) -> list[LocalFile]:
         return [LocalFile(**r) for r in self._query("SELECT * FROM files ORDER BY track_id")]
 
+    # Covers and lyrics are kept here for the same reason as audio: docs/data-model.md.
+
+    def _next_rev(self) -> int:
+        rev = self.extras_rev() + 1
+        self._set("extras_rev", rev)
+        return rev
+
+    def extras_rev(self) -> int:
+        """Grows whenever a cover or lyrics are added."""
+        return self._get("extras_rev") or 0
+
+    def set_cover(self, c: CoverFile) -> None:
+        with self._tx():
+            self._db.execute(
+                "INSERT OR REPLACE INTO covers VALUES (?,?,?,?,?,?)",
+                (c.track_id, c.path, c.size, c.sha256, c.mime, self._next_rev()),
+            )
+
+    def cover(self, track_id: str) -> CoverFile | None:
+        rows = self._query(f"SELECT {_COVER} FROM covers WHERE track_id=?", (track_id,))
+        return CoverFile(**rows[0]) if rows else None
+
+    def cover_by_hash(self, sha256: str) -> CoverFile | None:
+        """The songs of an album share one picture."""
+        rows = self._query(f"SELECT {_COVER} FROM covers WHERE sha256=? LIMIT 1", (sha256,))
+        return CoverFile(**rows[0]) if rows else None
+
+    def covers(self) -> list[CoverFile]:
+        return [CoverFile(**r) for r in self._query(f"SELECT {_COVER} FROM covers")]
+
+    def set_lyrics(self, track_id: str, lyrics: Lyrics) -> None:
+        with self._tx():
+            self._db.execute(
+                "INSERT OR REPLACE INTO lyrics VALUES (?,?,?,?,?)",
+                (track_id, lyrics.text, lyrics.timed, lyrics.source, self._next_rev()),
+            )
+
+    def lyrics(self, track_id: str) -> Lyrics | None:
+        rows = self._query("SELECT text, timed, source FROM lyrics WHERE track_id=?", (track_id,))
+        return Lyrics(rows[0]["text"], bool(rows[0]["timed"]), rows[0]["source"]) if rows else None
+
+    def lyrics_kinds(self) -> dict[str, str]:
+        """ "timed" or "plain", by track id."""
+        rows = self._query("SELECT track_id, timed FROM lyrics")
+        return {r["track_id"]: "timed" if r["timed"] else "plain" for r in rows}
+
+    def extras_after(self, rev: int) -> tuple[list[Extra], int]:
+        """Covers and lyrics that were added after that extras_rev(), and what it is now."""
+        with self._tx():
+            covers = {
+                r["track_id"]: CoverFile(**r)
+                for r in self._query(f"SELECT {_COVER} FROM covers WHERE rev>?", (rev,))
+            }
+            lyrics = {
+                r["track_id"]: "timed" if r["timed"] else "plain"
+                for r in self._query("SELECT track_id, timed FROM lyrics WHERE rev>?", (rev,))
+            }
+            ids = sorted(covers.keys() | lyrics.keys())
+            return [Extra(id, covers.get(id), lyrics.get(id)) for id in ids], self.extras_rev()
+
+    def set_looked(self, track_id: str, what: Iterable[str]) -> None:
+        """Remember that the web was asked, so that it isn't asked again every day."""
+        with self._tx():
+            for name in what:
+                self._db.execute(
+                    "INSERT OR REPLACE INTO looked VALUES (?,?,?)", (track_id, name, self._clock())
+                )
+
+    def looked(self, max_age_ms: int) -> set[tuple[str, str]]:
+        """Track id and what was looked for, not longer ago than that."""
+        rows = self._query(
+            "SELECT track_id, what FROM looked WHERE at>?", (self._clock() - max_age_ms,)
+        )
+        return {(r["track_id"], r["what"]) for r in rows}
+
+    def forget_looked(self, what: str) -> None:
+        with self._tx():
+            self._db.execute("DELETE FROM looked WHERE what=?", (what,))
+
     def add_peer(self, peer: Peer) -> None:
         with self._tx():
             # Pairing a device again replaces its old key.
@@ -633,6 +759,7 @@ def _validated(r: Any) -> dict[str, Any]:
             optional(name, str)
         optional("artists", list)
         optional("duration_ms", int)
+        optional("year", int)
     elif kind == "playlist":
         optional("name", str)
     elif kind == "vote":

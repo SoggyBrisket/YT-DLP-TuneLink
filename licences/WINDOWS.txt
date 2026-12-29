@@ -1,0 +1,46 @@
+TuneLink for Windows contains software by other people. This file lists it with its licences. The folders beside this file hold the licence texts that came with each part. TuneLink itself is under the GNU General Public License, version 3: see the file LICENSE.
+
+# Used under the GNU General Public License, version 3
+
+Qt 6, PySide6 and Shiboken6, copyright The Qt Company Ltd. and other contributors. Source: https://download.qt.io/official_releases/qt/ and https://download.qt.io/official_releases/QtForPython/
+Qt itself contains parts by others under permissive licences, listed at https://doc.qt.io/qt-6/licenses-used-in-qt.html. It is based in part on the work of the Independent JPEG Group and of the FreeType Project (https://freetype.org), copyright The FreeType Project.
+
+Mutagen, by Joe Wreschnig, Michael Urman, Lukáš Lalinský, Christoph Reiter, Ben Ochmann and others. Its licence is version 2 or later. Source: https://github.com/quodlibet/mutagen
+
+# Under the GNU Lesser General Public License, version 2.1 or later
+
+FFmpeg, copyright the FFmpeg developers, in the form that comes with Qt. TuneLink passes it on under the GNU General Public License, version 3, as section 3 of its licence allows. Source: https://ffmpeg.org and https://download.qt.io/official_releases/qt/
+
+# Under the Python Software Foundation License
+
+Python, copyright the Python Software Foundation. The file in the Python folder also has the notices for OpenSSL, SQLite, zlib, bzip2, libffi, Expat and the other parts of Python. Source: https://www.python.org
+
+# Under the Mozilla Public License, version 2.0
+
+certifi, with Mozilla's list of trusted certificates. Source: https://github.com/certifi/python-certifi
+
+# Under the Apache License, version 2.0
+
+Requests, copyright Kenneth Reitz. Source: https://github.com/psf/requests
+cryptography, copyright its individual contributors; also available under the BSD licence. It contains OpenSSL, copyright The OpenSSL Project Authors. Source: https://github.com/pyca/cryptography and https://github.com/openssl/openssl
+
+# Under MIT, BSD, ISC and similar licences
+
+Deno, copyright the Deno authors, with the V8 engine, copyright the V8 project authors, and Rust libraries by many authors. Source: https://github.com/denoland/deno
+ytmusicapi, by sigma67. Source: https://github.com/sigma67/ytmusicapi
+noiseprotocol, by Piotr Lizończyk. Source: https://github.com/plizonczyk/noiseprotocol
+segno, by Lars Heuer. Source: https://github.com/heuer/segno
+websockets, by Aymeric Augustin and contributors. Source: https://github.com/python-websockets/websockets
+Brotli, copyright the Brotli Authors. Source: https://github.com/google/brotli
+urllib3, by Andrey Petrov and contributors. Source: https://github.com/urllib3/urllib3
+charset-normalizer, by TAHRI Ahmed R. Source: https://github.com/jawah/charset_normalizer
+idna, by Kim Davies. Source: https://github.com/kjd/idna
+cffi and pycparser, by Armin Rigo, Maciej Fijalkowski, Eli Bendersky and contributors. Source: https://github.com/python-cffi/cffi and https://github.com/eliben/pycparser
+PyCryptodome, by Helder Eijs and contributors; parts are in the public domain. Source: https://github.com/Legrandin/pycryptodome
+pip, by the pip developers. Source: https://github.com/pypa/pip
+Inno Setup, copyright Jordan Russell and Martijn Laan, which made the installer. Source: https://jrsoftware.org
+
+# In the public domain
+
+yt-dlp, by its contributors. Source: https://github.com/yt-dlp/yt-dlp
+yt-dlp-ejs, by its contributors, with parts under the MIT and ISC licences. Source: https://github.com/yt-dlp/ejs

@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections import OrderedDict
 from collections.abc import Iterable
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QObject, QPointF, QRectF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
+    QObject,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -29,10 +41,13 @@ from tunelink.core.model import Track
 
 from .icons import draw
 
+log = logging.getLogger(__name__)
+
 DISK_BYTES = 100 * 1024 * 1024
 MEMORY_BYTES = 64 * 1024 * 1024
 MAX_PICTURE_BYTES = 4 * 1024 * 1024
 MAX_SIDE = 640
+SMALL_SIDE = 240
 # A paired phone can send any address with a song, so only YouTube's picture servers are asked.
 _HOSTS = re.compile(r"(.+\.)?(ytimg\.com|ggpht\.com|googleusercontent\.com)")
 _SIZE_IN_URL = re.compile(r"=w\d+-h\d+")
@@ -68,6 +83,8 @@ class Art(QObject):
         self._bytes = 0
         self._replies: dict[str, QNetworkReply] = {}
         self._failed: set[str] = set()
+        self._saved: dict[str, Path] = {}  # covers of the library, by the address they show
+        self._opening: set[str] = set()
 
     # --- painting -------------------------------------------------------------------
 
@@ -132,7 +149,39 @@ class Art(QObject):
             self._keep(key, cut)
         return cut
 
+    def use(self, saved: dict[str, Path]) -> None:
+        """Pictures that are kept with the songs. They need no internet."""
+        self._saved = saved
+
+    def add(self, url: str, path: Path) -> None:
+        if self._saved.get(url) == path:
+            return
+        self._saved[url] = path
+        for source in (url, f"{url}#large"):
+            self._failed.discard(source)
+        self.loaded.emit(url)
+
+    def _open(self, url: str, source: str, path: Path) -> None:
+        self._opening.discard(source)
+        try:
+            data = QByteArray(path.read_bytes())
+        except OSError as e:
+            log.info("a saved cover can't be read: %s", e)
+            data = QByteArray()
+        picture = decode(data, SMALL_SIDE if source == url else MAX_SIDE)
+        if picture is None:
+            self._saved.pop(url, None)  # from the web then
+        else:
+            self._keep((source,), QPixmap.fromImage(picture))
+        self.loaded.emit(url)
+
     def _fetch(self, url: str, source: str) -> None:
+        if path := self._saved.get(url):
+            if source not in self._opening:
+                self._opening.add(source)
+                # Not now, because this is called while painting.
+                QTimer.singleShot(0, self, lambda: self._open(url, source, path))
+            return
         if source in self._replies or source in self._failed or not is_allowed(url):
             return
         # The address of a YouTube Music picture says which size to send.
@@ -191,15 +240,15 @@ class Art(QObject):
             reply.abort()
 
 
-def decode(data: QByteArray) -> QImage | None:
+def decode(data: QByteArray, side: int = MAX_SIDE) -> QImage | None:
     buffer = QBuffer(data)
     buffer.open(QBuffer.OpenModeFlag.ReadOnly)
     reader = QImageReader(buffer)
     size = reader.size()
     if not size.isValid() or max(size.width(), size.height()) > 8000:
         return None
-    if max(size.width(), size.height()) > MAX_SIDE:
-        reader.setScaledSize(size.scaled(MAX_SIDE, MAX_SIDE, Qt.AspectRatioMode.KeepAspectRatio))
+    if max(size.width(), size.height()) > side:
+        reader.setScaledSize(size.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio))
     picture = reader.read()
     return None if picture.isNull() else picture
 

@@ -1,15 +1,16 @@
-"""Builds TuneLink.zip for Windows, with its own Python. Runs on Linux, macOS or Windows.
+"""Builds the Windows installer, with its own Python. Runs on Windows, or on Linux with wine.
 
     python packaging/build_windows.py OUTPUT_FOLDER      needs: uv, and pip install pefile
 
 Nothing is compiled. It puts together the official Python for Windows from nuget.org, the
-published Windows packages named in pyproject.toml, and this app, then leaves out the parts
-of Qt that the app doesn't use.
+published Windows packages named in pyproject.toml, and this app, leaves out the parts of Qt
+that the app doesn't use, and packs the result with Inno Setup (windows.iss).
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,8 @@ import pefile
 
 PYTHON = "3.13.17"
 PYTHON_SHA256 = "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5"
+INNO = "7.1.1"
+INNO_SHA256 = "116cc1548c861f2f9bb9aef9b3017ed834e49804b6435853a8b6ba2e8f76ba67"
 PC = Path(__file__).resolve().parents[1]
 
 # Add a module here when the app starts to import it. DLLs they need are found automatically.
@@ -30,32 +33,30 @@ QT_PLUGINS = (
     "platforms", "styles", "multimedia", "imageformats", "iconengines", "tls", "networkinformation",
 )  # fmt: skip
 
-LAUNCHER = """@echo off
-if not exist "%~dp0app\\python\\pythonw.exe" (
-  echo Please unzip the whole TuneLink folder first, then start TuneLink from there.
-  pause
-  exit /b 1
-)
-start "" "%~dp0app\\python\\pythonw.exe" -I -m tunelink
-"""
+# Reads PDF files, and would bring a whole PDF library along.
+QT_UNWANTED = {"qpdf.dll"}
+# These come under several licences and have only the commercial one in their package. TuneLink
+# uses them under the GPL, whose text is included as TuneLink's own licence.
+GPL_PACKAGES = ("pyside6", "shiboken6")
 
 
-def python_for_windows(cache: Path, target: Path) -> None:
-    package = cache / f"python-{PYTHON}.nupkg"
+def from_nuget(name: str, version: str, sha256: str, cache: Path, target: Path) -> None:
+    """Unpack the tools folder of a package."""
+    package = cache / f"{name}-{version}.nupkg"
     if not package.exists():
-        url = f"https://api.nuget.org/v3-flatcontainer/python/{PYTHON}/python.{PYTHON}.nupkg"
+        url = f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.{version}.nupkg"
         with urllib.request.urlopen(url) as r:
             package.write_bytes(r.read())
-    if hashlib.sha256(package.read_bytes()).hexdigest() != PYTHON_SHA256:
-        raise SystemExit("the Python download does not match its checksum")
+    if hashlib.sha256(package.read_bytes()).hexdigest() != sha256:
+        raise SystemExit(f"the download of {name} does not match its checksum")
     with zipfile.ZipFile(package) as z:
-        for name in z.namelist():
-            if name.startswith("tools/") and not name.endswith("/"):
-                out = target / name.removeprefix("tools/")
+        for entry in z.namelist():
+            if entry.startswith("tools/") and not entry.endswith("/"):
+                out = target / entry.removeprefix("tools/")
                 if not out.resolve().is_relative_to(target.resolve()):
-                    raise SystemExit(f"unexpected path in the Python download: {name}")
+                    raise SystemExit(f"unexpected path in the download of {name}: {entry}")
                 out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(z.read(name))
+                out.write_bytes(z.read(entry))
 
 
 def packages(site: Path) -> None:
@@ -69,6 +70,8 @@ def packages(site: Path) -> None:
     for tool in (site / "bin").iterdir():
         if tool.name != "deno.exe":
             tool.unlink()
+    for folder in ("share", "examples"):  # manuals and samples
+        shutil.rmtree(site / folder, ignore_errors=True)
     shutil.copytree(
         PC / "src" / "tunelink", site / "tunelink", ignore=shutil.ignore_patterns("__pycache__")
     )
@@ -78,7 +81,8 @@ def trim_qt(qt: Path) -> None:
     libraries = {p.name.lower(): p for p in qt.iterdir() if p.suffix.lower() in (".dll", ".pyd")}
     todo = [libraries[f"qt{m.lower()}.pyd"] for m in QT_MODULES]
     for folder in QT_PLUGINS:
-        todo += (qt / "plugins" / folder).glob("*.dll")
+        plugins = (qt / "plugins" / folder).glob("*.dll")
+        todo += (p for p in plugins if p.name not in QT_UNWANTED)
     keep: set[Path] = set()
     while todo:
         library = todo.pop()
@@ -100,6 +104,54 @@ def trim_qt(qt: Path) -> None:
             path.unlink()
 
 
+def licences(python: Path, target: Path) -> None:
+    target.mkdir()
+    shutil.copy(PC.parent / "LICENSE", target / "LICENSE.txt")
+    shutil.copy(PC.parent / "licences" / "WINDOWS.txt", target)
+    (target / "Python").mkdir()
+    shutil.copy(python / "LICENSE.txt", target / "Python")
+    for info in sorted((python / "Lib" / "site-packages").glob("*.dist-info")):
+        name = info.name.partition("-")[0]
+        if name.startswith(GPL_PACKAGES):
+            continue
+        texts = [p for p in info.rglob("*") if p.is_file() and is_licence(p.relative_to(info))]
+        if not texts:
+            raise SystemExit(f"{name} came without its licence: add it to licences/")
+        for path in texts:
+            parts = path.relative_to(info).parts
+            out = target.joinpath(name, *(parts[1:] if len(parts) > 1 else parts))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(path, out)
+
+
+def is_licence(path: Path) -> bool:
+    return path.parts[0] == "licenses" or path.name.upper().startswith(("LICEN", "COPYING"))
+
+
+def installer(source: Path, out: Path) -> Path:
+    inno = out / "inno"
+    from_nuget("tools.innosetup", INNO, INNO_SHA256, out, inno)
+    command, env, windows = [str(inno / "ISCC.exe")], None, str
+    if sys.platform != "win32":
+        command.insert(0, "wine")
+        # wine crashes in some fuller environments
+        env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "WINEPREFIX")}
+
+        def windows(path: Path) -> str:
+            return "Z:" + str(path).replace("/", "\\")
+
+    command += ["/Qp", f"/DVersion={version()}", f"/DSource={windows(source)}"]
+    command += [f"/DOutput={windows(out)}", windows(PC / "packaging" / "windows.iss")]
+    made = out / f"TuneLink-{version()}-setup.exe"
+    made.unlink(missing_ok=True)
+    subprocess.run(command, check=True, env=env)
+    return made
+
+
+def version() -> str:
+    return tomllib.loads((PC / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+
+
 def main() -> None:
     out = Path(sys.argv[1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -108,17 +160,14 @@ def main() -> None:
         shutil.rmtree(folder)
     python = folder / "app" / "python"
     site = python / "Lib" / "site-packages"
-    python_for_windows(out, python)
+    from_nuget("python", PYTHON, PYTHON_SHA256, out, python)
     packages(site)
     trim_qt(site / "PySide6")
-    (folder / "TuneLink.bat").write_bytes(LAUNCHER.replace("\n", "\r\n").encode())
-    archive = out / "TuneLink.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-        for path in sorted(folder.rglob("*")):
-            if path.is_file():
-                z.write(path, path.relative_to(out))
-    longest = max(len(str(p.relative_to(out))) for p in folder.rglob("*"))
-    print(f"{archive}: {archive.stat().st_size / 1e6:.0f} MB, longest path {longest}")
+    licences(python, folder / "app" / "licences")
+    shutil.copy(site / "tunelink" / "ui" / "tunelink.ico", folder / "app")
+    longest = max(len(str(p.relative_to(folder))) for p in folder.rglob("*"))
+    made = installer(folder, out)
+    print(f"{made}: {made.stat().st_size / 1e6:.0f} MB, longest path {longest}")
 
 
 if __name__ == "__main__":

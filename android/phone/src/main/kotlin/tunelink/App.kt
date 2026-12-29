@@ -21,11 +21,13 @@ import tunelink.devices.Dialer
 import tunelink.link.LinkConnector
 import tunelink.media.AccountInfo
 import tunelink.media.Downloads
+import tunelink.media.Extras
 import tunelink.media.YouTube
 import tunelink.play.Dealer
 import tunelink.play.Place
 import tunelink.play.Player
 import tunelink.play.Songs
+import tunelink.update.Updates
 
 /** All parts of the app, once per process. [scope] lives as long as the process does. */
 class App(
@@ -38,11 +40,24 @@ class App(
     val youtube: YouTube,
     /** In sight, or playing. */
     isActive: StateFlow<Boolean>,
+    /** Null in builds that aren't released. */
+    val updates: Updates? = null,
     makePlayer: (App) -> Player,
 ) {
     val library = Library(store, audio) { devices.libraryEdited() }
-    val downloads = Downloads(scope, youtube, audio) { scope.launch { library.reload() } }
-    val devices: Devices = Devices(scope, store, connector, dialer, settings, { library.reload() }, isActive)
+    val extras: Extras = Extras(scope, store, audio.covers, youtube, settings, isActive) { details ->
+        if (details) library.reload()
+        devices.extrasFound()
+    }
+    val downloads = Downloads(scope, youtube, audio, extras) {
+        scope.launch {
+            library.reload()
+            extras.refresh()
+            devices.extrasFound()
+        }
+    }
+    val devices: Devices =
+        Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive)
     val songs = Songs(audio, downloads, devices::remoteSong)
     val dealer = Dealer(SmartShuffle(store), ::playable)
     val player: Player = makePlayer(this)
@@ -84,10 +99,14 @@ class App(
                 settings.recent.set(recentNow.value.joinToString("\n"))
             }
         }
+        scope.launch { player.state.map { it.track }.distinctUntilChanged().filterNotNull().collect(extras::ask) }
+        scope.launch { library.view.collect { extras.lookAgain() } }
         scope.launch {
             downloads.cleanUp()
             library.reload()
+            extras.start()
             devices.start()
+            updates?.start()
         }
     }
 

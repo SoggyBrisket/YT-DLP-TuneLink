@@ -18,11 +18,15 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 import tunelink.core.AudioFile
 import tunelink.core.AudioFolder
+import tunelink.core.CoverFile
+import tunelink.core.CoverFolder
+import tunelink.core.Extra
 import tunelink.core.InvalidRecord
 import tunelink.core.Json
 import tunelink.core.JsonException
 import tunelink.core.LargeRemoval
 import tunelink.core.Known
+import tunelink.core.Lyrics
 import tunelink.core.Peer
 import tunelink.core.PullAgain
 import tunelink.core.Record
@@ -63,21 +67,23 @@ class LinkConnector(
      */
     internal fun answer(stream: ByteStream, peer: Peer, accept: () -> Boolean): LinkSession =
         SecureChannel.answer(stream, identity, peer.publicKey).orClose { channel ->
-            val caller = readHello(channel)
+            val (caller, knowsExtras) = readHello(channel)
             val isPaired = store.peers().any { it.publicKey.contentEquals(peer.publicKey) }
             if (!isPaired || !accept()) throw LinkClosed("no longer wanted")
             channel.send(hello())
-            LinkSession(channel, caller, store, audio, WIFI_SILENCE_SECONDS)
+            LinkSession(channel, caller, store, audio, knowsExtras, WIFI_SILENCE_SECONDS)
         }
 
     private fun open(channel: SecureChannel): LinkSession = channel.orClose {
         channel.send(hello())
         // Only sent once the other side has accepted this device.
-        LinkSession(channel, readHello(channel), store, audio)
+        val (peer, knowsExtras) = readHello(channel)
+        LinkSession(channel, peer, store, audio, knowsExtras)
     }
 
-    private fun hello() =
-        encode("hello", "v" to 1, "device_id" to store.deviceId, "name" to displayName(deviceName))
+    private fun hello() = encode(
+        "hello", "v" to 1, "device_id" to store.deviceId, "name" to displayName(deviceName), "extras" to EXTRAS,
+    )
 
     private fun SecureChannel.orClose(block: (SecureChannel) -> LinkSession): LinkSession = try {
         block(this)
@@ -86,14 +92,17 @@ class LinkConnector(
         throw HandshakeFailed(e)
     }
 
-    private fun readHello(channel: SecureChannel): Peer {
+    /** The other device, and whether it answers questions about covers and lyrics. */
+    private fun readHello(channel: SecureChannel): Pair<Peer, Boolean> {
         val m = decode(channel.receive())
         val id = m["device_id"] as? String
         val name = m["name"] as? String
         if (m["t"] != "hello" || id == null || name == null || id.isEmpty() || id.characters > 64) {
             throw ProtocolError("expected a hello")
         }
-        return Peer(channel.peerKey, id, displayName(name), System.currentTimeMillis() / 1000)
+        val extras = m["extras"]
+        val knowsExtras = extras is Long && extras >= EXTRAS // 0.1 doesn't, and would leave us waiting
+        return Peer(channel.peerKey, id, displayName(name), System.currentTimeMillis() / 1000) to knowsExtras
     }
 }
 
@@ -114,6 +123,7 @@ class LinkSession internal constructor(
     val peer: Peer,
     private val store: Store,
     private val audio: AudioFolder,
+    private val knowsExtras: Boolean = false,
     silenceSeconds: Long = SILENCE_SECONDS,
 ) : AutoCloseable {
     /** Something changed on the other device. Call [syncLibrary] when it suits. */
@@ -152,6 +162,11 @@ class LinkSession internal constructor(
     private var jobOrder = 0L
 
     private val syncLock = ReentrantLock()
+    private val extrasLock = ReentrantLock()
+
+    // What the other device has, as far as it has said. Guarded by extrasLock.
+    private val extras = HashMap<String, Extra>()
+    private var extrasRev = 0L
     private val changeAnnounced = AtomicBoolean()
     private val wifiAnnounced = AtomicBoolean()
     private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "link-callbacks").apply { isDaemon = true } }
@@ -307,6 +322,87 @@ class LinkSession internal constructor(
         }
     }
 
+    // --- covers and lyrics -----------------------------------------------------------------
+
+    /** [came] says how many came, [isMore] whether time ran out before all did: then call again. */
+    class ExtrasSync(val came: Int, val isMore: Boolean)
+
+    /** Brings covers and lyrics that the other device has and songs in this library lack. */
+    fun syncExtras(millis: Long = 3000): ExtrasSync = extrasLock.withLock {
+        if (!knowsExtras) return ExtrasSync(0, false)
+        val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis)
+        var came = 0
+        listExtras()
+        val words = store.lyricsKinds()
+        val covers = audio.covers.all()
+        for (track in store.tracks()) {
+            val extra = extras[track.id] ?: continue
+            val cover = extra.cover?.takeIf { track.id !in covers }
+            val mine = words[track.id]
+            val wantsLyrics = extra.lyrics != null &&
+                (mine == null || (mine == Lyrics.PLAIN && extra.lyrics == Lyrics.TIMED))
+            if (cover == null && !wantsLyrics) continue
+            if (System.nanoTime() >= end) return ExtrasSync(came, true)
+            try {
+                if (cover != null) {
+                    if (!audio.covers.share(track.id, cover.sha256)) audio.covers.adopt(track.id, readCover(cover))
+                    came++
+                }
+                if (wantsLyrics) {
+                    readLyrics(track.id)?.let {
+                        store.setLyrics(track.id, it)
+                        came++
+                    }
+                }
+            } catch (_: RemoteError) {
+                // It is gone meanwhile.
+            }
+            // Once is enough on this link, also if it was refused or didn't arrive whole.
+            extras -= track.id
+        }
+        return ExtrasSync(came, false)
+    }
+
+    private fun listExtras() {
+        val end = ask("extras.get", "after" to extrasRev) { answer ->
+            val m = answer.message("extras.part", "extras.end")
+            for (value in m["extras"] as? List<*> ?: emptyList<Any?>()) {
+                val e = remoteExtra(value)
+                val old = extras[e.trackId]
+                extras[e.trackId] = Extra(e.trackId, e.cover ?: old?.cover, e.lyrics ?: old?.lyrics)
+            }
+            m.takeIf { it["t"] == "extras.end" }
+        }
+        extrasRev = end.long("rev")
+    }
+
+    private fun readCover(c: CoverFile): ByteArray {
+        val got = ByteArray(c.size.toInt())
+        var done = 0
+        val data = ask("cover.get", "sha256" to c.sha256) { part ->
+            if (part !is Audio) throw ProtocolError("expected a picture")
+            if (part.offset != done.toLong() || part.data.isEmpty() || part.data.size > got.size - done) {
+                throw ProtocolError("picture out of order")
+            }
+            part.data.copyInto(got, done)
+            done += part.data.size
+            got.takeIf { done == got.size }
+        }
+        if (AudioFolder.sha256(data.inputStream()) != c.sha256 || CoverFolder.pictureType(data) != c.mime) {
+            throw RemoteError("the picture is not what was announced")
+        }
+        return data
+    }
+
+    private fun readLyrics(trackId: String): Lyrics? {
+        val m = ask("lyrics.get", "track_id" to trackId) { it.message("lyrics") }
+        val text = m["text"] as? String
+        val timed = m["timed"] as? Boolean
+        val source = m["source"] as? String
+        if (text == null || timed == null || source == null) throw ProtocolError("bad lyrics")
+        return Lyrics(text, timed, source).checked()
+    }
+
     /** Sends a request and hands each answer to [read] until that returns a result. */
     private fun <T : Any> ask(type: String, vararg fields: Pair<String, Any?>, read: (Answer) -> T?): T {
         requestSlots.acquire()
@@ -393,7 +489,7 @@ class LinkSession internal constructor(
         }
         val m = decode(frame)
         when (m["t"]) {
-            "sync.part", "sync.end", "files.part", "files.end", "error" ->
+            "sync.part", "sync.end", "files.part", "files.end", "extras.part", "extras.end", "lyrics", "error" ->
                 waiting[m.long("req")]?.put(Message(m))
             "library.changed" -> announce(changeAnnounced) { onLibraryChanged() }
             "wifi.want" -> announce(wifiAnnounced) { onWifiWanted() }
@@ -405,7 +501,7 @@ class LinkSession internal constructor(
                 val req = m.long("req")
                 jobsLock.withLock { jobs.filter { it.req == req }.forEach { it.cancelled = true } }
             }
-            "sync.get", "files.get", "file.get" -> serve(m)
+            "sync.get", "files.get", "file.get", "extras.get", "cover.get", "lyrics.get" -> serve(m)
             // Anything else is from a newer version: ignore it.
         }
     }
@@ -441,9 +537,32 @@ class LinkSession internal constructor(
                 val end = encode("files.end", "req" to req)
                 addJob(Priority.LIBRARY, req, (batches("files.part", req, "files", files) + end).iterator())
             }
+            "extras.get" -> {
+                val (found, rev) = store.extrasAfter(m["after"]?.let { m.long("after") } ?: 0)
+                val rows = found.asSequence().map { extraRow(it, audio.covers.fileOf(it.cover) != null) }
+                val end = encode("extras.end", "req" to req, "rev" to rev)
+                addJob(Priority.LIBRARY, req, (batches("extras.part", req, "extras", rows) + end).iterator())
+            }
+            "cover.get" -> {
+                val sha256 = m["sha256"] as? String ?: throw ProtocolError("bad sha256")
+                val file = audio.covers.byPicture(sha256)
+                if (file == null) refuse(req, "this picture is not on the device")
+                else addJob(Priority.BULK, req, audioFrames(file, req, 0, file.length()))
+            }
+            "lyrics.get" -> {
+                val lyrics = store.lyrics(m["track_id"] as? String ?: throw ProtocolError("bad track_id"))
+                if (lyrics == null) return refuse(req, "no lyrics for this song")
+                val answer = encode(
+                    "lyrics", "req" to req,
+                    "text" to lyrics.text, "timed" to lyrics.timed, "source" to lyrics.source,
+                )
+                addJob(Priority.LIBRARY, req, iterator { yield(answer) })
+            }
             else -> serveFile(req, m)
         }
     }
+
+    private fun refuse(req: Long, reason: String) = send(encode("error", "req" to req, "reason" to reason))
 
     private fun serveFile(req: Long, m: Map<String, Any?>) {
         val offset = m.long("offset")
@@ -452,9 +571,9 @@ class LinkSession internal constructor(
         val f = store.file(trackId)
         val file = audio.find(trackId)
         if (f == null || file == null || f.sha256 != m["sha256"]) {
-            send(encode("error", "req" to req, "reason" to "this song is not on the device"))
+            refuse(req, "this song is not on the device")
         } else if (offset < 0 || length !in 1..MAX_RANGE || offset > f.size - length) {
-            send(encode("error", "req" to req, "reason" to "bad range"))
+            refuse(req, "bad range")
         } else {
             val priority = if (m["playing"] == true) Priority.PLAYING else Priority.BULK
             addJob(priority, req, audioFrames(file, req, offset, length))
@@ -473,6 +592,8 @@ class LinkSession internal constructor(
     }
 }
 
+/** In the hello: covers and lyrics can be asked for. */
+private const val EXTRAS = 1
 private const val JSON: Byte = 0
 private const val AUDIO: Byte = 1
 private const val AUDIO_HEADER = 1 + 4 + 8
@@ -546,6 +667,31 @@ private fun remoteFile(value: Any?): AudioFile {
         throw ProtocolError("bad file entry")
     }
     return AudioFile(trackId, "", size, sha256, mime!!)
+}
+
+private fun extraRow(e: Extra, hasPicture: Boolean): Map<String, Any?> = listOfNotNull(
+    "track_id" to e.trackId,
+    e.cover?.takeIf { hasPicture }
+        ?.let { "cover" to mapOf("sha256" to it.sha256, "size" to it.size, "mime" to it.mime) },
+    e.lyrics?.let { "lyrics" to it },
+).toMap()
+
+internal fun remoteExtra(value: Any?): Extra {
+    val e = value.asObject()
+    val trackId = e?.get("track_id") as? String ?: throw ProtocolError("bad extras entry")
+    val lyrics = e["lyrics"]
+    if (lyrics != null && lyrics != Lyrics.TIMED && lyrics != Lyrics.PLAIN) throw ProtocolError("bad lyrics entry")
+    if (e["cover"] == null) return Extra(trackId, null, lyrics as String?)
+    val c = e["cover"].asObject()
+    val sha256 = c?.get("sha256") as? String
+    val size = c?.get("size") as? Long
+    val mime = c?.get("mime") as? String
+    if (sha256 == null || !SHA256.matches(sha256) || size == null || size !in 1..CoverFolder.MAX_BYTES ||
+        mime !in CoverFolder.SUFFIXES
+    ) {
+        throw ProtocolError("bad cover entry")
+    }
+    return Extra(trackId, CoverFile(trackId, "", size, sha256, mime!!), lyrics as String?)
 }
 
 private val HIDDEN = setOf(

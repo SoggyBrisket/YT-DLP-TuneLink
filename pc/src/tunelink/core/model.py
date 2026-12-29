@@ -27,6 +27,7 @@ class Track:
     album: str | None = None
     duration_ms: int | None = None
     thumbnail_url: str | None = None
+    year: int | None = None
 
     @property
     def video_id(self) -> str | None:
@@ -34,13 +35,14 @@ class Track:
         return value if kind == "yt" and VIDEO_ID.fullmatch(value) else None
 
     def to_fields(self) -> dict[str, Any]:
-        return {
+        fields = {
             "title": self.title,
             "artists": list(self.artists),
             "album": self.album,
             "duration_ms": self.duration_ms,
             "thumbnail_url": self.thumbnail_url,
         }
+        return fields if self.year is None else {**fields, "year": self.year}
 
     @classmethod
     def from_fields(cls, id: str, f: dict[str, Any]) -> Track:
@@ -51,6 +53,7 @@ class Track:
             album=f.get("album"),
             duration_ms=f.get("duration_ms"),
             thumbnail_url=f.get("thumbnail_url"),
+            year=f.get("year"),
         )
 
 
@@ -84,6 +87,26 @@ class LocalFile:
     size: int
     sha256: str
     mime: str
+
+
+@dataclass(frozen=True)
+class CoverFile:
+    """A song's picture on this device. Like audio, each device lists its own."""
+
+    track_id: str
+    path: str
+    size: int
+    sha256: str
+    mime: str
+
+
+@dataclass(frozen=True)
+class Extra:
+    """What a device has beside a song's audio."""
+
+    track_id: str
+    cover: CoverFile | None = None
+    lyrics: str | None = None  # "timed" or "plain"
 
 
 @dataclass(frozen=True)

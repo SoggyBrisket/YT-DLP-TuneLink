@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import tunelink.App
+import tunelink.update.SOURCE
 
 private const val ABOUT = """TuneLink. Copyright (C) 2026 SoggyBrisket and contributors.
 
@@ -22,7 +23,7 @@ TuneLink is free software. You may share and change it under the GNU General Pub
 
 It comes with no warranty, as far as the law allows.
 
-The source code is at https://github.com/SoggyBrisket/YT-DLP-TuneLink"""
+The source code is at $SOURCE"""
 
 /** The licences of the app and of everything in it. */
 @Composable

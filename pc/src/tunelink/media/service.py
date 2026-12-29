@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import threading
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -16,9 +17,15 @@ from urllib.parse import quote
 from tunelink.core.model import LocalFile, Track, youtube_track_id
 from tunelink.core.store import Store
 
+from .covers import CoverFolder
+from .extras import Extras
+from .finder import Found
+from .tags import write_tags
 from .ytdlp import Progress, YtDlp, track_from_entry
 
 log = logging.getLogger(__name__)
+
+EXTRAS_SECONDS = 10  # how long a finished download waits for its cover and lyrics
 
 MIME_BY_SUFFIX = {
     ".m4a": "audio/mp4",
@@ -44,7 +51,8 @@ class MediaFolder:
 
     def __init__(self, root: Path, store: Store):
         self.root = root
-        self._store = store
+        self.store = store
+        self.covers = CoverFolder(root / "covers", store)
         root.mkdir(parents=True, exist_ok=True)
 
     def path_for(self, track_id: str, mime: str) -> Path:
@@ -52,7 +60,7 @@ class MediaFolder:
         return self.root / (name + SUFFIX_BY_MIME[mime])
 
     def find(self, track_id: str) -> Path | None:
-        f = self._store.file(track_id)
+        f = self.store.file(track_id)
         path = self.root / f.path if f else None
         return path if path and path.is_file() else None
 
@@ -63,7 +71,7 @@ class MediaFolder:
         target = self.path_for(track_id, mime)
         os.replace(source, target)
         f = LocalFile(track_id, target.name, size, digest, mime)
-        self._store.set_file(f)
+        self.store.set_file(f)
         return f
 
 
@@ -73,8 +81,15 @@ def file_sha256(path: Path) -> str:
 
 
 class MediaService:
-    def __init__(self, media: MediaFolder, ytdlp: YtDlp | None = None, ytmusic: Any = None):
+    def __init__(
+        self,
+        media: MediaFolder,
+        ytdlp: YtDlp | None = None,
+        ytmusic: Any = None,
+        extras: Extras | None = None,
+    ):
         self._media = media
+        self.extras = extras or (Extras(media.store, media.covers) if media else None)
         self._ytdlp = ytdlp or YtDlp()
         self._ytmusic = ytmusic
 
@@ -117,8 +132,11 @@ class MediaService:
         # Same disk as the library, so the last step is a rename and never half a file.
         folder = Path(tempfile.mkdtemp(prefix=".download-", dir=self._media.root))
         try:
-            path = self._ytdlp.download_audio(
-                watch_url(track.video_id), folder, on_progress, cancel
+            path, _ = download_with(
+                lambda: self._ytdlp.download_audio(
+                    watch_url(track.video_id), folder, on_progress, cancel
+                ),
+                lambda: self._extras_of(track),
             )
             mime = MIME_BY_SUFFIX.get(path.suffix.lower())
             if mime is None:
@@ -126,6 +144,36 @@ class MediaService:
             return self._media.adopt(track.id, path, mime)
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+    def _extras_of(self, track: Track) -> Found:
+        self.extras.fetch(track)
+        cover = self._media.covers.find(track.id)
+        details = self._media.store.track(track.id) or track
+        lyrics = self._media.store.lyrics(track.id)
+        return Found(details, cover.read_bytes() if cover else None, lyrics)
+
+
+def download_with(
+    download: Callable[[], Path], look_up: Callable[[], Found]
+) -> tuple[Path, Found | None]:
+    """Download a song and look for its cover, details and lyrics at the same time, then write them
+    into the file. The song never waits long for them, and never fails because of them."""
+    found: list[Found] = []
+
+    def look() -> None:
+        try:
+            found.append(look_up())
+        except Exception as e:
+            log.warning("no cover or lyrics for this song: %s", type(e).__name__)
+
+    looking = threading.Thread(target=look, name="look up", daemon=True)
+    looking.start()
+    path = download()
+    looking.join(EXTRAS_SECONDS)
+    if not found:
+        return path, None
+    write_tags(path, found[0].track, found[0].cover, found[0].lyrics)
+    return path, found[0]
 
 
 def watch_url(video_id: str) -> str:

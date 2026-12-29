@@ -27,9 +27,16 @@ from typing import Any, TextIO
 from tunelink.core import secrets
 from tunelink.core.model import Track
 from tunelink.media.account import Account, AccountError, SignInExpired, feed_in_process
+from tunelink.media.finder import Finder, Found
 from tunelink.media.pages import Card, Catalog, Kind, Page, Shelf
 from tunelink.media.saved_pages import Saved
-from tunelink.media.service import MIME_BY_SUFFIX, MediaService, Source, watch_url
+from tunelink.media.service import (
+    MIME_BY_SUFFIX,
+    MediaService,
+    Source,
+    download_with,
+    watch_url,
+)
 from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
 
 
@@ -63,6 +70,7 @@ class Helper:
         self._ytdlp = ytdlp
         self._media = MediaService(None, ytdlp, music)  # the app itself keeps the files
         self._catalog = Catalog(ytdlp, music)
+        self._finder = parts.get("finder") or Finder()
         sign_in, pages = (Store(name, settings, self._send) for name in ("sign_in", "pages"))
         self._account = Account(sign_in, pages=pages, feed=feed_in_process)
         # Downloads take long, so they must not keep a search waiting.
@@ -130,15 +138,25 @@ class Helper:
         saved = self._account.saved_page(c) if _is_own(c, own) else None
         return saved and {"content": _page(saved.content), "at": _millis(saved)}
 
-    def _do_download(self, id, cancel, video_id: str, folder: str) -> Any:
+    def _do_download(self, id, cancel, track: dict[str, Any], folder: str, lrclib: bool) -> Any:
+        song = _to_track(track)
+
         def progress(done: int, total: int | None) -> None:
             self._send({"id": id, "progress": [done, total]})
 
-        path = self._ytdlp.download_audio(watch_url(video_id), Path(folder), progress, cancel)
+        path, found = download_with(
+            lambda: self._ytdlp.download_audio(
+                watch_url(song.video_id), Path(folder), progress, cancel
+            ),
+            lambda: self._finder.find(song, lrclib=lrclib),
+        )
         mime = MIME_BY_SUFFIX.get(path.suffix.lower())
         if mime is None:
             raise YtDlpError(f"unexpected audio type {path.suffix}")
-        return {"path": str(path), "mime": mime}
+        return {"path": str(path), "mime": mime, "extras": found and _found(found)}
+
+    def _do_extras(self, _id, _cancel, track: dict[str, Any], need: list[str], lrclib: bool) -> Any:
+        return _found(self._finder.find(_to_track(track), need, lrclib))
 
     def _do_version(self, _id, _cancel) -> Any:
         return self._ytdlp.version()
@@ -177,6 +195,20 @@ def _is_own(c: Card, own: bool) -> bool:
 
 def _track(t: Track) -> dict[str, Any]:
     return {"id": t.id, **t.to_fields()}
+
+
+def _to_track(t: dict[str, Any]) -> Track:
+    return Track.from_fields(t["id"], t)
+
+
+def _found(f: Found) -> dict[str, Any]:
+    return {
+        "track": _track(f.track),
+        "cover": base64.b64encode(f.cover).decode() if f.cover else None,
+        "lyrics": f.lyrics
+        and {"text": f.lyrics.text, "timed": f.lyrics.timed, "source": f.lyrics.source},
+        "looked": sorted(f.looked),
+    }
 
 
 def _card(c: Card) -> dict[str, Any]:

@@ -36,7 +36,7 @@ val repo: File by lazy {
     val root = File(context.cacheDir, "repo")
     val assets = InstrumentationRegistry.getInstrumentation().context.assets
     File(root, "protocol").mkdirs()
-    for (name in listOf("noise-vectors.json", "restore-vectors.json", "score-vectors.json")) {
+    for (name in listOf("lyrics-vectors.json", "noise-vectors.json", "restore-vectors.json", "score-vectors.json")) {
         assets.open(name).use { from -> File(root, "protocol/$name").outputStream().use { from.copyTo(it) } }
     }
     root

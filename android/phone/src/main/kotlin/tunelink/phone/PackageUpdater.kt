@@ -1,0 +1,75 @@
+package tunelink.phone
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageInstaller.SessionParams
+import android.net.Uri
+import android.provider.Settings
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
+import tunelink.update.Installer
+
+/**
+ * Installs a newer version of this app through Android's own installer. [answer] is the app's receiver for
+ * what Android says about it, which passes it on to [answered].
+ */
+class PackageUpdater(
+    private val context: Context,
+    private val answer: Intent,
+    /** Sets what only newer Android versions know. */
+    private val prepare: (SessionParams) -> Unit,
+    private val pendingFlags: Int,
+    /** Shows Android's question, once the app is in sight. */
+    private val show: (Intent) -> Unit,
+) : Installer {
+    private val waiting = AtomicReference<(String?) -> Unit>()
+
+    override val isAllowed: Boolean get() = context.packageManager.canRequestPackageInstalls()
+
+    override fun askToAllow() {
+        val page = Uri.fromParts("package", context.packageName, null)
+        show(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, page))
+    }
+
+    override fun install(file: File, onEnd: (String?) -> Unit) {
+        val installer = context.packageManager.packageInstaller
+        val params = SessionParams(SessionParams.MODE_FULL_INSTALL)
+        params.setAppPackageName(context.packageName) // Android refuses any other app
+        params.setSize(file.length())
+        prepare(params)
+        try {
+            for (old in installer.mySessions) installer.abandonSession(old.sessionId)
+            val id = installer.createSession(params)
+            installer.openSession(id).use { session ->
+                session.openWrite("TuneLink.apk", 0, file.length()).use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                    session.fsync(out)
+                }
+                waiting.set(onEnd)
+                session.commit(PendingIntent.getBroadcast(context, 0, answer, pendingFlags).intentSender)
+            }
+        } catch (e: SecurityException) {
+            throw IOException(e)
+        } catch (e: IllegalStateException) {
+            throw IOException(e)
+        }
+    }
+
+    fun answered(intent: Intent, question: Intent?) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            if (question != null) return show(question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        waiting.getAndSet(null)?.invoke(
+            when (status) {
+                PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> null
+                PackageInstaller.STATUS_FAILURE_STORAGE -> "There isn't enough free space on this phone."
+                PackageInstaller.STATUS_FAILURE_BLOCKED -> "This phone blocked the update."
+                else -> "Android refused the update. Your app and your library are unchanged."
+            },
+        )
+    }
+}

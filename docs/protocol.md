@@ -41,13 +41,13 @@ Both sides must pass `protocol/noise-vectors.json`.
 After the handshake, each Noise message holds one frame. Byte 0 is the type.
 
 - `0`: JSON, UTF-8, with a type in `t`
-- `1`: audio: request (4 bytes), offset (8 bytes), data. Big-endian. At most 16 KiB of data.
+- `1`: audio or a picture: request (4 bytes), offset (8 bytes), data. Big-endian. At most 16 KiB of data.
 
 The phone sends hello first, and the PC answers with its own.
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `hello` | `v`, `device_id`, `name` | First message each way |
+| `hello` | `v`, `device_id`, `name`, `extras` | First message each way. `extras` is 1 if covers and lyrics can be asked for |
 | `sync.get` | `req`, `vv`, `marks` | Send me what I lack |
 | `sync.part` | `req`, `records` | Some records |
 | `sync.end` | `req`, `count`, `vv`, `marks` | That was all. Merge only now, and only if the count matches |
@@ -55,6 +55,12 @@ The phone sends hello first, and the PC answers with its own.
 | `files.get` | `req` | Which audio do you have? |
 | `files.part`, `files.end` | `req`, `files` (part only): `track_id`, `size`, `sha256`, `mime` | |
 | `file.get` | `req`, `track_id`, `sha256`, `offset`, `length`, `playing` | Part of a file, at most 1 MiB. Answered by audio frames |
+| `extras.get` | `req`, `after` | Which covers and lyrics were saved after this `rev`? 0 for all |
+| `extras.part` | `req`, `extras`: `track_id`, `cover` (`sha256`, `size`, `mime`), `lyrics` (`timed` or `plain`) | `cover` and `lyrics` only if there are any |
+| `extras.end` | `req`, `rev` | That was all. Ask with this `rev` next time on this link |
+| `cover.get` | `req`, `sha256` | Answered by type 1 frames, from offset 0 to the picture's size |
+| `lyrics.get` | `req`, `track_id` | |
+| `lyrics` | `req`, `text`, `timed`, `source` | |
 | `error` | `req`, `reason` | Can't do that request |
 | `cancel` | `req` | Stop answering it |
 | `ping` | | Sent after 15 quiet seconds. 45 seconds of silence means the link is gone |
@@ -66,7 +72,13 @@ malformed message. At most 32 requests may be open.
 A file is at most 2 GiB, and `mime` is one of `audio/mp4`, `audio/webm`, `audio/ogg`, `audio/mpeg`,
 `audio/flac` or `audio/wav`. Record limits are in `docs/data-model.md`.
 
-Send order: control, audio being played, library, bulk copies; one frame at a time. Two-way sync is
+Never send an `extras.get`, `cover.get` or `lyrics.get` to a device whose hello had no `extras`: version
+0.1.0 would not answer. Pull extras after a library sync, a few seconds at a time, so that a change to the
+library never waits for them. Take only what songs in this library lack, check it against the limits in
+`docs/data-model.md`, and check a picture against its SHA-256. Something refused is skipped, not asked again
+on that link. Covers and details found on the web are announced with `library.changed` at most once a minute.
+
+Send order: control, audio being played, library, bulk copies and covers; one frame at a time. Two-way sync is
 each side pulling from the other. A copy is checked against its SHA-256 before it joins the library.
 
 ## Wi-Fi (optional)
