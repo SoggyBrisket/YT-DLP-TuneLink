@@ -185,6 +185,9 @@ class ScrollPage(QScrollArea):
 
 
 class Choice(QComboBox):
+    def wheelEvent(self, event) -> None:
+        event.ignore()  # it scrolls the page, and must not change the choice on the way
+
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         middle = (self.height() - 16) // 2
@@ -346,8 +349,11 @@ class SearchPage(ScrollPage):
         past = self.app.store.setting("searches") or []
         if not past:
             self.notice("search", "Search YouTube Music and YouTube",
-                        "Type a song, an artist or an album in the box at the top.")  # fmt: skip
+                        "Type a song, an artist or an album in the box at the top, or paste the"
+                        " link of a public playlist.")  # fmt: skip
             return
+        hint = "You can also paste the link of a public playlist into the box at the top."
+        self.body.addWidget(label(hint, "muted", wrap=True))
         self.body.addWidget(label("Recent searches", "section"))
         box = QWidget()
         layout = QVBoxLayout(box)
@@ -710,11 +716,15 @@ class CardPage(ScrollPage):
         for w in (self.play, self.shuffle, self.keep):
             w.setEnabled(False)
             self.banner.buttons.addWidget(w)
-        self.get_all = Button(
-            "Download all songs", lambda: app.open("songs-of", card), "", "download"
+        self.get_all = Button("Download all songs", self._get_all, "", "download")
+        is_list = card.kind is Kind.PLAYLIST
+        self.get_all.setToolTip(
+            "One after the other, never with your account"
+            if is_list
+            else "Shows the songs first, so that you can remove some"
         )
-        self.get_all.setToolTip("Shows the songs first, so that you can remove some")
-        self.get_all.setVisible(card.kind in (Kind.ARTIST, Kind.ALBUM))
+        self.get_all.setVisible(card.kind in (Kind.ARTIST, Kind.ALBUM, Kind.PLAYLIST))
+        self.get_all.setEnabled(not is_list)  # its songs aren't here yet
         self.banner.buttons.addWidget(self.get_all)
         self.again = IconButton("repeat", "Refresh from YouTube")
         self.again.clicked.connect(lambda: self.load(refresh=True))
@@ -749,6 +759,12 @@ class CardPage(ScrollPage):
         self.keep.setText("" if crowded else "Save as playlist")
         self.get_all.setText("Download all" if crowded else "Download all songs")
 
+    def _get_all(self) -> None:
+        if self.card.kind is Kind.PLAYLIST:
+            self.app.download_in_turn(self.tracks)
+        else:
+            self.app.open("songs-of", self.card)
+
     def _keep(self) -> None:
         self.app.new_playlist(self.tracks, self.card.title)
 
@@ -766,6 +782,8 @@ class CardPage(ScrollPage):
             self.updated.hide()
             for w in (self.play, self.shuffle, self.keep):
                 w.setEnabled(False)
+            if self.card.kind is Kind.PLAYLIST:
+                self.get_all.setEnabled(False)
             self.clear(keep=self.TOP)
             self.body.addWidget(label("Loading…", "muted"))
         self.again.setEnabled(False)
@@ -808,6 +826,8 @@ class CardPage(ScrollPage):
         self.banner.show_picture(page.thumbnail_url or self.card.thumbnail_url, self.card.id)
         for w in (self.play, self.shuffle, self.keep):
             w.setEnabled(bool(self.tracks))
+        if self.card.kind is Kind.PLAYLIST:
+            self.get_all.setEnabled(bool(self.tracks))
         if self.tracks:
             if self.card.kind is Kind.ARTIST:
                 self.body.addWidget(label("Popular", "section"))

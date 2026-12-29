@@ -46,6 +46,12 @@ class Settings(private val values: KeyValues) {
     /** Use the YouTube sign-in for a song that YouTube doesn't give to guests. */
     val accountForSongs = switch("account-for-songs", true)
 
+    /** How many songs an hour may do that. From 10 to 100, as in tunelink/media/fetch.py. */
+    val accountSongsAnHour = Choice("account-songs-an-hour", { it?.toIntOrNull()?.coerceIn(10, 100) ?: 30 }, Int::toString)
+
+    /** The same as one number: 0 when the account isn't used for songs. */
+    val accountLimit: Int get() = if (accountForSongs.state.value) accountSongsAnHour.state.value else 0
+
     /** How many bytes of pictures from the web to keep, or 0 for no limit. */
     val pictureSpace = Choice("picture-space", { it?.toLongOrNull() ?: 1_000_000_000 }, Long::toString)
 

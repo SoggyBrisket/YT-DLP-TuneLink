@@ -36,7 +36,12 @@ seconds.
 
 - yt-dlp's documentation warns that using an account with it can get the account banned, temporarily or
   permanently. TuneLink keeps this small by using the sign-in only when it is required (see below).
-  The risk isn't zero, and every song that is fetched with the account adds a little. A second Google account avoids it, but has its own mixes.
+  The risk isn't zero, and every song that is fetched with the account adds a little. A second Google account
+  avoids it, but has its own mixes. Settings says this before signing in, and beside the switch for songs.
+- The safest way to gather music is from public playlists: search for one, or paste its link into the search, and
+  press **Download all** (on the phone, in its menu). TuneLink reads it and downloads its songs without the account. A playlist of your own
+  works like this too once it is public or unlisted. Playing one of its songs is like playing any other song, so that
+  may use the account if YouTube asks for a sign-in.
 - YouTube can end the sign-in at any time. TuneLink then says so, and you sign in again. How long
   the window's sign-in lasts isn't known yet: YouTube renews part of it in a browser every few minutes, and
   TuneLink doesn't. If it keeps ending, use Firefox.
@@ -59,8 +64,11 @@ seconds.
 
 - Nothing happens at start or in the background.
 - If YouTube can't be reached or asks to slow down, TuneLink does not try again with the sign-in.
-- Songs use the sign-in one at a time, and at most 30 times in an hour. After that they wait, and the message
-  says for how long. The count starts again with the app.
+- Songs use the sign-in one at a time, and at most 30 times in an hour unless another number is
+  chosen. After that they wait, and the message says for how long. The count starts again with the app.
+- A slider in Settings changes that number, from 10 to 100, and says what it means for the account. yt-dlp's wiki
+  puts YouTube's limits at about 300 songs an hour for guests and 2,000 for accounts, but advises to download
+  little with an account. So 100 is a third of what stops a guest. Listening takes some 20 songs an hour.
 - **Use my account for songs that need a sign-in** in Settings switches it off for songs. It is on at first.
 - YouTube asks for a sign-in for songs with an age limit, for some private ones, and sometimes for every song,
   when it isn't sure that a person is asking ("confirm you're not a bot").
@@ -92,7 +100,8 @@ download: that isn't tested.
   shows which one it is on. It closes without signing out, because that would end TuneLink's sign-in too.
 - `media/account.py` refuses any request with the sign-in that isn't on a short list of reading ones.
 - yt-dlp runs in `media/feed.py` for lists and in `media/signed_in.py` for songs. Both get the cookies through
-  stdin, not a command line or a file. `media/fetch.py` has the rules for songs.
+  stdin, not a command line or a file. `media/fetch.py` has the rules for songs. The program for songs can be
+  started ahead of time on the PC, but gets the cookies only when a song needs them, and ends after that song.
 - The log says why a song failed. Should a cookie ever stand in that text, it is taken out first.
 - Reading Firefox's sign-in makes a short-lived copy of its cookie file in the temporary folder (yt-dlp
   does this), which is deleted straight away.

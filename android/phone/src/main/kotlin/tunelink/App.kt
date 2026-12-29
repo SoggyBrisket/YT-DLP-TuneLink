@@ -55,12 +55,12 @@ class App(
 
     /** Songs that were played without being saved. */
     val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played")) { track, folder, onProgress ->
-        youtube.fetchToPlay(track, folder, settings.accountForSongs.state.value, onProgress)
+        youtube.fetchToPlay(track, folder, settings.accountLimit, onProgress)
     }
     private val toSave = ConcurrentHashMap.newKeySet<String>()
     val downloads = Downloads(
         scope, youtube, audio, extras, onTurn = { track -> library.edit { addTrack(track) } },
-        mayUseAccount = { settings.accountForSongs.state.value }, played = played,
+        accountLimit = { settings.accountLimit }, played = played,
     ) { track ->
         scope.launch {
             library.reload()

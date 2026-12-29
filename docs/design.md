@@ -76,7 +76,7 @@ the phone.
 | A playlist of ours | The same, with rename, delete and moving songs, in its own order |
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
-| Settings | Theme, YouTube account, Playback, Storage, About with app updates and licences |
+| Settings | Theme, YouTube account, Playback, Devices (copy saved songs from the phone, on at first), Storage, About with app updates and licences |
 | Now playing | Large cover, title, artist, Save for a song that isn't saved, where it plays from, what is up next or the lyrics |
 
 **Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
@@ -110,10 +110,12 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
 ## How things behave
 
 - **Playing a song** in a list plays it, then the rest of that list. It ends smart shuffle. Songs that
-  aren't here come from YouTube when the queue reaches them, the next one at the earliest from halfway through
-  the song before it, and only once that one is all here. With *Play songs from YouTube when the queue reaches
+  aren't here come from YouTube when the queue reaches them. The next one is got ready once the song before it is
+  all here; on the PC also not before that has played for 20 seconds, or half of it if it is short. Smart shuffle
+  draws its next song at that moment too. With *Play songs from YouTube when the queue reaches
   them* off, they are skipped.
 - **Playing isn't downloading.** A song starts as soon as its first part is here, and the rest keeps coming.
+  YouTube holds a song back until the ads before it could have been watched. The PC's player bar counts that down.
   Going to a place that hasn't arrived waits for it. The last 15 songs stay on the device for a while, so
   playing or saving one again doesn't ask YouTube twice; the oldest goes first, and never one that plays, comes
   next or is being saved. They aren't in the library, don't sync, and paired devices don't see them. Home shows
@@ -138,7 +140,10 @@ the left, the queue on the right. The mini player becomes the PC's player bar wi
   may use it if YouTube asks for a sign-in (`docs/account.md`). When YouTube refuses, the player stops too,
   instead of asking for the next song, and if a sign-in would help, the message has a **Sign in** button (PC). "Downloading song 12 of 84" with Stop stands on the library, playlists, albums and
   artists, and afterwards how it went, until OK. After the app was closed, Download all songs goes on
-  with what is missing.
+  with what is missing. A public playlist has **Download all** on its page, which starts right away.
+- **Public playlists**: the link of one can be pasted into the search. Beside the account's risk, Settings
+  recommends them, with a button that opens Search. The slider for songs an hour with the account has its
+  meaning below it, and scrolling the page over it must not move it.
 - **The queue**: songs added by hand go first, then the list goes on where it was.
 - **Previous** starts the song again after 3 seconds of playing, before that it goes to the song before.
 - **Repeat** goes from off to the queue to one song. Pressing Next leaves a repeated song.

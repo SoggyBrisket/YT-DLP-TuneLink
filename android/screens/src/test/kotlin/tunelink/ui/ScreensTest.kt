@@ -211,6 +211,37 @@ class ScreensTest {
         sendPointerEvent(PointerEventType.Release, at)
     }
 
+    @Test fun `the link of a playlist`() {
+        for (id in listOf("PLpublic", "PLprivate")) {
+            nav.search.words = "https://youtube.com/playlist?list=$id"
+            nav.search.search(stage.app)
+            scene(true).run {
+                nav.open(Route.Search)
+                settle("folded-pasted-$id")
+                close()
+            }
+            assertEquals(id == "PLprivate", nav.search.shelfProblem != null)
+        }
+    }
+
+    @Test fun `settings of someone who is signed in`() {
+        stage.youtube.info = AccountInfo(AccountInfo.State.SIGNED_IN, "Ann")
+        stage.app.lookAtAccount()
+        for ((most, isOn) in listOf(30 to true, 100 to true, 100 to false)) {
+            stage.app.settings.accountSongsAnHour.set(most)
+            stage.app.settings.accountForSongs.set(isOn)
+            assertEquals(if (isOn) most else 0, stage.app.settings.accountLimit)
+            ImageComposeScene(411 * 2, 2400 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
+                try {
+                    nav.open(Route.Settings)
+                    settle("folded-settings-account-$most-$isOn")
+                } finally {
+                    close()
+                }
+            }
+        }
+    }
+
     @Test fun `the whole settings page, and an update`() {
         ImageComposeScene(411 * 2, 2000 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
             try {

@@ -340,7 +340,13 @@ def test_sync_recovers_from_an_unexpected_error(pc, phone, monkeypatch, how):
     assert pc.device.problem is None and not phone.session.closed
 
 
-def test_copy_missing_songs(pc, phone):
+@pytest.fixture
+def by_hand(pc):
+    """Songs are only copied when the person asks."""
+    pc.manager.set_copies_saved(False)
+
+
+def test_copy_missing_songs(pc, phone, by_hand):
     for n in range(3):
         phone.add_song(n)
     phone.join(pc.listener, pc.code())
@@ -353,7 +359,7 @@ def test_copy_missing_songs(pc, phone):
         assert ours == phone.media.find(f.track_id).read_bytes()
 
 
-def test_copying_can_stop_and_continue(pc, phone):
+def test_copying_can_stop_and_continue(pc, phone, by_hand):
     phone.add_song(1, os.urandom(1_000_000))
     phone.join(pc.listener, pc.code(), slow=True)
     wait_for(lambda: pc.manager.devices() and pc.device.missing == 1)
@@ -369,7 +375,7 @@ def test_copying_can_stop_and_continue(pc, phone):
     wait_for(lambda: pc.device.missing == 0 and not pc.device.copying, 10)
 
 
-def test_one_bad_song_does_not_stop_the_others(pc, phone):
+def test_one_bad_song_does_not_stop_the_others(pc, phone, by_hand):
     for n in range(3):
         phone.add_song(n)
     phone.join(pc.listener, pc.code())
@@ -380,7 +386,7 @@ def test_one_bad_song_does_not_stop_the_others(pc, phone):
     assert pc.device.problem == "copy"
 
 
-def test_a_copy_ends_when_the_link_is_lost(pc, phone):
+def test_a_copy_ends_when_the_link_is_lost(pc, phone, by_hand):
     phone.add_song(1, os.urandom(2_000_000))
     phone.join(pc.listener, pc.code(), slow=True)
     wait_for(lambda: pc.manager.devices() and pc.device.missing == 1)
@@ -389,6 +395,209 @@ def test_a_copy_ends_when_the_link_is_lost(pc, phone):
     phone.session.close()
     wait_for(lambda: not pc.device.connected)
     assert pc.device.copying is None and pc.manager.remote_file("yt:00000000001") is None
+
+
+# --- songs saved on the phone come by themselves ----------------------------------------
+
+
+def has(pc, *tracks):
+    return all(pc.media.find(t.id) for t in tracks)
+
+
+def quiet(pc):
+    """Long enough for the PC to have started a copy if it wanted to."""
+    synced(pc)
+    time.sleep(manager.CHECK_SECONDS * 1.5)
+    assert not pc.device.copying
+
+
+def test_saved_songs_come_by_themselves(pc, phone):
+    before = [phone.add_song(n) for n in range(2)]
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: has(pc, *before))
+    later = phone.add_song(5)
+    phone.session.notify_library_changed()
+    wait_for(lambda: has(pc, later) and not pc.device.copying)
+    assert pc.device.missing == 0 and pc.device.problem is None
+    assert pc.media.find(later.id).read_bytes() == phone.media.find(later.id).read_bytes()
+
+
+def test_a_song_saved_during_a_copy_comes_too(pc, phone):
+    first = phone.add_song(1, os.urandom(500_000))
+    phone.join(pc.listener, pc.code(), slow=True)
+    wait_for(lambda: pc.manager.devices() and pc.device.copying and pc.device.copying.done)
+    second = phone.add_song(2, os.urandom(100_000))
+    phone.session.notify_library_changed()
+    wait_for(lambda: has(pc, first, second), 10)
+
+
+def test_audio_of_songs_that_are_not_in_the_library_stays_away(pc, phone):
+    removed = phone.add_song(1)
+    phone.store.remove_track(removed.id)  # its audio is still on the phone
+    phone.join(pc.listener, pc.code())
+    synced(pc)
+    assert pc.device.songs == 1
+    quiet(pc)
+    assert not has(pc, removed) and pc.store.tracks() == []
+
+
+@pytest.mark.parametrize("side", ["pc", "phone"])
+def test_a_removed_song_does_not_come_back(pc, phone, side):
+    gone, kept = phone.add_song(1), phone.add_song(2)
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: has(pc, gone, kept))
+    phone.session.sync_library()
+    (pc if side == "pc" else phone).store.remove_track(gone.id)
+    phone.session.close()
+    wait_for(lambda: not pc.device.connected)
+    phone.join(pc.listener, phone.store.peers()[0])
+    quiet(pc)
+    phone.session.sync_library()
+    for store in (pc.store, phone.store):
+        assert [t.id for t in store.tracks()] == [kept.id]
+
+
+def test_audio_deleted_on_the_pc_only_comes_back_when_asked(pc, phone):
+    song = phone.add_song(1)
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: has(pc, song) and not pc.device.copying)
+    pc.media.find(song.id).unlink()
+    phone.session.close()
+    wait_for(lambda: not pc.device.connected)
+    phone.join(pc.listener, phone.store.peers()[0])
+    quiet(pc)
+    assert not has(pc, song) and pc.device.missing == 1
+    pc.manager.copy_missing(phone.identity.public_key)
+    wait_for(lambda: has(pc, song))
+
+
+def test_songs_wait_while_the_person_is_asked_about_a_removal(pc, phone, by_hand):
+    for n in range(30):
+        phone.add_song(n, b"x" * 1000)
+    phone.join(pc.listener, pc.code())
+    synced(pc)
+    phone.session.sync_library()
+    for t in phone.store.tracks():
+        phone.store.remove_track(t.id)
+    phone.session.notify_library_changed()
+    wait_for(lambda: pc.device.removals and not pc.device.syncing)
+    pc.manager.set_copies_saved(True)
+    time.sleep(manager.CHECK_SECONDS * 1.5)
+    assert pc.store.files() == [] and not pc.device.copying
+    pc.manager.allow_removals(phone.identity.public_key)
+    wait_for(lambda: pc.store.tracks() == [])
+    quiet(pc)
+    assert pc.store.files() == []
+
+
+def test_a_broken_copy_goes_on_at_the_next_connection(pc, phone):
+    song = phone.add_song(1, os.urandom(1_000_000))
+    phone.join(pc.listener, pc.code(), slow=True)
+    wait_for(lambda: pc.manager.devices() and pc.device.copying and pc.device.copying.done)
+    phone.session.close()
+    wait_for(lambda: not pc.device.connected)
+    asked = []
+    phone.join(pc.listener, phone.store.peers()[0])
+    serve = phone.session._serve_file
+    phone.session._serve_file = lambda req, m: asked.append(m["offset"]) or serve(req, m)
+    wait_for(lambda: has(pc, song))
+    assert 0 not in asked
+
+
+def test_stop_lasts_until_the_next_connection(pc, phone):
+    song = phone.add_song(1, os.urandom(1_000_000))
+    phone.join(pc.listener, pc.code(), slow=True)
+    wait_for(lambda: pc.manager.devices() and pc.device.copying and pc.device.copying.done)
+    pc.manager.cancel_copy(phone.identity.public_key)
+    wait_for(lambda: not pc.device.copying)
+    phone.store.create_playlist("Makes it sync")
+    phone.session.notify_library_changed()
+    wait_for(lambda: names(pc.store))
+    quiet(pc)
+    assert not has(pc, song)
+    phone.join(pc.listener, phone.store.peers()[0])
+    wait_for(lambda: has(pc, song))
+
+
+def test_the_switch_ends_and_starts_a_copy_and_is_remembered(pc, phone):
+    assert pc.manager.copies_saved
+    song = phone.add_song(1, os.urandom(1_000_000))
+    phone.join(pc.listener, pc.code(), slow=True)
+    wait_for(lambda: pc.manager.devices() and pc.device.copying and pc.device.copying.done)
+    pc.manager.set_copies_saved(False)
+    wait_for(lambda: not pc.device.copying)
+    quiet(pc)
+    assert not has(pc, song)
+    pc.manager.set_copies_saved(True)
+    wait_for(lambda: has(pc, song), 10)
+    pc.manager.set_copies_saved(False)
+    pc.manager.stop()
+    pc.open()
+    assert not pc.manager.copies_saved
+
+
+def test_the_switch_leaves_a_copy_that_was_asked_for(pc, phone, by_hand):
+    song = phone.add_song(1, os.urandom(800_000))
+    phone.join(pc.listener, pc.code(), slow=True)
+    wait_for(lambda: pc.manager.devices() and pc.device.missing == 1)
+    pc.manager.copy_missing(phone.identity.public_key)
+    wait_for(lambda: pc.device.copying and pc.device.copying.done)
+    pc.manager.set_copies_saved(False)
+    wait_for(lambda: has(pc, song), 10)
+
+
+def test_a_song_that_fails_is_not_tried_again_and_again(pc, phone):
+    bad, good = phone.add_song(1), phone.add_song(2)
+    asked = []
+    phone.join(pc.listener, pc.code())
+    serve = phone.session._serve_file
+
+    def refuse_one(req, m):
+        if m["track_id"] == bad.id:
+            asked.append(req)
+            m = {**m, "sha256": "0" * 64}
+        serve(req, m)
+
+    phone.session._serve_file = refuse_one
+    wait_for(lambda: has(pc, good) and not pc.device.copying)
+    phone.session.notify_library_changed()
+    quiet(pc)
+    assert len(asked) <= 1 and pc.device.connected
+
+
+def test_a_full_disk_pauses_it(pc, phone, monkeypatch):
+    phone.add_song(1)
+    tries = []
+
+    def full(*args):
+        tries.append(1)
+        raise OSError("not enough free space for this song")
+
+    monkeypatch.setattr(links.WifiLinks, "fetch_file", full)
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: tries and pc.device.problem == "disk")
+    phone.session.notify_library_changed()
+    quiet(pc)
+    assert len(tries) == 1
+
+
+def test_it_waits_while_the_phone_plays_from_here(pc, phone, monkeypatch):
+    monkeypatch.setattr(manager, "PLAYING_SECONDS", 0.6)
+    here = Track("yt:pc", "On the PC")
+    pc.store.add_track(here)
+    source = pc.root / "source"
+    source.write_bytes(os.urandom(300_000))
+    f = pc.media.adopt(here.id, source, "audio/mp4")
+    phone.join(pc.listener, pc.code())
+    synced(pc)
+    song = phone.add_song(1, os.urandom(1_000_000))
+    phone.session.notify_library_changed()
+    end = time.monotonic() + 2
+    while time.monotonic() < end:
+        assert len(phone.session.read(f, 0, 1000)) == 1000
+        time.sleep(0.05)
+    assert not has(pc, song) and pc.device.copying.done == 0
+    wait_for(lambda: has(pc, song))
 
 
 # --- Wi-Fi beside Bluetooth -----------------------------------------------------------
@@ -405,7 +614,7 @@ def both(pc, phone, local_wifi):
     return phone
 
 
-def test_copying_uses_wifi_only_when_switched_on(pc, phone, local_wifi):
+def test_copying_uses_wifi_only_when_switched_on(pc, phone, local_wifi, by_hand):
     phone.add_song(1)
     phone.join(pc.listener, pc.code())
     wait_for(lambda: pc.manager.devices() and pc.device.missing == 1)
@@ -434,7 +643,7 @@ def test_the_switch_is_remembered(pc):
     assert pc.manager.wifi_enabled and pc.manager._wifi.enabled
 
 
-def test_wifi_carries_on_without_bluetooth(pc, both):
+def test_wifi_carries_on_without_bluetooth(pc, both, by_hand):
     phone = both
     songs = [phone.add_song(n, os.urandom(1_000_000)) for n in range(5)]
     phone.wifi[0].notify_library_changed()

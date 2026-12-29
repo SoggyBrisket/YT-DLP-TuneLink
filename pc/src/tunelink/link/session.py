@@ -171,6 +171,7 @@ class LinkSession:
         self.on_closed: Callable[[], None] = lambda: None
         # Wi-Fi messages (docs/protocol.md). Must not block; a ValueError closes the link.
         self.on_wifi: Callable[[dict[str, Any]], None] = lambda message: None
+        self.played_at = float("-inf")  # time.monotonic() when the peer last got music to play
         self._channel = channel
         self._store = store
         self._media = media
@@ -590,8 +591,16 @@ class LinkSession:
         elif offset < 0 or not 0 < length <= MAX_RANGE or offset + length > f.size:
             self._send({"t": "error", "req": req, "reason": "bad range"})
         else:
-            priority = Priority.PLAYING if m.get("playing") else Priority.BULK
-            self._add_job(priority, req, _file_frames(path, req, offset, length))
+            frames = _file_frames(path, req, offset, length)
+            if m.get("playing"):
+                self._add_job(Priority.PLAYING, req, self._noting_play(frames))
+            else:
+                self._add_job(Priority.BULK, req, frames)
+
+    def _noting_play(self, frames: Iterator[bytes]) -> Iterator[bytes]:
+        for frame in frames:
+            self.played_at = time.monotonic()
+            yield frame
 
 
 _EXTRAS_ANSWERS = ("extras.part", "extras.end", "lyrics")

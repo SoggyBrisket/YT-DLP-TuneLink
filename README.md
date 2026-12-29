@@ -18,6 +18,8 @@ and an Android phone over Bluetooth.
 - Devices page in the PC app: pair with a QR code, automatic library sync, copy songs to the PC, play
   songs that are only on the phone, unpair. Tested between two simulated devices, **not yet with a
   real phone or on Windows**.
+- Songs saved on the phone are copied to the PC by themselves while the two are connected. Settings on the PC
+  can turn that off. Tested between simulated devices only.
 - Optional Wi-Fi for copying songs, switched on from the Devices page, off at first. Tested on one
   machine only, not over real Wi-Fi.
 - Bluetooth on Windows (`pc/src/tunelink/bluetooth`): written, tested with a simulated radio only.

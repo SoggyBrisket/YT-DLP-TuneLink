@@ -146,6 +146,8 @@ songs played stays on the device. Both platforms must pass `protocol/score-vecto
 | A sync would remove 20 songs, 3 playlists or 50 playlist entries | Stops, changes nothing, and asks |
 | Both like or dislike the same song | Every vote counts once, within -100 to 100 |
 | Any removal through sync | Audio files stay on the device |
+| A song is saved on the phone | The PC copies its audio by itself, unless that is switched off |
+| Someone deleted a song's audio file on the PC | It is copied again only when asked for |
 
 ## Ranks
 

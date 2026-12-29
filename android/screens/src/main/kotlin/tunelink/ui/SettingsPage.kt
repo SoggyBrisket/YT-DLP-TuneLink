@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,9 +40,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -232,10 +235,12 @@ private fun AccountPanel(app: App, nav: Nav) {
                 Toggle(
                     "Use my account for songs that need a sign-in",
                     "YouTube refuses some songs without a sign-in. TuneLink then asks once more with your account, for that " +
-                        "song only, at most 30 times an hour. It never does this for many songs at once. Each time adds a " +
-                        "little to the risk that YouTube blocks your account. Off, those songs can't be played or downloaded.",
+                        "song only, and never for many songs at once. Off, those songs can't be played or downloaded.",
                     forSongs,
                 ) { app.settings.accountForSongs.set(it) }
+                Text(RISK, style = MaterialTheme.typography.bodyMedium, color = look.text)
+                if (forSongs) SongsAnHour(app)
+                PublicTip { nav.open(Route.Search) }
                 PanelButton("Sign out") {
                     scope.launch {
                         try {
@@ -256,11 +261,49 @@ private fun AccountPanel(app: App, nav: Nav) {
                     "Optional. It shows your own mixes and playlists, and changes nothing in your account.",
                     style = MaterialTheme.typography.bodySmall, color = look.muted,
                 )
+                Text(RISK, style = MaterialTheme.typography.bodyMedium, color = look.text)
                 MainButton(if (hasEnded) "Sign in again" else "Sign in", null) { nav.open(Route.SignIn) }
+                PublicTip { nav.open(Route.Search) }
             }
         }
     }
 }
+
+/** The texts and numbers are those of tunelink/media/fetch.py. */
+@Composable
+private fun SongsAnHour(app: App) {
+    val most by app.settings.accountSongsAnHour.state.collectAsState()
+    Text("At most $most songs an hour with your account", style = MaterialTheme.typography.bodyLarge, color = look.text)
+    Slider(
+        most.toFloat(), { app.settings.accountSongsAnHour.set((it / 10).roundToInt() * 10) },
+        Modifier.semantics { contentDescription = "Songs an hour with my account" },
+        valueRange = 10f..100f, steps = 8,
+    )
+    Text(
+        when {
+            most <= 30 -> "The lowest risk of these, but not zero. 30 is enough to listen without a break."
+            most <= 60 -> "A higher risk. This is more than anyone listens to, so it can look like a program."
+            else -> "The highest risk: YouTube may block your account, for a while or for good. Choose this only with an " +
+                "account that you can do without."
+        },
+        style = MaterialTheme.typography.bodySmall, color = look.muted,
+    )
+}
+
+@Composable
+private fun PublicTip(onSearch: () -> Unit) {
+    Text("Better: gather music from public playlists", style = MaterialTheme.typography.bodyLarge, color = look.text)
+    Text(
+        "Search for a playlist, or paste its link into the search. Open it and choose Download all in its menu. TuneLink reads public playlists " +
+            "without your account, and never uses it for many songs at once. Your own playlist works too once it is " +
+            "public or unlisted on YouTube.",
+        style = MaterialTheme.typography.bodySmall, color = look.muted,
+    )
+    PanelButton("Find a public playlist", onClick = onSearch)
+}
+
+private const val RISK = "Using an account with an app like this is a risk. YouTube can block it, for a while or for good, and " +
+    "every song that is fetched with it adds to that."
 
 /** First the risks, then YouTube's own sign-in page. */
 @Composable
@@ -306,5 +349,6 @@ fun SignInPage(app: App, nav: Nav) {
 private val RISKS = listOf(
     "YouTube doesn't offer a sign-in for apps like this one. Using an account this way can get it blocked, for a while or for good.",
     "TuneLink keeps that risk small. It only reads your pages, and uses your account for a song only if YouTube won't give it to you without a sign-in. A second Google account avoids the risk, but has its own mixes.",
+    "The safest way to gather music is from public playlists. TuneLink reads those without your account.",
     "The sign-in stays on this phone, encrypted. It never goes to your PC.",
 )

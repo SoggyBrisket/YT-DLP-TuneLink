@@ -102,7 +102,7 @@ fun CardPage(app: App, nav: Nav, route: Route.CardPage) {
                     Action("Add all to a playlist", Icons.Playlist) { picks = true },
                     Action("Save as playlist", Icons.Library) { app.createPlaylist(page.title, page.tracks) },
                     // Albums have a button for it, which shows the songs first.
-                    Action("Download all", Icons.Download) { app.download(page.tracks) }.takeIf { !hasSongList },
+                    Action("Download all", Icons.Download) { app.downloadInTurn(page.tracks) }.takeIf { !hasSongList },
                 )
                 Menu("More for ${page.title}", actions)
             }

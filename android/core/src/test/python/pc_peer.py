@@ -15,6 +15,7 @@ from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Position, Track
 from tunelink.core.store import InvalidRecord, PullAgain, Store, valid_position
 from tunelink.link import session as link
+from tunelink.link.manager import LinkManager
 from tunelink.link.pairing import PairingDesk
 from tunelink.link.secure import HandshakeFailed, Identity
 from tunelink.link.stream import SocketStream
@@ -151,6 +152,49 @@ def start_pc(root):
     global pc
     pc = PC(root)
     return {"store": len(stores) - 1, "port": pc.server.getsockname()[1]}
+
+
+class TcpListener:
+    """Stands in for the PC app's Bluetooth listener."""
+
+    address = "AA:BB:CC:DD:EE:FF"
+    state = None
+
+    def __init__(self, on_connection, on_state):
+        self.on_connection = on_connection
+        self.server = socket.create_server(("127.0.0.1", 0))
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            stream = SocketStream(self.server.accept()[0])
+            threading.Thread(target=self.on_connection, args=(stream,), daemon=True).start()
+
+    def close(self):
+        self.server.close()
+
+    def set_discoverable(self, on):
+        pass
+
+
+def start_app(root):
+    """The PC app without its window: it syncs and copies by itself."""
+    global app
+    store = Store(Path(root) / "app.db")
+    media = MediaFolder(Path(root) / "app", store)
+    app = LinkManager(store, media, "PC", Path(root) / "app.key", TcpListener)
+    app.start()
+    return {"port": app._listener.server.getsockname()[1]}
+
+
+def app_offer():
+    return app.show_code().to_uri()
+
+
+def app_has():
+    return [f.track_id for f in app._store.files() if app._media.find(f.track_id)]
 
 
 def offer():

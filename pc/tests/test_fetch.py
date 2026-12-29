@@ -8,7 +8,7 @@ import pytest
 
 from tunelink.media import account as account_module
 from tunelink.media.account import SIGNED_IN, SIGNED_OUT, Account, SignIn, SignInExpired
-from tunelink.media.fetch import MOST, Fetcher
+from tunelink.media.fetch import MOST, Fetcher, checked_most, risk_text
 from tunelink.media.ytdlp import Cancelled, SignInEnded, SignInNeeded, YtDlp, YtDlpError, _error
 
 BOT = "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser"
@@ -122,6 +122,36 @@ def test_the_account_is_used_for_so_many_songs_in_an_hour(tmp_path):
     assert ytdlp.asked.count("cookies") == MOST + 1
 
 
+def test_the_person_chooses_how_many(tmp_path):
+    now = [0.0]
+    ytdlp = FakeYtDlp(guest=AGE)
+    fetcher = Fetcher(ytdlp, FakeAccount(), clock=lambda: now[0])
+    fetcher.most = 40
+
+    def fetch():
+        for left in tmp_path.iterdir():
+            left.unlink()
+        fetcher.download_audio(URL, tmp_path)
+
+    for minute in range(40):
+        now[0] = minute * 60
+        fetch()
+    with pytest.raises(YtDlpError, match="in 21 minutes"):
+        fetch()
+    fetcher.most = 10  # those 40 still count, so it waits until only 9 of them are left
+    with pytest.raises(YtDlpError, match="in 51 minutes"):
+        fetch()
+    now[0] = 3600 + 30 * 60
+    fetch()
+    assert ytdlp.asked.count("cookies") == 41
+
+
+def test_only_numbers_of_the_slider_count():
+    assert [checked_most(v) for v in (None, "many", True, 30, 100, 10)] == [30, 30, 30, 30, 100, 10]
+    assert checked_most(5000) == 100 and checked_most(0) == 10
+    assert len({risk_text(n) for n in range(10, 101, 10)}) == 3
+
+
 def test_a_refused_account_is_not_tried_again(tmp_path):
     ytdlp = FakeYtDlp(guest=BOT, member=BOT)
     with pytest.raises(YtDlpError, match="didn't accept your sign-in") as e:
@@ -207,6 +237,9 @@ def test_the_log_tells_why_but_never_the_sign_in(tmp_path, monkeypatch, caplog):
     for cookies in (None, ".youtube.com\tTRUE\t/\tTRUE\t1\tname\ts3cret\n"):
         with pytest.raises(YtDlpError, match="odd"):
             ytdlp.download_audio(URL, tmp_path, cookies=cookies)
+        for thread in threading.enumerate():
+            if thread.name == "versions":
+                thread.join(30)
     guest, about, member = [r.getMessage() for r in caplog.records]
     assert guest == "yt-dlp failed as a guest: ERROR: [youtube] abc: odd s3cret"
     assert about.startswith("that was yt-dlp 2026.12.12; JavaScript with ")

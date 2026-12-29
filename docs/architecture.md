@@ -27,6 +27,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             pages.py  albums, artists, playlists
             account.py  the person's own pages     feed.py  lists with their sign-in
             fetch.py  guest first, then the account     signed_in.py  a song with their sign-in
+            guest.py  a yt-dlp that is kept ready for playing
             saved_pages.py  the last account pages
             finder.py  looks up covers, details, lyrics    extras.py  does so for the whole library
             played.py  songs that play while they arrive, and the last 15
@@ -78,6 +79,21 @@ two things that Wine lacks and Windows 10 has: `icuuc.dll`, and colour profiles 
 music, with `played.json` for the next start. Playing loads each song once, as it is listened to. Nothing is
 done to look like another program.
 
+### Why a song takes a while to start
+
+YouTube refuses a song's sound until the ads before it would be over or could be skipped: about 5 seconds for one,
+up to 40 for two in a row. yt-dlp reads that time from YouTube's answer and waits. Getting around it would mean
+posing as a client without ads, which TuneLink doesn't do. So the next song is got ready early, and the time shows.
+
+The rest is kept short on the PC. `media/guest.py` is a yt-dlp that keeps running, so a song doesn't wait for it to
+start and load YouTube's player code. It never gets the sign-in. After a failure or a skipped song a new one takes
+its place. Once YouTube has wanted a sign-in for a song, a `signed_in.py` waits too; it gets the sign-in when it is
+used, for one song, and ends. Both together take some 120 MB of memory. Downloads for saving start yt-dlp as before,
+and so does the phone.
+
+The log says how long each part took, without the song: "got a song as a guest: 9.1 s (start 0.0, page 0.6, …, wait
+for ads 5.0, …)", and "a song sounds 9.4 s after it was asked for".
+
 `media/fetch.py` decides whether a song that YouTube refuses to a guest is asked for with the account
 (`docs/account.md`). When a download fails, the PC's log says what yt-dlp answered, and once per run which
 version it is and whether its JavaScript program starts. Cookies are taken out of that.
@@ -117,6 +133,12 @@ Classic Bluetooth (RFCOMM) is the right kind: Low Energy is slower. Its radio to
 | Copy one song | about 20 seconds |
 | Copy 100 songs | about 35 minutes |
 | Copy 1,000 songs | about 6 hours |
+
+The PC copies songs saved on the phone by itself, one at a time, once a sync is complete (`DeviceLink` in
+`link/manager.py`). It waits while the phone plays a song from the PC. A copy that broke off goes on from its
+`.part` file at the next connection. "Stop copying", or a full disk, pauses this until the phone connects again.
+A song downloaded on the phone while connected is noticed after about a minute, because the phone announces
+downloads together with covers and lyrics.
 
 These are estimates until measured on the real devices. Bluetooth headphones share the same radio.
 

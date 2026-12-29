@@ -23,7 +23,7 @@ class Tap:
         self.data, self.open, self.error = data, len(data), None
         self.asked, self.running, self.most = [], 0, 0
 
-    def __call__(self, track, folder, on_progress, cancel):
+    def __call__(self, track, folder, on_progress, cancel, on_wait=None):
         self.asked.append(track.id)
         self.running += 1
         self.most = max(self.most, self.running)
@@ -107,7 +107,7 @@ def test_closing_wakes_a_reader(songs, tap):
 def test_coming_back_to_a_song_that_was_just_stopped(songs, tap, monkeypatch):
     slow_end = threading.Event()
 
-    def fetch(track, folder, on_progress, cancel):
+    def fetch(track, folder, on_progress, cancel, on_wait):
         try:
             return tap(track, folder, on_progress, cancel)
         except Cancelled:
@@ -262,7 +262,7 @@ def test_yt_dlp_writes_a_file_that_can_be_read_meanwhile(tmp_path):
     url = f"http://127.0.0.1:{server.server_port}/song.m4a"
     songs = PlayedSongs(
         tmp_path / "played",
-        lambda t, folder, report, cancel: ytdlp.download_audio(
+        lambda t, folder, report, cancel, on_wait: ytdlp.download_audio(
             url, folder, report, cancel, live=True
         ),
     )

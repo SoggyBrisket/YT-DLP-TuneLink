@@ -172,14 +172,14 @@ class MediaTest {
 
     @Test fun `uses the account only for a song by itself, and only if it may`(): Unit = runBlocking {
         val song = Track("yt:wantssignin", "Guarded")
-        suspend fun fetch(account: Boolean = true, many: Boolean = false) =
+        suspend fun fetch(account: Int = 30, many: Boolean = false) =
             youtube.download(song, java.nio.file.Files.createTempDirectory(folder, "song").toFile(), false, account, many) { _, _ -> }
-        fun refusal(account: Boolean = true, many: Boolean = false) =
+        fun refusal(account: Int = 30, many: Boolean = false) =
             assertThrows<Refused> { runBlocking { fetch(account, many) } }.message!!
         assertTrue("sign in under Settings" in refusal())
         youtube.signIn("SID=a; __Secure-3PAPISID=b")
         assertEquals("0123456789", fetch().file.readText())
-        assertTrue("switched off" in refusal(account = false))
+        assertTrue("switched off" in refusal(account = 0))
         assertTrue("many songs at once" in refusal(many = true))
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -200,7 +200,7 @@ class MediaTest {
         var fetched = 0
         val played = PlayedSongs(scope, folder.resolve("played").toFile(), 0) { track, folder, onProgress ->
             fetched++
-            youtube.fetchToPlay(track, folder, true, onProgress)
+            youtube.fetchToPlay(track, folder, 30, onProgress)
         }
         val downloads = Downloads(scope, youtube, audio, extras, played = played) {}
         val track = Track("yt:abcdefghijk", "A song", listOf("Ann"))

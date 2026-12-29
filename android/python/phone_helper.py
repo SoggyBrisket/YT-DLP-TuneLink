@@ -28,7 +28,7 @@ from typing import Any, TextIO
 from tunelink.core import secrets
 from tunelink.core.model import Track
 from tunelink.media.account import Account, AccountError, SignInExpired, feed_in_process
-from tunelink.media.fetch import Fetcher
+from tunelink.media.fetch import Fetcher, checked_most
 from tunelink.media.finder import Finder, Found
 from tunelink.media.pages import Card, Catalog, Kind, Page, Shelf
 from tunelink.media.saved_pages import Saved
@@ -156,9 +156,13 @@ class Helper:
         saved = self._account.saved_page(c) if _is_own(c, own) else None
         return saved and {"content": _page(saved.content), "at": _millis(saved)}
 
-    def _do_play(self, id, cancel, track: dict[str, Any], folder: str, account: bool) -> Any:
+    def _allow(self, songs_an_hour: int) -> None:
+        self._fetcher.uses_account = songs_an_hour > 0
+        self._fetcher.most = checked_most(songs_an_hour)
+
+    def _do_play(self, id, cancel, track: dict[str, Any], folder: str, account: int) -> Any:
         """Only the sound, in a file that can be read while it grows."""
-        self._fetcher.uses_account = account
+        self._allow(account)
 
         def progress(done: int, total: int | None) -> None:
             self._send({"id": id, "progress": [done, total]})
@@ -174,14 +178,14 @@ class Helper:
         track: dict[str, Any],
         folder: str,
         lrclib: bool,
-        account: bool,
+        account: int,
         many: bool,
         have: str | None = None,
     ) -> Any:
-        """`account`: whether the person lets songs use it. See tunelink/media/fetch.py for `many`.
+        """`account`: how many songs an hour may use it. See tunelink/media/fetch.py for `many`.
         `have`: its sound, if it was just played. Then YouTube isn't asked for it again."""
         song = _to_track(track)
-        self._fetcher.uses_account = account
+        self._allow(account)
 
         def progress(done: int, total: int | None) -> None:
             self._send({"id": id, "progress": [done, total]})

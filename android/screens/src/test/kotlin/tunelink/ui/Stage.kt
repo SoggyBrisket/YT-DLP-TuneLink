@@ -155,14 +155,19 @@ class FakeYouTube : YouTube {
 
     override suspend fun search(query: String, source: Source): List<Track> {
         if (query == "offline") throw MediaFailed("Is this phone connected to the internet?")
+        if ("list=" in query) return emptyList()
         return (1..12).map { song(100 + it, "$query $it", if (source == Source.YOUTUBE) "A channel" else "An artist", null, 180L + it) }
     }
 
-    override suspend fun shelves(query: String) = listOf(
-        Shelf("Artists", cards(Kind.ARTIST, "Mira Vale", "The Night Buses", "Oku", "Harbour Kids")),
-        Shelf("Albums", cards(Kind.ALBUM, "Harbour Lights", "Terminus", "Dunes")),
-        Shelf("Playlists", cards(Kind.PLAYLIST, "Rainy evenings", "Long roads")),
-    )
+    override suspend fun shelves(query: String): List<Shelf> {
+        if ("list=PLprivate" in query) throw MediaFailed("This playlist can't be opened. It has to be public or unlisted.")
+        if ("list=" in query) return listOf(Shelf("Playlists", cards(Kind.PLAYLIST, "Road songs")))
+        return listOf(
+            Shelf("Artists", cards(Kind.ARTIST, "Mira Vale", "The Night Buses", "Oku", "Harbour Kids")),
+            Shelf("Albums", cards(Kind.ALBUM, "Harbour Lights", "Terminus", "Dunes")),
+            Shelf("Playlists", cards(Kind.PLAYLIST, "Rainy evenings", "Long roads")),
+        )
+    }
 
     override suspend fun open(card: Card, own: Boolean, refresh: Boolean) =
         Dated(Page(card.title, "Mira Vale · 2024", null, SONGS), if (own) AT else null)
@@ -196,11 +201,11 @@ class FakeYouTube : YouTube {
     override suspend fun savedHome(source: Source): Dated<List<Shelf>>? = null
 
     override suspend fun download(
-        track: Track, folder: File, lrclib: Boolean, account: Boolean, many: Boolean, have: File?,
+        track: Track, folder: File, lrclib: Boolean, account: Int, many: Boolean, have: File?,
         onProgress: (Long, Long?) -> Unit,
     ): Downloaded = throw MediaFailed("No downloads here.")
 
-    override suspend fun fetchToPlay(track: Track, folder: File, account: Boolean, onProgress: (Long, Long?) -> Unit): File =
+    override suspend fun fetchToPlay(track: Track, folder: File, account: Int, onProgress: (Long, Long?) -> Unit): File =
         folder.resolve("audio.m4a").apply { writeText("sound") }
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =

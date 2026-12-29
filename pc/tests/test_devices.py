@@ -36,6 +36,12 @@ def page(window):  # noqa: F811
     return window.devices
 
 
+@pytest.fixture
+def by_hand(window):  # noqa: F811
+    """Songs are only copied when the person asks."""
+    window.app.manager.set_copies_saved(False)
+
+
 def shown_code(page, monkeypatch):
     """Press the button and return the text in the code."""
     seen = []
@@ -113,7 +119,7 @@ def test_a_large_removal_is_a_question(app, window, page, phone, monkeypatch):  
     wait_for(app, lambda: not window.app.store.tracks() and not card(page).keep.isVisible())
 
 
-def test_copy_from_the_page(app, window, page, phone, monkeypatch):  # noqa: F811
+def test_copy_from_the_page(app, window, page, phone, monkeypatch, by_hand):  # noqa: F811
     phone.add_song(1)
     pair(app, page, phone, monkeypatch)
     wait_for(app, lambda: card(page).copy.isVisible())
@@ -123,7 +129,22 @@ def test_copy_from_the_page(app, window, page, phone, monkeypatch):  # noqa: F81
     assert cells(library(window))[0][2] == "Yes"
 
 
-def test_play_from_the_phone(app, window, page, phone, monkeypatch):  # noqa: F811
+def test_the_switch_in_settings(app, window, page, phone, monkeypatch):  # noqa: F811
+    window.open(Route("settings"))
+    switch = window.page.copies
+    assert switch.isChecked()  # on at first
+    switch.click()
+    track = phone.add_song(1)
+    window.open(Route("devices"))
+    pair(app, page, phone, monkeypatch)
+    wait_for(app, lambda: card(page).copy.isVisible())
+    assert window.app.media.find(track.id) is None
+    switch.click()
+    wait_for(app, lambda: "all on this PC too" in card(page).status.text())
+    assert window.app.media.find(track.id)
+
+
+def test_play_from_the_phone(app, window, page, phone, monkeypatch, by_hand):  # noqa: F811
     player = window.app.player
     track = phone.add_song(1, tone(30), "audio/wav")
     pair(app, page, phone, monkeypatch)
@@ -137,6 +158,7 @@ def test_play_from_the_phone(app, window, page, phone, monkeypatch):  # noqa: F8
 
 
 @pytest.mark.parametrize("seek", [False, True])
+@pytest.mark.usefixtures("by_hand")
 def test_losing_the_phone_while_playing_says_so(app, window, page, phone, monkeypatch, seek):  # noqa: F811
     player = window.app.player
     track = phone.add_song(1, tone(200), "audio/wav")
@@ -161,7 +183,7 @@ def test_losing_the_phone_while_playing_says_so(app, window, page, phone, monkey
     wait_for(app, lambda: "connection to the device was lost" in said(window))
 
 
-def test_the_wifi_switch(app, window, page, phone, monkeypatch, local_wifi):  # noqa: F811
+def test_the_wifi_switch(app, window, page, phone, monkeypatch, by_hand, local_wifi):  # noqa: F811
     phone.add_song(1)
     pair(app, page, phone, monkeypatch)
     assert not page._wifi.isChecked() and not window.app.manager.wifi_enabled  # off at first

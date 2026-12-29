@@ -5,7 +5,7 @@ The rules, which docs/account.md promises to the person:
 - the account is used only if YouTube answers that it wants a sign-in for that song. If it refuses
   because of too many requests, or for any other reason, the account isn't tried;
 - never for many songs at once (`many`), however they are refused;
-- one at a time, and no more than `MOST` in an hour;
+- one at a time, and no more in an hour than the person chose, `MOST` at first;
 - not at all once the person has switched it off.
 """
 
@@ -16,13 +16,17 @@ import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from .ytdlp import Cancelled, Progress, SignInNeeded, YtDlp, YtDlpError
 
 T = TypeVar("T")
 
-MOST = 30  # songs with the account
+MOST = 30  # songs with the account in an hour, unless the person chose another number
+# yt-dlp's wiki says that YouTube stops guests at about 300 songs an hour and accounts at 2,000,
+# that an account can be banned, and to download little with it. So the most to choose is a third
+# of what stops a guest, and far from what stops an account.
+LEAST_CHOICE, MOST_CHOICE, STEP = 10, 100, 10
 WITHIN = 3600  # seconds
 
 
@@ -45,6 +49,7 @@ class Fetcher:
     ):
         self._ytdlp, self._account, self._clock = ytdlp, account, clock
         self.uses_account = True  # the person's switch
+        self.most = MOST  # and their slider
         self._one_at_a_time = threading.Lock()
         self._used: deque[float] = deque()  # when the account was used in the last hour
 
@@ -56,7 +61,7 @@ class Fetcher:
         cancel: threading.Event | None = None,
         *,
         many: bool = False,
-        **how: bool,
+        **how: Any,
     ) -> Path:
         """Like `YtDlp.download_audio`. `many`: the song is one of a long list."""
         try:
@@ -107,14 +112,34 @@ class Fetcher:
         now = self._clock()
         while self._used and now - self._used[0] >= WITHIN:
             self._used.popleft()
-        if len(self._used) >= MOST:
-            minutes = max(1, round((WITHIN - (now - self._used[0])) / 60))
+        if (used := len(self._used)) >= self.most:
+            free = self._used[used - self.most] + WITHIN  # when enough of them are an hour ago
+            minutes = max(1, round((free - now) / 60))
             raise YtDlpError(
-                f"{why} Your account was used for {MOST} songs in the last hour, so TuneLink lets"
+                f"{why} Your account was used for {used} songs in the last hour, so TuneLink lets"
                 f" it rest. Try again in {minutes} minute{'s' if minutes > 1 else ''}.",
                 refused=True,
             )
         self._used.append(now)
+
+
+def checked_most(value: object) -> int:
+    """A stored choice, kept within what can be chosen."""
+    if type(value) is not int:
+        return MOST
+    return max(LEAST_CHOICE, min(MOST_CHOICE, value))
+
+
+def risk_text(most: int) -> str:
+    """What the slider's position means for the account. The phone's Settings say the same."""
+    if most <= MOST:
+        return "The lowest risk of these, but not zero. 30 is enough to listen without a break."
+    if most <= 60:
+        return "A higher risk. This is more than anyone listens to, so it can look like a program."
+    return (
+        "The highest risk: YouTube may block your account, for a while or for good. Choose this"
+        " only with an account that you can do without."
+    )
 
 
 def _empty(folder: Path) -> None:

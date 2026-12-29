@@ -12,12 +12,12 @@ from typing import Any
 
 from tunelink.core.model import Track
 
-from .service import Source, track_from_music
-from .ytdlp import YtDlp, track_from_entry
+from .service import Source, pasted_playlist, track_from_music
+from .ytdlp import YtDlp, YtDlpError, track_from_entry
 
 log = logging.getLogger(__name__)
 
-MAX_PAGE_TRACKS = 200
+MAX_PAGE_TRACKS = 1000
 
 
 class Kind(Enum):
@@ -79,7 +79,10 @@ class Catalog:
         self._ytdlp.stop()
 
     def search(self, query: str) -> list[Shelf]:
-        """Artists, albums and playlists for these words. Songs come from MediaService."""
+        """Artists, albums and playlists for these words, or the playlist whose address this is.
+        Songs come from MediaService."""
+        if pasted := pasted_playlist(query):
+            return [Shelf("Playlists", (self._pasted(*pasted),))]
         found: dict[Kind, list[Card]] = {Kind.ARTIST: [], Kind.ALBUM: [], Kind.PLAYLIST: []}
         for r in self._music.search(query):
             card = card_from_music(r)
@@ -87,14 +90,29 @@ class Catalog:
                 found[card.kind].append(card)
         return _shelves((f"{kind.value}s", cards) for kind, cards in found.items())
 
+    def _pasted(self, id: str, source: Source) -> Card:
+        try:
+            if source is Source.YOUTUBE_MUSIC:
+                p = self._music.get_playlist(id, limit=1)
+                author, picture = (p.get("author") or {}).get("name"), _picture(p)
+            else:
+                p = self._ytdlp.flat_page(_playlist_url(id), 1)
+                author, picture = p.get("channel") or p.get("uploader"), _picture(p)
+        except Exception as e:  # ytmusicapi has no error of its own for a private one
+            log.warning("a pasted playlist can't be read: %s", type(e).__name__)
+            raise YtDlpError(
+                "This playlist can't be opened. It has to be public or unlisted. If it is, check"
+                " your internet connection and try again."
+            ) from None
+        return Card(Kind.PLAYLIST, id, p.get("title") or "Playlist", author or "", picture, source)
+
     def open(self, card: Card) -> Page:
         if card.kind is Kind.ARTIST:
             return self._artist(card)
         if card.kind is Kind.ALBUM:
             return self._album(card)
         if card.source is Source.YOUTUBE:
-            url = f"https://www.youtube.com/playlist?list={card.id}"
-            entries = self._ytdlp.flat_list(url, MAX_PAGE_TRACKS)
+            entries = self._ytdlp.flat_list(_playlist_url(card.id), MAX_PAGE_TRACKS)
             tracks = tuple(t for t in map(track_from_entry, entries) if t)
             return Page(card.title, card.subtitle, card.thumbnail_url, tracks)
         p = self._music.get_playlist(card.id, limit=MAX_PAGE_TRACKS)
@@ -158,6 +176,10 @@ class Catalog:
                     cards.setdefault(c.id, c)
         popular = tracks_from_music((a.get("songs") or {}).get("results"), artist=name)
         return list(cards.values()), popular, unread
+
+
+def _playlist_url(id: str) -> str:
+    return f"https://www.youtube.com/playlist?list={id}"
 
 
 _ARTIST_ROWS = {

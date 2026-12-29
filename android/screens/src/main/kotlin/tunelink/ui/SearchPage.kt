@@ -62,6 +62,7 @@ class SearchState {
     var only by mutableStateOf<Source?>(null)
     val songs = mutableStateMapOf<Source, List<Track>>()
     var shelves by mutableStateOf<List<Shelf>>(emptyList())
+    var shelfProblem by mutableStateOf<String?>(null)
     val problems = mutableStateMapOf<Source, String>()
     var isBusy by mutableStateOf(false)
     var list by mutableStateOf(LazyListState())
@@ -76,6 +77,7 @@ class SearchState {
         songs.clear()
         problems.clear()
         shelves = emptyList()
+        shelfProblem = null
         list = LazyListState()
         isBusy = true
         job = app.scope.launch {
@@ -90,8 +92,8 @@ class SearchState {
             } + launch {
                 try {
                     shelves = app.youtube.shelves(query)
-                } catch (_: MediaFailed) {
-                    // The songs matter more, and say it if YouTube can't be reached.
+                } catch (e: MediaFailed) {
+                    shelfProblem = e.message // the songs matter more, so it only shows when there are none
                 }
             }
             parts.forEach { it.join() }
@@ -125,6 +127,10 @@ fun SearchPage(app: App, nav: Nav) {
                     item { CardRow(shelf.cards) { nav.open(Route.CardPage(it, own = false)) } }
                 }
             }
+            val problem = s.shelfProblem
+            if (problem != null && s.only != Source.YOUTUBE && s.problems.isEmpty() && s.songs.values.all { it.isEmpty() }) {
+                item { Message("That didn't work", problem) }
+            }
             if (s.only != Source.YOUTUBE_MUSIC) results(app, facts, "Videos", s, Source.YOUTUBE)
             if (s.isBusy) item { Loading() }
             item { Spacer(Modifier.height(24.dp)) }
@@ -136,10 +142,16 @@ fun SearchPage(app: App, nav: Nav) {
 private fun RecentSearches(app: App, onChoose: (String) -> Unit) {
     val searches by app.searches.collectAsState()
     if (searches.isEmpty()) {
-        Message("Find music", "Songs, artists, albums and playlists from YouTube Music, and videos from YouTube.")
+        Message("Find music", "Songs, artists, albums and playlists from YouTube Music, and videos from YouTube. Or paste the link of a public playlist.")
         return
     }
     LazyColumn {
+        item {
+            Text(
+                "You can also paste the link of a public playlist.", Modifier.padding(horizontal = room.margin),
+                style = MaterialTheme.typography.bodySmall, color = look.muted,
+            )
+        }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Heading("Recent searches", Modifier.weight(1f))
@@ -167,6 +179,8 @@ private fun LazyListScope.results(app: App, facts: SongFacts, title: String, s: 
     if (problem != null) {
         item { Message("${source.label} didn't answer", problem) { SideButton("Try again", null) { s.search(app) } } }
     } else if (all != null) {
+        val hasOther = s.only != Source.YOUTUBE && (s.shelves.isNotEmpty() || s.shelfProblem != null)
+        if (all.isEmpty() && hasOther) return // such as the playlist whose link was pasted
         item { Heading(title) }
         if (all.isEmpty()) item { Message("Nothing found", "Try other words.") }
         val shown = if (s.only == null) all.take(6) else all

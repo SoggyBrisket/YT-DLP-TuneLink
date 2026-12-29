@@ -104,6 +104,32 @@ class DevicesTest {
         waitFor("a change over there") { device().files.size == 2 }
     }
 
+    @Test fun `the PC app copies songs saved here by itself`() {
+        fun save(n: Int, size: Int) {
+            store.addTrack(song(n))
+            val file = File(folder.toFile(), "incoming").apply { writeBytes(ByteArray(size) { (it * n).toByte() }) }
+            audio.adopt(song(n).id, file, "audio/mp4")
+        }
+        port = ((pc.call("start_app", "root" to folder.toString()) as Map<*, *>)["port"] as Long).toInt()
+        save(1, 5_000_000)
+        save(2, 1000)
+        store.removeTrack(song(2).id) // its audio stays on the phone, and only there
+        val code = PairingCode.parse(pc.call("app_offer") as String)
+        runBlocking { devices.pair(code, code.bluetoothAddress!!) }
+        waitFor("the song") { pc.call("app_has") == listOf(song(1).id) }
+
+        sockets.last().close()
+        waitFor("lost") { !device().isConnected }
+        save(3, 5_000_000)
+        devices.connectNow()
+        waitFor("the song saved while apart") { pc.call("app_has") == listOf(song(1).id, song(3).id) }
+
+        save(4, 1000)
+        devices.extrasFound() // what the app does when a download is finished
+        waitFor("the song saved while connected") { (pc.call("app_has") as List<*>).size == 3 }
+        assertEquals(setOf(song(1).id, song(3).id, song(4).id), store.tracks().map { it.id }.toSet())
+    }
+
     @Test fun `covers and lyrics follow a sync, and the PC hears of what is found here`() {
         store.addTrack(song(1))
         store.addTrack(song(2))

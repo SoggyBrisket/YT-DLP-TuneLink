@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import random
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -19,8 +21,13 @@ from tunelink.media.service import SUFFIX_BY_MIME, MediaFolder
 
 from .devices_stream import RemoteAudio, RemoteDevice
 
+log = logging.getLogger(__name__)
+
 RESTART_AFTER_MS = 3000  # "previous" starts the song again once it has played this long
 MAX_HISTORY = 200
+# When a song has played this long, or half of it, the next one is got ready. YouTube can hold a
+# song back for 40 seconds, and who listens this long mostly goes on listening.
+AHEAD_AFTER_MS = 20_000
 MAX_FAILED = 3  # after as many failures in a row the queue stops: probably the internet is gone
 
 _State = QMediaPlayer.PlaybackState
@@ -71,10 +78,14 @@ class Player(QObject):
         self._at = -1  # in _songs
         self._extra: list[Track] = []  # put in the queue by hand; these go first
         self._history: list[tuple[Track, int]] = []
-        self._asked_ahead: str | None = None
+        self._asked_ahead: str | None = None  # the song that was got ready to follow
+        self._look_ahead = True  # what follows isn't known yet, or may have changed
+        self._drawn: Track | None = None  # by smart shuffle, to follow this song
+        self._asked_at: float | None = None  # when this song was asked for, until it sounds
         self._chosen = False  # the person picked this song, so the queue doesn't leave it
         self._failed: list[str] = []  # songs the queue passed since one last played
 
+        self.queue_changed.connect(self._look_again)
         self._audio = QAudioOutput(self)
         self._media_player = QMediaPlayer(self)
         self._media_player.setAudioOutput(self._audio)
@@ -111,12 +122,14 @@ class Player(QObject):
     def play(self, songs: list[Track], at: int, origin: Origin) -> None:
         """Play this song, then the ones after it. Ends smart shuffle."""
         self._songs, self.origin, self.shuffling = list(songs), origin, False
+        self._drawn = None
         self._start(self._songs[at], at, chosen=True)
         self.queue_changed.emit()
 
     def shuffle(self, origin: Origin) -> bool:
         """Play a song drawn by chance from there, and go on like that."""
         self._songs, self.origin, self._at = origin.songs(), origin, -1
+        self._drawn = None
         self._failed.clear()
         self.shuffling = self._draw()
         self.queue_changed.emit()
@@ -126,6 +139,7 @@ class Player(QObject):
     def set_shuffling(self, on: bool) -> None:
         """From the next song on. The one that plays carries on."""
         self.shuffling = on and self.origin is not None
+        self._drawn = None
         if not self.shuffling and self.track:
             ids = [t.id for t in self._songs]
             self._at = ids.index(self.track.id) if self.track.id in ids else self._at
@@ -213,15 +227,21 @@ class Player(QObject):
             return False
         return self.is_ready(track) or (self.fetches and track.video_id is not None)
 
-    def _draw(self) -> bool:
+    def _candidates(self) -> dict[str, Track]:
+        """What smart shuffle can draw from."""
         songs = {t.id: t for t in self.origin.songs()}
-        ready = {
+        return {
             id: t for id, t in songs.items()
             if self._can_play(t) and (self.origin.online or self.is_ready(t))
         }  # fmt: skip
-        votes = self._store.scores()
-        scores = {id: votes.get(id, 0) for id in ready}
-        id = score.pick(scores, self.played, random.random())
+
+    def _draw(self) -> bool:
+        ready, votes = self._candidates(), self._store.scores()
+        ahead, self._drawn = self._drawn, None
+        if ahead and ahead.id in ready and votes.get(ahead.id, 0) > score.LOWEST:
+            id = ahead.id
+        else:
+            id = self._pick(ready, votes)
         if id is None and self._failed:
             return True  # gone() has said why it is silent
         if id is None:
@@ -234,6 +254,10 @@ class Player(QObject):
         self._start(ready[id], ids.index(id) if id in ids else self._at)
         return True
 
+    def _pick(self, ready: dict[str, Track], votes: dict[str, int]) -> str | None:
+        scores = {id: votes.get(id, 0) for id in ready}
+        return score.pick(scores, self.played, random.random())
+
     # --- playing --------------------------------------------------------------------
 
     def _start(self, track: Track, at: int, remember: bool = True, chosen: bool = False) -> None:
@@ -242,7 +266,9 @@ class Player(QObject):
         self._chosen = chosen
         if chosen:
             self._failed.clear()
-        self._at, self._asked_ahead = at, None
+        if self.track is None or self.track.id != track.id or not self.loading:
+            self._asked_at = time.monotonic()
+        self._at, self._asked_ahead, self._look_ahead = at, None, True
         self.track = track
         if self._resume and self._resume[0] != track.id:
             self._resume = None
@@ -348,21 +374,46 @@ class Player(QObject):
 
     def _on_position(self, ms: int) -> None:
         self._report()
-        # Halfway, get the next song ready, so there is no silence between them. Only one song is
-        # fetched at a time, so this one has to be here first.
-        ready = self._stream is None or self._stream.audio.is_complete
-        if self._asked_ahead is None and ready and ms > self._media_player.duration() / 2 > 0:
-            self._asked_ahead = ""
-            if self.fetches and self.repeat is not Repeat.ONE:
-                if self._extra:
-                    after = self._extra[0]
-                elif self.shuffling or (at := self._following()) is None:
-                    return
-                else:
-                    after = self._songs[at]
-                if after.video_id and not self.is_ready(after):
-                    self._asked_ahead = after.id
-                    self.wanted.emit(after)
+        if ms > 0 and self._asked_at is not None:
+            log.info(
+                "a song sounds %.1f s after it was asked for", time.monotonic() - self._asked_at
+            )
+            self._asked_at = None
+        # So that there is no silence between them. Only one song is fetched at a time, so this one
+        # has to be here first.
+        here = self._stream is None or self._stream.audio.is_complete
+        if (
+            self._look_ahead
+            and here
+            and ms > min(AHEAD_AFTER_MS, self._media_player.duration() / 2)
+        ):
+            if self._media_player.duration() > 0:
+                self._look_ahead = False
+                self._get_next_ready()
+
+    def _look_again(self) -> None:
+        self._look_ahead = True
+
+    def _get_next_ready(self) -> None:
+        if not self.fetches or self.repeat is Repeat.ONE:
+            return
+        if self._extra:
+            after = self._extra[0]
+        elif self.shuffling:
+            ready = self._candidates()
+            if self._drawn is None or self._drawn.id not in ready:
+                self._drawn = ready.get(self._pick(ready, self._store.scores()))
+            after = self._drawn
+        else:
+            at = self._following()
+            after = None if at is None else self._songs[at]
+        id = after and after.id
+        if id == self._asked_ahead:
+            return
+        self._asked_ahead = id
+        self.changed.emit()  # stops one that was asked for before, and doesn't follow any more
+        if after and after.video_id and not self.is_ready(after):
+            self.wanted.emit(after)
 
     def _on_status(self, status: _Status) -> None:
         if self.track is None:

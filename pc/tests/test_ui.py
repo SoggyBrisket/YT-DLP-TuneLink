@@ -60,7 +60,7 @@ class FakeService(MediaService):
         source.write_bytes(b"not really audio")
         return self._media.adopt(track.id, source, "audio/mp4")
 
-    def fetch_to_play(self, track, folder, on_progress, cancel):
+    def fetch_to_play(self, track, folder, on_progress, cancel, on_wait):
         self.fetched = [*getattr(self, "fetched", []), track.id]
         if self.error:
             raise self.error
@@ -663,6 +663,31 @@ def test_the_choices_about_account_and_pictures_are_kept(app, window):
     assert window.app.art._disk.maximumCacheSize() > 10**15
 
 
+def test_the_slider_for_songs_with_the_account(app, window):
+    window.app.account.state = "signed_in"
+    window.open(Route("settings"))
+    page = window.page
+    assert page.most.value() == 30 and "30 songs an hour" in page.most_text.text()
+    low = page.most_risk.text()
+    page.most.setValue(97)  # a click can land between two steps
+    assert page.most.value() == window.app.service.fetcher.most == 100
+    assert window.app.store.setting("account_songs_an_hour") == 100
+    assert "highest risk" in page.most_risk.text() != low
+    page.for_songs.click()
+    assert not page.most.isEnabled()
+
+
+def test_download_all_of_a_playlist_waits_in_the_queue(app, window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window.app, "download_in_turn", asked.append)
+    window.app.open("card", Card(Kind.PLAYLIST, "PLabcdefghij_1", "Road songs"))
+    page = window.page
+    wait_for(app, lambda: page.tracks)
+    assert page.get_all.isEnabled()
+    page.get_all.click()
+    assert asked == [page.tracks]
+
+
 def test_a_song_that_is_played_does_not_wait_in_the_queue(app, window):
     downloads = window.app.downloads
     window.app.download([other(n) for n in range(5)])  # rests for seconds after the first
@@ -946,6 +971,85 @@ def test_a_mix_from_youtube_can_be_shuffled_before_it_is_downloaded(app, window)
     wait_for(app, lambda: window.page.tracks)
     window.page.shuffle.click()
     wait_for(app, lambda: window.app.player.played)
+
+
+def listen(player, monkeypatch, ms, length=200_000):
+    """As if the song had played for so long."""
+    monkeypatch.setattr(player._media_player, "duration", lambda: length)
+    player._on_position(ms)
+
+
+def test_the_next_song_is_got_ready_early(app, window, monkeypatch):
+    songs, player, service = [other(n) for n in range(4)], window.app.player, window.app.service
+    window.app.play_all(songs, 0, Origin("x"))
+    wait_for(app, lambda: player.played)
+    listen(player, monkeypatch, 19_000)
+    app.processEvents()
+    assert service.fetched == [songs[0].id]
+    listen(player, monkeypatch, 21_000)
+    wait_for(app, lambda: player.is_ready(songs[1]))
+    window.app.player.add_next([songs[3]])  # now another one follows
+    listen(player, monkeypatch, 22_000)
+    wait_for(app, lambda: player.is_ready(songs[3]))
+    listen(player, monkeypatch, 23_000)
+    assert service.fetched == [songs[0].id, songs[1].id, songs[3].id]
+    player._on_status(END)
+    assert player.track == songs[3] and not player.loading
+
+
+def test_a_short_song_gets_the_next_one_ready_halfway(app, window, monkeypatch):
+    songs, player = [other(n) for n in range(2)], window.app.player
+    window.app.play_all(songs, 0, Origin("x"))
+    wait_for(app, lambda: player.played)
+    listen(player, monkeypatch, 9_000, 20_000)
+    assert not player._asked_ahead
+    listen(player, monkeypatch, 11_000, 20_000)
+    assert player._asked_ahead == songs[1].id
+
+
+def test_shuffle_draws_and_gets_the_next_song_ready(app, window, monkeypatch):
+    songs, player, service = [other(n) for n in range(9)], window.app.player, window.app.service
+    player.shuffle(Origin("x", songs=lambda: songs, online=True))
+    wait_for(app, lambda: player.played)
+    listen(player, monkeypatch, 21_000)
+    wait_for(app, lambda: len(service.fetched) == 2 and player.is_ready(player._drawn))
+    drawn = player._drawn
+    assert drawn != player.track
+    player.add_last([])  # changes nothing
+    listen(player, monkeypatch, 22_000)
+    player._on_status(END)
+    assert player.track == drawn and not player.loading and player.shuffling
+    assert len(service.fetched) == 2 and player._drawn is None
+
+
+def test_a_drawn_song_that_has_left_is_not_played(app, window, monkeypatch):
+    songs, player = [other(n) for n in range(9)], window.app.player
+    player.shuffle(Origin("x", songs=lambda: songs, online=True))
+    wait_for(app, lambda: player.played)
+    listen(player, monkeypatch, 21_000)
+    drawn = player._drawn
+    songs.remove(drawn)
+    player.next()
+    assert player.track != drawn
+
+
+def test_the_bar_shows_how_long_youtube_holds_a_song_back(app, window):
+    go_on = threading.Event()
+    real = window.app.played._fetch
+
+    def held(track, folder, on_progress, cancel, on_wait):
+        on_wait(12)
+        go_on.wait(5)
+        return real(track, folder, on_progress, cancel, on_wait)
+
+    window.app.played._fetch = held
+    window.app.play_all([other(1)], 0, Origin("x"))
+    wait_for(app, lambda: "Starts in 12 s" in window.player_bar.artist.text())
+    assert window.app.player.loading
+    wait_for(app, lambda: "Starts in 11 s" in window.player_bar.artist.text())
+    go_on.set()
+    wait_for(app, lambda: not window.app.player.loading)
+    assert window.player_bar.artist.text() == "Somebody"
 
 
 # --- the window ---------------------------------------------------------------------

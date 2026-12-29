@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from tunelink.media.account import AccountError, SignInCancelled, firefox_available
-from tunelink.media.fetch import MOST
+from tunelink.media.fetch import LEAST_CHOICE, MOST_CHOICE, STEP, risk_text
 from tunelink.media.played import KEEP
 
 from .art import DISK_BYTES, NO_LIMIT
@@ -29,11 +29,16 @@ from .cards import Switch, label
 from .controller import Controller, songs
 from .icons import draw
 from .pages import Button, Choice, ScrollPage, empty
+from .playerbar import LineSlider
 from .theme import BY_ID, SYSTEM, THEMES, Theme, look
 from .updates import UpdatePart, Updates
 
 _CHECK_SECONDS = 45  # YouTube normally answers in two or three
 
+RISK = (
+    "Using an account with an app like this is a risk. YouTube can block it, for a while or for"
+    " good, and every song that is fetched with it adds to that."
+)
 PICTURE_SPACE = (
     ("250 MB", 250 * 10**6),
     ("1 GB", DISK_BYTES),
@@ -119,6 +124,13 @@ class ThemeButton(QAbstractButton):
         p.drawEllipse(QRectF(x + 23, y + 69, 11, 11))
 
 
+class _Slider(LineSlider):
+    shows_knob = True
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()  # it scrolls the page, and must not raise the limit on the way
+
+
 class SettingsPage(ScrollPage):
     def __init__(self, app: Controller, updates: Updates):
         super().__init__(app)
@@ -127,6 +139,7 @@ class SettingsPage(ScrollPage):
         self._themes()
         self._account_part()
         self._playback()
+        self._devices()
         self._storage()
         about = self._part("About")
         about.addWidget(UpdatePart(updates))
@@ -210,6 +223,7 @@ class SettingsPage(ScrollPage):
             )
             add(label(text, "muted", wrap=True))
             self._song_switch()
+            self._public_tip()
             add(Button("Sign out", self._sign_out), 0, Qt.AlignmentFlag.AlignLeft)
             return
         if account.state == "expired":
@@ -218,10 +232,10 @@ class SettingsPage(ScrollPage):
             text = (
                 "Sign in to see your own mixes and playlists. This is optional. TuneLink only reads"
                 " your account, and uses it for a song only if YouTube won't give it to you without"
-                " a sign-in. There is still a risk: YouTube can block accounts that are used with"
-                " apps like this, temporarily or permanently."
+                " a sign-in."
             )
             add(label(text, wrap=True))
+        add(label(RISK, "strong", wrap=True))
         self.problem = label(problem, "strong", wrap=True)
         self.problem.setVisible(bool(problem))
         add(self.problem)
@@ -246,6 +260,7 @@ class SettingsPage(ScrollPage):
             " Google may email you about a new sign-in on Windows. That is this one."
         )
         add(label(text, "muted", wrap=True))
+        self._public_tip()
 
     def _song_switch(self) -> None:
         fetcher = self.app.service.fetcher
@@ -255,14 +270,53 @@ class SettingsPage(ScrollPage):
         self._account.addWidget(self.for_songs)
         text = (
             "YouTube refuses some songs without a sign-in. TuneLink then asks once more with your"
-            f" account, for that song only, at most {MOST} times an hour. It never does this for"
-            " many songs at once. Each time adds a little to the risk that YouTube blocks your"
-            " account. When it's off, those songs can't be played or downloaded."
+            " account, for that song only, and never for many songs at once. When it's off, those"
+            " songs can't be played or downloaded."
         )
         self._account.addWidget(label(text, "muted", wrap=True))
+        self._account.addWidget(label(RISK, "strong", wrap=True))
+        self.most = _Slider("Songs an hour with my account")
+        self.most.setRange(LEAST_CHOICE, MOST_CHOICE)
+        self.most.setSingleStep(STEP)
+        self.most.setPageStep(STEP)
+        self.most.setValue(fetcher.most)
+        self.most.setMaximumWidth(420)
+        self.most.setEnabled(fetcher.uses_account)
+        self.most.valueChanged.connect(self._set_most)
+        self.most_text = label("", wrap=True)
+        self.most_risk = label("", "muted", wrap=True)
+        for w in (self.most_text, self.most, self.most_risk):
+            self._account.addWidget(w)
+        self._show_most()
+
+    def _show_most(self) -> None:
+        most = self.app.service.fetcher.most
+        self.most_text.setText(f"At most {most} songs an hour with your account")
+        self.most_risk.setText(risk_text(most))
+
+    def _set_most(self, value: int) -> None:
+        most = round(value / STEP) * STEP
+        if most != value:
+            self.most.setValue(most)  # comes back here
+            return
+        self.app.service.fetcher.most = most
+        self.app.store.set_setting("account_songs_an_hour", most)
+        self._show_most()
+
+    def _public_tip(self) -> None:
+        self._account.addWidget(label("Better: gather music from public playlists", "strong"))
+        text = (
+            "Search for a playlist, or paste its link into the search box, then press Download all."
+            " TuneLink reads public playlists without your account, and never uses it for many"
+            " songs at once. Your own playlist works too once it is public or unlisted on YouTube."
+        )
+        self._account.addWidget(label(text, "muted", wrap=True))
+        find = Button("Find a public playlist", lambda: self.app.open("search"))
+        self._account.addWidget(find, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _set_for_songs(self, on: bool) -> None:
         self.app.service.fetcher.uses_account = on
+        self.most.setEnabled(on)
         self.app.store.set_setting("account_downloads", on)
 
     def _with_window(self) -> None:
@@ -354,6 +408,20 @@ class SettingsPage(ScrollPage):
         self.app.player.fetches = on
         self.app.store.set_setting("fetch", on)
         self.app.player.queue_changed.emit()
+
+    def _devices(self) -> None:
+        part = self._part("Devices")
+        manager = self.app.manager
+        self.copies = Switch("Copy songs saved on your phone to this PC")
+        self.copies.setChecked(manager.copies_saved)
+        self.copies.toggled.connect(manager.set_copies_saved)
+        part.addWidget(self.copies)
+        text = (
+            "This happens by itself while the phone is connected. Songs you only played aren't"
+            " copied. Many songs at once can take hours over Bluetooth. When it's off, you can"
+            " still copy songs from the Devices page."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
 
     def _storage(self) -> None:
         part = self._part("Storage")

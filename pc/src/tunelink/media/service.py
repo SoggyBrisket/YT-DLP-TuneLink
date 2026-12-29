@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -12,7 +13,7 @@ from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from tunelink.core.model import LocalFile, Track, youtube_track_id
 from tunelink.core.store import Store
@@ -23,7 +24,7 @@ from .fetch import Fetcher
 from .finder import Found
 from .played import PlayedSongs
 from .tags import write_tags
-from .ytdlp import Progress, YtDlp, track_from_entry
+from .ytdlp import Progress, Waits, YtDlp, track_from_entry
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,27 @@ SUFFIX_BY_MIME = {"audio/ogg": ".ogg"} | {
 class Source(Enum):
     YOUTUBE = "YouTube"
     YOUTUBE_MUSIC = "YouTube Music"
+
+
+# Lists that anyone can be given. Liked songs, Watch later and personal mixes have other names.
+_PUBLIC_LIST = re.compile(r"(?:PL|UU|FL|OLAK5uy_|RDCLAK)[A-Za-z0-9_-]{10,}")
+
+
+def pasted_playlist(text: str) -> tuple[str, Source] | None:
+    """The playlist that a YouTube address leads to, if the text is one."""
+    if " " in text.strip() or "list=" not in text:
+        return None
+    try:
+        url = urlsplit(text.strip() if "://" in text else f"https://{text.strip()}")
+    except ValueError:
+        return None
+    host = (url.hostname or "").removeprefix("www.").removeprefix("m.")
+    id = parse_qs(url.query).get("list", [""])[0]
+    if host not in ("youtube.com", "music.youtube.com", "youtu.be"):
+        return None
+    if not _PUBLIC_LIST.fullmatch(id):
+        return None
+    return id, Source.YOUTUBE_MUSIC if host.startswith("music.") else Source.YOUTUBE
 
 
 class MediaFolder:
@@ -110,8 +132,8 @@ class MediaService:
 
     def search(self, query: str, source: Source, limit: int = 20) -> list[Track]:
         query = query.strip()
-        if not query:
-            return []
+        if not query or pasted_playlist(query):
+            return []  # `Catalog.search` finds the playlist
         if source is Source.YOUTUBE:
             return self._ytdlp.search(query, limit)
         try:
@@ -133,11 +155,16 @@ class MediaService:
         return [t for t in map(track_from_music, found[:limit]) if t]
 
     def fetch_to_play(
-        self, track: Track, folder: Path, on_progress: Progress, cancel: threading.Event
+        self,
+        track: Track,
+        folder: Path,
+        on_progress: Progress,
+        cancel: threading.Event,
+        on_wait: Waits,
     ) -> Path:
         """For `played`, which keeps the file for a while. Asks YouTube by the same rules."""
         return self.fetcher.download_audio(
-            watch_url(track.video_id), folder, on_progress, cancel, live=True
+            watch_url(track.video_id), folder, on_progress, cancel, live=True, on_wait=on_wait
         )
 
     def download(

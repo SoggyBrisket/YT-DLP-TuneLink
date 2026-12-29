@@ -21,7 +21,7 @@ from pathlib import Path
 
 from tunelink.core.model import Track
 
-from .ytdlp import Cancelled, Progress
+from .ytdlp import Cancelled, Progress, Waits
 
 log = logging.getLogger(__name__)
 
@@ -29,9 +29,9 @@ KEEP = 15
 START_BYTES = 192 * 1024  # about 12 seconds of music. With as much, it starts to play
 _LOOK_SECONDS = 0.1  # how often to look whether the file has grown
 
-# track, an empty folder, progress, cancel. Writes "audio.<type>" there from its start to its end,
-# and tells its full size only if that is certain.
-Fetch = Callable[[Track, Path, Progress, threading.Event], Path]
+# track, an empty folder, progress, cancel, waits. Writes "audio.<type>" there from its start to its
+# end, and tells its full size only if that is certain.
+Fetch = Callable[[Track, Path, Progress, threading.Event, Waits], Path]
 
 
 class Copy:
@@ -43,6 +43,8 @@ class Copy:
         self.size = path.stat().st_size if path else None
         self.error: Exception | None = None
         self.arrived = 0
+        self.wanted_at = time.monotonic()
+        self.held_until: float | None = None  # YouTube gives nothing before that
         self.changed = threading.Condition()
         self.cancel = threading.Event()
         self.savers = 0  # who wait for it to save it, so it isn't stopped or thrown away
@@ -56,6 +58,11 @@ class Copy:
         if self.error or self.path is None:
             return False
         return self.done or (self.size is not None and self.arrived >= min(START_BYTES, self.size))
+
+    @property
+    def held_for(self) -> float:
+        """Seconds until YouTube starts to give the song, as far as it has told."""
+        return max(0.0, (self.held_until or 0) - time.monotonic())
 
     def wait(self, on_progress: Progress | None, cancel: threading.Event | None) -> None:
         """Until it is all here."""
@@ -130,7 +137,8 @@ class Reading:
 
 class PlayedSongs:
     def __init__(self, root: Path, fetch: Fetch):
-        # A copy can be played now, is complete, or failed. Its track id, on any thread.
+        # A copy can be played now, is complete, failed, or YouTube holds it back for a while. Its
+        # track id, on any thread.
         self.on_change: Callable[[str], None] = lambda track_id: None
         self._root, self._fetch = root, fetch
         self._lock = threading.RLock()
@@ -236,8 +244,14 @@ class PlayedSongs:
     def _run(self, copy: Copy) -> None:
         try:
             self._wait_for_turn(copy)
+            if (waited := time.monotonic() - copy.wanted_at) >= 0.5:
+                log.info("a song waited %.1f s for the one before it", waited)
             path = self._fetch(
-                copy.track, copy.folder, lambda *n: self._progress(copy, *n), copy.cancel
+                copy.track,
+                copy.folder,
+                lambda *n: self._progress(copy, *n),
+                copy.cancel,
+                lambda seconds: self._held(copy, seconds),
             )
             size = path.stat().st_size
             with self._lock:
@@ -275,6 +289,10 @@ class PlayedSongs:
                 if not self._ending and not any(c.is_arriving and not c.savers for c in before):
                     return
                 self._turn.wait(0.2)
+
+    def _held(self, copy: Copy, seconds: float) -> None:
+        copy.update(held_until=time.monotonic() + seconds)
+        self._tell(copy)
 
     def _progress(self, copy: Copy, done: int, total: int | None) -> None:
         could = copy.can_play

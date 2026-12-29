@@ -323,6 +323,7 @@ class _Card(QFrame):
         self.copy = QPushButton()
         self.copy.clicked.connect(lambda: manager.copy_missing(self._key))
         self.stop = QPushButton("Stop copying")
+        self.stop.setToolTip("Nothing more is copied by itself until the device connects again")
         self.stop.clicked.connect(lambda: manager.cancel_copy(self._key))
         self.unpair = QPushButton("Unpair…")
         self.unpair.clicked.connect(self._unpair)

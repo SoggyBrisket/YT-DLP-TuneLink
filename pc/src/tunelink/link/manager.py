@@ -33,7 +33,9 @@ HANDSHAKE_LIMIT_SECONDS = 25  # for all of it; the handshake's own timeout is pe
 CHECK_SECONDS = 1.0  # how often to look for changes made on this device
 QUIET_SECONDS = 60.0  # how long the device may wait to hear about covers and lyrics found here
 RETRY_SECONDS = 30.0  # after an unexpected error while syncing
-WIFI = "wifi"  # name of the setting
+PLAYING_SECONDS = 3.0  # an automatic copy waits until a device has asked for no music this long
+WIFI = "wifi"  # names of settings
+COPY_SAVED = "copy_saved"
 
 
 class Listener(Protocol):
@@ -180,6 +182,19 @@ class LinkManager:
             self._wifi.set_enabled(on)
         self._changed()
 
+    @property
+    def copies_saved(self) -> bool:
+        """Whether songs saved on a device are copied here by themselves. On at first."""
+        return self._store.setting(COPY_SAVED) is not False
+
+    def set_copies_saved(self, on: bool) -> None:
+        """Turning it off also ends a copy that began by itself."""
+        self._store.set_setting(COPY_SAVED, on)
+        with self._lock:
+            links = list(self._links.values())
+        for link in links:
+            link.copies_saved_changed(on)
+
     def remote_file(self, track_id: str) -> tuple[DeviceLink, LocalFile] | None:
         """Where to stream a song from, if a connected device has it."""
         with self._lock:
@@ -249,8 +264,9 @@ class LinkManager:
             link.copy_missing()
 
     def cancel_copy(self, static_key: bytes) -> None:
+        """Also keeps songs from being copied by themselves until the device connects again."""
         if link := self._link(static_key):
-            link.cancel_copy.set()
+            link.stop_copying()
 
     def _link(self, static_key: bytes) -> DeviceLink | None:
         with self._lock:
@@ -362,6 +378,9 @@ class DeviceLink:
         self._more_extras = False
         self._sync_thread = threading.Thread(target=self._sync_loop, name="sync", daemon=True)
         self._copy_thread: threading.Thread | None = None
+        self._by_hand = False  # the person asked for the copy that is running
+        self._resting = False  # nothing is copied by itself until the device connects again
+        self._tried: set[tuple[str, str]] = set()  # track and SHA-256 that came or failed
 
     @property
     def session(self) -> LinkSession | None:
@@ -377,6 +396,8 @@ class DeviceLink:
         session.on_library_changed = self.pull
         session.on_closed = lambda: self._manager._check(self)
         self._wifi.attach(session)
+        self._resting = False
+        self._tried.clear()
         self._set(peer=session.peer)
         with self._lock:
             first = self._sync_thread.ident is None
@@ -467,6 +488,7 @@ class DeviceLink:
             if session := self.session:
                 session.notify_library_changed()
             self._count_missing()
+            self._copy_saved()
 
     def _sync(self) -> None:
         session = self.session
@@ -503,6 +525,7 @@ class DeviceLink:
         )
         self._count_missing()
         self._manager._emit(Event("library"))  # which songs can be streamed may have changed
+        self._copy_saved()
         if not removals:
             self._pull_extras()
 
@@ -553,39 +576,101 @@ class DeviceLink:
     # --- copying --------------------------------------------------------------------
 
     def copy_missing(self) -> None:
-        # The state says whether a copy runs. Its thread lives on a little after it is done.
-        if self.state.copying or self._ended.is_set():
-            return
-        self.cancel_copy.clear()
-        self._set(copying=CopyState(1, max(1, self.state.missing)), problem=None)
-        self._copy_thread = threading.Thread(target=self._copy, name="copy", daemon=True)
-        self._copy_thread.start()
+        with self._lock:
+            self._by_hand, self._resting = True, False
+            self._tried.clear()
+        self._start_copy()
+
+    def stop_copying(self) -> None:
+        self._resting = True
+        self.cancel_copy.set()
+
+    def copies_saved_changed(self, on: bool) -> None:
+        if on:
+            self._resting = False
+            self._copy_saved()
+        elif not self._by_hand:
+            self.cancel_copy.set()
+
+    def _copy_saved(self) -> None:
+        """Start copying by itself, if that is wanted and there is something to copy."""
+        if not self.state.copying and self._to_copy(by_hand=False):
+            self._start_copy()
+
+    def _to_copy(self, by_hand: bool) -> list[LocalFile]:
+        if not by_hand:
+            # Not synced can mean that the person is being asked whether these songs shall go.
+            if self._resting or not self.state.synced or not self._manager.copies_saved:
+                return []
+        return [
+            f
+            for f in self._missing()
+            if (f.track_id, f.sha256) not in self._tried
+            # Its audio was here and someone deleted it: only bring it back when asked.
+            and (by_hand or self._store.file(f.track_id) is None)
+        ]
+
+    def _start_copy(self) -> None:
+        with self._lock:
+            # The state says whether a copy runs. Its thread lives on a little after it is done.
+            if self.state.copying:
+                return
+            self.cancel_copy.clear()
+            if self._ended.is_set():
+                return
+            copying = CopyState(1, max(1, self.state.missing))
+            self.state = replace(self.state, copying=copying, problem=None)
+            self._copy_thread = threading.Thread(target=self._copy, name="copy", daemon=True)
+            self._copy_thread.start()
+        self._manager._changed()
 
     def _copy(self) -> None:
         problem = None
-        files = self._missing()
+        lost = False
+        n = 0
         try:
-            for n, f in enumerate(files, 1):
+            # Looks again for every song, because some can be saved or removed meanwhile.
+            while not self.cancel_copy.is_set() and (left := self._to_copy(self._by_hand)):
+                f = left[0]
+                n += 1
                 try:
-                    self._copy_one(n, len(files), f)
+                    self._copy_one(n, n - 1 + len(left), f)
                 except (RemoteError, ProtocolError) as e:
                     log.warning("could not copy %s: %r", f.track_id, e)
                     problem = "copy"  # carry on with the others
-                if self.cancel_copy.is_set():
-                    break
+                if not self.cancel_copy.is_set():
+                    self._tried.add((f.track_id, f.sha256))
         except StreamClosed:
-            pass
+            lost = True
         except OSError as e:
             log.warning("copying stopped: %s", e)
             problem = "disk"
-        self._set(copying=None, problem=problem)
-        if not self._ended.is_set():
-            self._count_missing()
-            self._manager._emit(Event("library"))
+            self._resting = True
+        self._by_hand = False
+        # A sync that failed meanwhile has said so, and that stays on screen.
+        self._set(copying=None, problem=problem or self.state.problem)
+        if self._ended.is_set():
+            return
+        self._count_missing()
+        self._manager._emit(Event("library"))
+        if lost:
+            self.pull()  # another session may be open; the copy goes on after the sync
+        else:
+            self._copy_saved()  # a song may have come just as this ended
+
+    def _give_way(self) -> None:
+        """Wait while the device plays a song from here: both would share the radio."""
+        while not self._by_hand and not self.cancel_copy.is_set():
+            sessions = (self.session, self.bluetooth)
+            played_at = max(s.played_at for s in sessions if s)
+            if time.monotonic() - played_at >= PLAYING_SECONDS:
+                return
+            self.cancel_copy.wait(0.2)
 
     def _copy_one(self, n: int, songs: int, f: LocalFile) -> None:
         def progress(done: int, size: int) -> None:
             self._set(copying=CopyState(n, songs, done, size))
+            self._give_way()
 
         progress(0, f.size)
         while not self._manager._copying.acquire(timeout=0.2):  # another device is copying

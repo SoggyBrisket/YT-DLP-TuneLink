@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QWidget
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
+from tunelink.media.fetch import checked_most
 from tunelink.media.pages import Card, Catalog
 from tunelink.media.service import MediaFolder, MediaService, Source
 
@@ -83,6 +84,7 @@ class Controller(QObject):
         self.art = Art(media.root.parent / "pictures", self)
         limit = store.setting("picture_bytes")
         self.art.set_limit(DISK_BYTES if limit is None else limit)
+        service.fetcher.most = checked_most(store.setting("account_songs_an_hour"))
         service.fetcher.uses_account = store.setting("account_downloads") is not False
         self.extras = service.extras
         self.extras.on_found = self.extras_changed.emit  # comes from another thread
@@ -158,8 +160,10 @@ class Controller(QObject):
         copy = self.played.find(track_id)
         if copy is None:
             return
-        if not copy.error:
+        if copy.can_play:
             self.player.arrived(copy.track)
+        elif not copy.error:
+            pass  # it is held back, which the player bar shows
         elif self.player.loading or not self._is_playing(track_id):  # or the player finds out
             self._gone(copy.track, copy.error)
         self.player.changed.emit()
@@ -186,6 +190,11 @@ class Controller(QObject):
         if getattr(e, "sign_in", False):
             text = f"Couldn't get “{track.title}”: {e}"
             self.offered.emit(text, "Sign in", lambda: self.open("settings"))
+
+    def held_for(self, track: Track) -> float:
+        """Seconds until YouTube starts to give a song that is on its way."""
+        copy = self.played.find(track.id)
+        return copy.held_for if copy else 0
 
     def is_unsaved(self, track: Track) -> bool:
         """It is only here for a while, because it was played."""

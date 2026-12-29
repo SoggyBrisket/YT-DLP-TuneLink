@@ -52,8 +52,8 @@ class Downloads(
     private val restMillis: LongRange = 5000L..8000L,
     /** The turn of a song from the queue has come. */
     private val onTurn: suspend (Track) -> Unit = {},
-    /** Whether a song that isn't from the queue may use the person's account if YouTube asks for that. */
-    private val mayUseAccount: () -> Boolean = { true },
+    /** How many songs an hour may use the person's account if YouTube asks for that. Never those from the queue. */
+    private val accountLimit: () -> Int = { 30 },
     /** Songs that were just played. Saving one uses that copy. */
     private val played: PlayedSongs? = null,
     /** A song has arrived. */
@@ -189,12 +189,13 @@ class Downloads(
 
     /** With [jobs] locked. */
     private fun end(text: String) {
-        batchNow.update { it?.takeIf { b -> b.total > 0 }?.let { b -> if (b.end == null) b.copy(end = text) else b } }
         val left = waiting.keys.toSet()
         waiting.clear()
         states.update { it - left }
         queue = null
         current = null
+        // Last, so that whoever sees the end finds the rest cleared.
+        batchNow.update { it?.takeIf { b -> b.total > 0 }?.let { b -> if (b.end == null) b.copy(end = text) else b } }
     }
 
     /** What an earlier run of the app left behind. Call before the first download. */
@@ -214,7 +215,7 @@ class Downloads(
                     if (!folder.mkdirs()) throw MediaFailed("There is no room to download this song.")
                     val onProgress = { done: Long, total: Long? -> show(track.id, Download.Running(done, total)) }
                     val have = played?.copyTo(track.id, folder, onProgress)
-                    val new = youtube.download(track, folder, extras.usesLrclib, mayUseAccount(), many, have, onProgress)
+                    val new = youtube.download(track, folder, extras.usesLrclib, accountLimit(), many, have, onProgress)
                     runInterruptible(Dispatchers.IO) {
                         audio.adopt(track.id, new.file, new.mime)
                         new.extras?.let(extras::keep)
