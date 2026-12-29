@@ -1,0 +1,568 @@
+"""Keeps the links to paired devices: pairing, automatic library sync, copying and streaming.
+
+The user interface calls this from the window's thread. Slow work happens on threads owned here,
+and on_event is called from those threads, so the interface must pass it on to its own.
+Nothing here knows about Bluetooth: a Listener hands over streams, and tests use a socket pair.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Protocol
+
+from tunelink.core.model import LocalFile, Peer, Removals
+from tunelink.core.store import InvalidRecord, LargeRemoval, PullAgain, Store
+from tunelink.media.service import MediaFolder
+from tunelink.wifi import WifiLinks
+
+from . import keys
+from .pairing import PairingDesk, PairingOffer
+from .secure import HandshakeFailed, Identity
+from .session import LinkSession, ProtocolError, RemoteError, listen
+from .stream import ByteStream, StreamClosed
+
+log = logging.getLogger(__name__)
+
+MAX_HANDSHAKES = 4  # strangers in radio range can open connections, so limit the work they cause
+HANDSHAKE_LIMIT_SECONDS = 25  # for all of it; the handshake's own timeout is per read
+CHECK_SECONDS = 1.0  # how often to look for changes made on this device
+RETRY_SECONDS = 30.0  # after an unexpected error while syncing
+WIFI = "wifi"  # name of the setting
+
+
+class Listener(Protocol):
+    """What waits for devices to connect: tunelink.bluetooth.BluetoothListener, or a stand-in."""
+
+    address: str | None
+    state: Any  # an enum: STARTING, READY, OFF, UNSUPPORTED or CLOSED
+
+    def start(self) -> None: ...
+    def close(self) -> None: ...
+    def set_discoverable(self, on: bool) -> None: ...
+
+
+ListenerFactory = Callable[[Callable[[ByteStream], None], Callable[[Any], None]], Listener]
+
+
+@dataclass(frozen=True)
+class CopyState:
+    """Copying songs from a device to this one."""
+
+    song: int  # which one is being copied, from 1
+    songs: int
+    done: int = 0  # bytes of this song
+    size: int = 0
+
+
+@dataclass(frozen=True)
+class DeviceState:
+    peer: Peer
+    connected: bool = False
+    wifi: bool = False  # connected over Wi-Fi, perhaps beside Bluetooth
+    syncing: bool = False
+    synced: bool = False  # up to date since it connected
+    songs: int = 0  # audio files on the device
+    missing: int = 0  # of those, how many this device doesn't have
+    copying: CopyState | None = None
+    removals: Removals | None = None  # sync waits for an answer about these
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class Event:
+    kind: str  # "state": look at the properties again. "library": it changed. "paired": see peer
+    peer: Peer | None = None
+
+
+class _Attempt:
+    """The pairing desk as one connection sees it, to know if that connection used the code."""
+
+    def __init__(self, desk: PairingDesk):
+        self.find = desk.find
+        self._desk = desk
+        self.used_code = False
+
+    def redeem(self, token: bytes) -> bool:
+        self.used_code = self._desk.redeem(token)
+        return self.used_code
+
+
+class LinkManager:
+    def __init__(
+        self,
+        store: Store,
+        media: MediaFolder,
+        name: str,
+        key_file: Path,
+        listener: ListenerFactory,
+        desk: PairingDesk | None = None,
+    ):
+        self.on_event: Callable[[Event], None] = lambda event: None
+        self.key_problem: str | None = None
+        self._store, self._media, self._name = store, media, name
+        self._key_file = key_file
+        self._identity: Identity | None = None
+        self._desk = desk or PairingDesk()
+        self._lock = threading.Lock()  # guards _links, _stopped and which peers are paired
+        self._links: dict[bytes, DeviceLink] = {}
+        self._handshakes = threading.BoundedSemaphore(MAX_HANDSHAKES)
+        self._copying = threading.Lock()  # one copy at a time: they share the radio and the disk
+        self._stopped = False
+        self._discoverable = False
+        self._wifi: WifiLinks | None = None  # as soon as there is a key
+        self._listener = listener(self._on_connection, lambda _: self._changed())
+
+    def start(self) -> None:
+        """Call after setting on_event."""
+        try:
+            identity = keys.load_or_create(self._key_file)
+        except (keys.KeyUnavailable, OSError) as e:
+            log.warning("the device key is not available: %s", e)
+            self.key_problem = str(e)
+        else:
+            self._begin(identity)
+
+    def _begin(self, identity: Identity) -> None:
+        self._wifi = WifiLinks(
+            identity, self._store, self._media, self._name,
+            on_change=self._on_wifi_change, on_library_changed=self.sync,
+        )  # fmt: skip
+        self._wifi.set_enabled(self.wifi_enabled)
+        self._identity = identity
+        self._listener.start()
+
+    def stop(self) -> None:
+        """End everything. The store may be closed after this returns."""
+        with self._lock:
+            self._stopped = True
+            links = list(self._links.values())
+        self._desk.close()
+        self._listener.close()
+        for link in links:
+            link.end()
+            link.bluetooth.close()
+        if self._wifi:
+            self._wifi.close()
+        for link in links:
+            link.join()
+
+    # --- state, for the user interface ----------------------------------------------
+
+    @property
+    def listener_state(self) -> str:
+        return self._listener.state.name
+
+    def devices(self) -> list[DeviceState]:
+        with self._lock:
+            links = dict(self._links)
+        found = []
+        for peer in self._store.peers():
+            link = links.get(peer.static_key)
+            found.append(link.state if link else DeviceState(peer))
+        return found
+
+    @property
+    def wifi_enabled(self) -> bool:
+        return bool(self._store.setting(WIFI))
+
+    def set_wifi(self, on: bool) -> None:
+        """Whether copies may use Wi-Fi. Turning it off carries on over Bluetooth."""
+        self._store.set_setting(WIFI, on)
+        if self._wifi:
+            self._wifi.set_enabled(on)
+        self._changed()
+
+    def remote_file(self, track_id: str) -> tuple[DeviceLink, LocalFile] | None:
+        """Where to stream a song from, if a connected device has it."""
+        with self._lock:
+            links = list(self._links.values())
+        for link in links:
+            f = link.files.get(track_id)
+            if f and link.session:
+                return link, f
+        return None
+
+    # --- pairing --------------------------------------------------------------------
+
+    def show_code(self) -> PairingOffer:
+        """Start a pairing code. It ends when used, after OFFER_SECONDS, or at hide_code()."""
+        if self._identity is None:
+            raise RuntimeError("this device has no key")
+        offer = self._desk.open(self._name, self._identity.public_key, self._listener.address)
+        self._listener.set_discoverable(True)
+        self._discoverable = True
+        return offer
+
+    def hide_code(self) -> None:
+        self._desk.close()
+        if self._discoverable:
+            self._discoverable = False
+            self._listener.set_discoverable(False)
+
+    def unpair(self, static_key: bytes) -> None:
+        """Forget a device now, and tell it if it is connected."""
+        with self._lock:
+            self._store.remove_peer(static_key)
+            link = self._links.pop(static_key, None)
+        if link:
+            link.end()
+        if self._wifi:
+            self._wifi.unpair(static_key)  # tells the device over every link, and cuts them
+        self._changed()
+
+    def reset_key(self) -> None:
+        """Replace a key that can't be opened. Old pairings are useless without it."""
+        identity = keys.replace(self._key_file)
+        for peer in self._store.peers():
+            self._store.remove_peer(peer.static_key)
+        self.key_problem = None
+        self._begin(identity)
+        self._changed()
+
+    # --- sync and copy --------------------------------------------------------------
+
+    def sync(self, static_key: bytes) -> None:
+        if link := self._link(static_key):
+            link.pull()
+
+    def allow_removals(self, static_key: bytes) -> None:
+        """Yes: let the device's changes remove what DeviceState.removals lists."""
+        if link := self._link(static_key):
+            link.allow_removals()
+
+    def keep_everything(self, static_key: bytes) -> None:
+        """No: keep it all here, which also brings it back on the device."""
+        if link := self._link(static_key):
+            link.keep_everything()
+
+    def copy_missing(self, static_key: bytes) -> None:
+        """Copy every song the device has and this one lacks. Continues where it stopped."""
+        if link := self._link(static_key):
+            link.copy_missing()
+
+    def cancel_copy(self, static_key: bytes) -> None:
+        if link := self._link(static_key):
+            link.cancel_copy.set()
+
+    def _link(self, static_key: bytes) -> DeviceLink | None:
+        with self._lock:
+            return self._links.get(static_key)
+
+    # --- connections ----------------------------------------------------------------
+
+    def _on_connection(self, stream: ByteStream) -> None:
+        """Runs on the listener's thread for this connection."""
+        if self._identity is None or not self._handshakes.acquire(blocking=False):
+            stream.close()
+            return
+        attempt = _Attempt(self._desk)
+        deadline = _later(HANDSHAKE_LIMIT_SECONDS, stream.close)
+        try:
+            session = listen(stream, self._identity, self._store, self._media, self._name, attempt)
+        except HandshakeFailed as e:
+            log.info("refused a connection: %s", e)
+            return
+        finally:
+            deadline.cancel()
+            self._handshakes.release()
+
+        key = session.peer.static_key
+        with self._lock:
+            # It may have been unpaired, or the app closed, during the handshake.
+            welcome = not self._stopped and self._store.peer_by_key(key) is not None
+            old = []
+            if welcome:
+                # Any device whose key this pairing replaced is gone.
+                paired = {p.static_key for p in self._store.peers()}
+                gone = [self._links.pop(k) for k in list(self._links) if k not in paired]
+                old = [link.bluetooth for link in gone]
+                # The same device again: its Wi-Fi link lives on, or it lost Bluetooth before this
+                # side noticed. Only the key says so: the handshake proves it, while a device id
+                # is just a claim.
+                link = self._links.get(key)
+                if link:
+                    old.append(link.bluetooth)
+                    link.bluetooth = session
+                else:
+                    link = self._links[key] = DeviceLink(self, session, self._wifi)
+                link.joining += 1  # so that it isn't taken for disconnected meanwhile
+        if not welcome:
+            session.close()
+            return
+        # Without the lock, because this can close other links, and they report back here.
+        link.attach(session)
+        if self._stopped or self._store.peer_by_key(key) is None:  # since it was checked above
+            session.close()
+        session.start()
+        for other in old:
+            other.close()
+        with self._lock:
+            link.joining -= 1
+        self._check(link)
+        if attempt.used_code:
+            self._emit(Event("paired", session.peer))
+
+    def _on_wifi_change(self, static_key: bytes) -> None:
+        if link := self._link(static_key):
+            self._check(link)
+
+    def _check(self, link: DeviceLink) -> None:
+        """A session of this device opened or closed. The last one to close ends its link."""
+        with self._lock:
+            over = not link.joining and link.session is None
+            if over and self._links.get(link.key) is link:
+                del self._links[link.key]
+        if over:
+            link.end()
+            self._changed()
+        else:
+            link.moved()
+
+    def _changed(self) -> None:
+        self._emit(Event("state"))
+
+    def _emit(self, event: Event) -> None:
+        if not self._stopped:
+            self.on_event(event)
+
+
+class DeviceLink:
+    """One connected device, over Bluetooth, Wi-Fi or both: pulls its library when either side
+    changes, and copies songs. It lives until the last session with the device closes."""
+
+    def __init__(self, manager: LinkManager, session: LinkSession, wifi: WifiLinks):
+        self.key = session.peer.static_key
+        self.bluetooth = session  # the latest one, perhaps closed
+        self.joining = 0  # sessions being added; guarded by the manager's lock
+        self.state = DeviceState(session.peer, connected=True)
+        self.files: dict[str, LocalFile] = {}
+        self.cancel_copy = threading.Event()
+        self._manager = manager
+        self._wifi = wifi
+        self._store, self._media = manager._store, manager._media
+        self._ended = threading.Event()
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._pull_wanted = True
+        self._allowed: Removals | None = None
+        self._keep = False
+        # What this device's library looked like when the peer last heard.
+        self._told: Any = self._local_version()
+        self._sync_thread = threading.Thread(target=self._sync_loop, name="sync", daemon=True)
+        self._copy_thread: threading.Thread | None = None
+
+    @property
+    def session(self) -> LinkSession | None:
+        """The best open session for asking the device something, or None if there is none."""
+        return self._wifi.best(self.key)
+
+    @property
+    def peer(self) -> Peer:
+        return self.state.peer
+
+    def attach(self, session: LinkSession) -> None:
+        """Take a new Bluetooth session. The caller starts it."""
+        session.on_library_changed = self.pull
+        session.on_closed = lambda: self._manager._check(self)
+        self._wifi.attach(session)
+        self._set(peer=session.peer)
+        with self._lock:
+            first = self._sync_thread.ident is None
+            if first:
+                self._sync_thread.start()
+        if not first:
+            self.pull()
+
+    def moved(self) -> None:
+        """The device can be reached another way now, or one way fewer."""
+        self._told = None  # the last word about our library may have been lost with a session
+        self._set(wifi=self._wifi.on_wifi(self.key))
+
+    def end(self) -> None:
+        self._ended.set()
+        self.cancel_copy.set()
+        self._wake.set()
+
+    def join(self) -> None:
+        for thread in (self._sync_thread, self._copy_thread):
+            if thread and thread.ident:
+                thread.join(5)
+        self.bluetooth.join(1)
+
+    def read(self, f: LocalFile, offset: int, length: int) -> bytes:
+        """Part of a song to play, from whichever session is best at the moment."""
+        while session := self.session:
+            try:
+                return session.read(f, offset, length)
+            except StreamClosed:
+                if not session.closed:  # it stopped answering
+                    raise
+        raise StreamClosed("not connected")
+
+    def pull(self) -> None:
+        self._pull_wanted = True
+        self._wake.set()
+
+    def allow_removals(self) -> None:
+        self._allowed = self.state.removals
+        self.pull()
+
+    def keep_everything(self) -> None:
+        self._keep = True
+        self.pull()
+
+    def _set(self, **changes: Any) -> None:
+        with self._lock:
+            self.state = replace(self.state, **changes)
+        self._manager._changed()
+
+    # --- library --------------------------------------------------------------------
+
+    def _local_version(self) -> Any:
+        return self._store.version_vector(), len(self._store.files())
+
+    def _sync_loop(self) -> None:
+        while not self._ended.is_set():
+            self._wake.clear()
+            try:
+                self._look()
+                pause = CHECK_SECONDS
+            except Exception:
+                if self._ended.is_set():
+                    return
+                log.exception("syncing failed, trying again in a while")
+                self._pull_wanted = True
+                self._set(syncing=False, synced=False, problem="sync")
+                pause = RETRY_SECONDS
+            self._wake.wait(pause)  # pull() ends the pause
+
+    def _look(self) -> None:
+        """Pull if there is a reason to, and tell the device if something changed here."""
+        if self._pull_wanted:
+            self._pull_wanted = False
+            self._sync()
+        now = self._local_version()
+        if now != self._told:
+            self._told = now
+            if session := self.session:
+                session.notify_library_changed()
+            self._count_missing()
+
+    def _sync(self) -> None:
+        session = self.session
+        if session is None:
+            return  # about to end, or to get a new session, which asks for a pull
+        self._set(syncing=True)
+        before = self._store.version_vector()
+        removals = problem = None
+        if self._keep:
+            self._keep = False
+            self._store.keep_everything()
+        try:
+            self._pull(session)
+            if self._store.version_vector() != before:
+                self._manager._emit(Event("library"))
+        except LargeRemoval as e:
+            removals = e.removals
+        except StreamClosed:
+            self._retry()
+            return
+        except (RemoteError, ProtocolError, InvalidRecord, PullAgain) as e:
+            log.warning("sync with %s failed: %r", self.peer.name, e)
+            problem = "sync"
+        try:
+            self.files = {f.track_id: f for f in session.remote_files()}
+        except StreamClosed:
+            self._retry()
+            return
+        except (RemoteError, ProtocolError) as e:
+            log.warning("could not list the songs on %s: %r", self.peer.name, e)
+            problem = problem or "files"
+        self._set(
+            syncing=False, synced=not (removals or problem), removals=removals, problem=problem
+        )
+        self._count_missing()
+        self._manager._emit(Event("library"))  # which songs can be streamed may have changed
+
+    def _retry(self) -> None:
+        """The session went away under a sync. Another may be open, so look again soon."""
+        self._pull_wanted = True
+        self._set(syncing=False)
+
+    def _pull(self, session: LinkSession) -> None:
+        allowed, self._allowed = self._allowed, None
+        try:
+            session.sync_library()
+        except LargeRemoval as e:
+            if e.removals != allowed:  # the person agreed to something else, or not yet
+                raise
+            session.sync_library(allow_large_removal=True)
+
+    def _missing(self) -> list[LocalFile]:
+        wanted = [t.id for t in self._store.tracks()]
+        files = self.files
+        return [files[id] for id in wanted if id in files and self._media.find(id) is None]
+
+    def _count_missing(self) -> None:
+        songs, missing = len(self.files), len(self._missing())
+        if (songs, missing) != (self.state.songs, self.state.missing):
+            self._set(songs=songs, missing=missing)
+
+    # --- copying --------------------------------------------------------------------
+
+    def copy_missing(self) -> None:
+        # The state says whether a copy runs. Its thread lives on a little after it is done.
+        if self.state.copying or self._ended.is_set():
+            return
+        self.cancel_copy.clear()
+        self._set(copying=CopyState(1, max(1, self.state.missing)), problem=None)
+        self._copy_thread = threading.Thread(target=self._copy, name="copy", daemon=True)
+        self._copy_thread.start()
+
+    def _copy(self) -> None:
+        problem = None
+        files = self._missing()
+        try:
+            for n, f in enumerate(files, 1):
+                try:
+                    self._copy_one(n, len(files), f)
+                except (RemoteError, ProtocolError) as e:
+                    log.warning("could not copy %s: %r", f.track_id, e)
+                    problem = "copy"  # carry on with the others
+                if self.cancel_copy.is_set():
+                    break
+        except StreamClosed:
+            pass
+        except OSError as e:
+            log.warning("copying stopped: %s", e)
+            problem = "disk"
+        self._set(copying=None, problem=problem)
+        if not self._ended.is_set():
+            self._count_missing()
+            self._manager._emit(Event("library"))
+
+    def _copy_one(self, n: int, songs: int, f: LocalFile) -> None:
+        def progress(done: int, size: int) -> None:
+            self._set(copying=CopyState(n, songs, done, size))
+
+        progress(0, f.size)
+        while not self._manager._copying.acquire(timeout=0.2):  # another device is copying
+            if self.cancel_copy.is_set():
+                return
+        try:
+            if self._media.find(f.track_id) is None:
+                self._wifi.fetch_file(self.key, f, progress, self.cancel_copy)
+        finally:
+            self._manager._copying.release()
+        self._manager._emit(Event("library"))
+
+
+def _later(seconds: float, action: Callable[[], None]) -> threading.Timer:
+    timer = threading.Timer(seconds, action)
+    timer.daemon = True
+    timer.start()
+    return timer

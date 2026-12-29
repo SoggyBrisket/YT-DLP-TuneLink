@@ -1,0 +1,61 @@
+# Builds the signed Android app and publishes it as a release, tagged with the app's own version.
+# Start it by hand: Actions > Release > Run workflow. It needs two repository secrets:
+#   TUNELINK_KEY           the PKCS12 key file as base64, with the key named "tunelink"
+#   TUNELINK_KEY_PASSWORD  its password
+name: Release
+on: workflow_dispatch
+permissions:
+  contents: write
+concurrency: release
+jobs:
+  android:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Unpack the key
+        env:
+          TUNELINK_KEY: ${{ secrets.TUNELINK_KEY }}
+          TUNELINK_KEY_PASSWORD: ${{ secrets.TUNELINK_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TUNELINK_KEY" ] || [ -z "$TUNELINK_KEY_PASSWORD" ]; then
+            echo "::error::Add the secrets TUNELINK_KEY and TUNELINK_KEY_PASSWORD first."
+            exit 1
+          fi
+          umask 077
+          if ! printf %s "$TUNELINK_KEY" | base64 --decode --ignore-garbage > "$RUNNER_TEMP/tunelink.p12" 2>/dev/null ||
+             ! keytool -list -keystore "$RUNNER_TEMP/tunelink.p12" -storepass:env TUNELINK_KEY_PASSWORD -alias tunelink >/dev/null 2>&1; then
+            echo "::error::The key can't be opened. Check that both secrets were copied completely."
+            exit 1
+          fi
+      - name: Build
+        working-directory: android
+        env:
+          TUNELINK_KEY_FILE: ${{ runner.temp }}/tunelink.p12
+          TUNELINK_KEY_PASSWORD: ${{ secrets.TUNELINK_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon --no-configuration-cache --console=plain :app:assembleRelease
+      - name: Remove the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tunelink.p12"
+      - name: Check the signature
+        id: apk
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          built=android/app/build/outputs/apk/release/app-release.apk
+          test -f "$built" || { echo "::error::There is no signed app."; exit 1; }
+          "${tools}apksigner" verify --print-certs "$built" # stops here if it is unsigned
+          unzip -tq "$built" tunelink/licences/LICENSE tunelink/licences/THIRD-PARTY.txt # both must be in the app
+          version=$("${tools}aapt2" dump badging "$built" | sed -n "s/^package:.* versionName='\([^']*\)'.*/\1/p")
+          [[ $version =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::Unexpected version '$version'."; exit 1; }
+          mv "$built" "TuneLink-$version.apk"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.apk.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "TuneLink-$VERSION.apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "TuneLink $VERSION" --notes "Android app for Android 8 or newer. Download the APK on the phone and open it."

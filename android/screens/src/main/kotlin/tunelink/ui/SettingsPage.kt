@@ -1,0 +1,259 @@
+package tunelink.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tunelink.App
+import tunelink.Storage
+import tunelink.media.AccountInfo
+import tunelink.media.MediaFailed
+
+@Composable
+fun SettingsPage(app: App, nav: Nav) {
+    val theme by app.settings.theme.state.collectAsState()
+    val copies by app.settings.copyFromPc.state.collectAsState()
+    val stays by app.settings.stayConnected.state.collectAsState()
+    val inTurn by app.settings.downloadInTurn.state.collectAsState()
+    var wifi by remember { mutableStateOf(app.devices.wifi.isAllowed) }
+    Column {
+        PageBar(nav, "Settings")
+        LazyColumn {
+            item { Heading("Theme") }
+            item {
+                LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val isMatching = LOOKS.none { it.id == theme }
+                    item { Swatch("Match phone", LOOKS.take(2), isMatching) { app.settings.theme.set(MATCH_PHONE) } }
+                    items(LOOKS) { l -> Swatch(l.name, listOf(l), theme == l.id) { app.settings.theme.set(l.id) } }
+                }
+            }
+            item { Heading("YouTube account") }
+            item { AccountPanel(app, nav) }
+            item { Heading("Playback") }
+            item {
+                Panel {
+                    Toggle(
+                        "Download songs when the queue reaches them",
+                        "Off, songs that aren't on this phone or a connected PC are skipped.", inTurn,
+                    ) { app.settings.downloadInTurn.set(it) }
+                }
+            }
+            item { Heading("Your PC") }
+            item {
+                Panel {
+                    Toggle("Connect by itself", "Looks for your PC while the app is open or playing.", stays) {
+                        app.settings.stayConnected.set(it)
+                    }
+                    Toggle("Use Wi-Fi too", "Faster than Bluetooth when both are on the same network, and just as private.", wifi) {
+                        wifi = it
+                        app.scope.launch(Dispatchers.IO) { app.devices.wifi.isAllowed = it }
+                    }
+                    Toggle("Copy songs from the PC", "Every song in your library is copied to this phone while connected.", copies) {
+                        app.settings.copyFromPc.set(it)
+                        if (it) app.devices.syncNow()
+                    }
+                }
+            }
+            item { Heading("Storage") }
+            item { StoragePanel(app) }
+            item { Heading("About") }
+            item {
+                Panel {
+                    Text("TuneLink ${LocalPlatform.current.version}", color = look.text, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Songs come from YouTube through yt-dlp. Your library stays on your own devices.",
+                        color = look.muted, style = MaterialTheme.typography.bodySmall,
+                    )
+                    PanelButton("Licences") { nav.open(Route.Licences) }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, text: String, isOn: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(role = Role.Switch) { onChange(!isOn) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = look.text)
+            Text(text, style = MaterialTheme.typography.bodySmall, color = look.muted)
+        }
+        Switch(isOn, onChange)
+    }
+}
+
+/** A theme in small. "Match phone" shows the two it switches between. */
+@Composable
+private fun Swatch(name: String, looks: List<Look>, isOn: Boolean, onChoose: () -> Unit) {
+    Column(
+        Modifier.width(100.dp).semantics { selected = isOn }.clickable(role = Role.RadioButton, onClick = onChoose),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val edge = if (isOn) look.accent else look.line
+        Row(Modifier.fillMaxWidth().height(72.dp).clip(Corners.panel).border(if (isOn) 3.dp else 1.dp, edge, Corners.panel)) {
+            for (l in looks) {
+                Column(Modifier.weight(1f).fillMaxHeight().background(l.background).padding(12.dp), Arrangement.SpaceBetween) {
+                    Box(Modifier.width(if (looks.size == 1) 44.dp else 24.dp).height(7.dp).clip(CircleShape).background(l.text))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(20.dp).clip(CircleShape).background(l.accent))
+                        if (looks.size == 1) Box(Modifier.size(20.dp).clip(CircleShape).background(l.raised))
+                    }
+                }
+            }
+        }
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (isOn) Icon(Icons.Check, null, Modifier.size(14.dp).padding(end = 2.dp), tint = look.accent)
+            Text(name, maxLines = 1, style = MaterialTheme.typography.labelMedium, color = if (isOn) look.text else look.muted)
+        }
+    }
+}
+
+@Composable
+private fun StoragePanel(app: App) {
+    val library by app.library.view.collectAsState()
+    val storage by produceState<Storage?>(null, library) { value = withContext(Dispatchers.IO) { app.storage() } }
+    val s = storage
+    Panel {
+        if (s == null) return@Panel Text("One moment", color = look.muted)
+        Text("${songsText(s.songs)} on this phone, ${sizeText(s.bytes)}", style = MaterialTheme.typography.bodyLarge, color = look.text)
+        if (s.looseBytes > 0) {
+            Text(
+                "${sizeText(s.looseBytes)} of that is from songs you played without adding them to your library.",
+                style = MaterialTheme.typography.bodySmall, color = look.muted,
+            )
+            PanelButton("Delete those songs") { app.clearLoose() }
+        }
+    }
+}
+
+fun sizeText(bytes: Long) = when {
+    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
+    else -> "%.1f MB".format(bytes / 1e6)
+}
+
+@Composable
+private fun AccountPanel(app: App, nav: Nav) {
+    val account by app.account.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { app.lookAtAccount() }
+    Panel {
+        val a = account
+        when (a?.state) {
+            null -> Text("One moment", color = look.muted)
+            AccountInfo.State.SIGNED_IN -> {
+                Text("Signed in as ${a.name ?: "you"}", style = MaterialTheme.typography.bodyLarge, color = look.text)
+                PanelButton("Sign out") {
+                    scope.launch {
+                        try {
+                            app.signOut()
+                        } catch (e: MediaFailed) {
+                            app.say(e.message.orEmpty())
+                        }
+                    }
+                }
+            }
+            else -> {
+                val hasEnded = a.state == AccountInfo.State.EXPIRED
+                Text(
+                    if (hasEnded) "Your YouTube sign-in has ended" else "Not signed in",
+                    style = MaterialTheme.typography.bodyLarge, color = look.text,
+                )
+                Text(
+                    "Optional. It shows your own mixes and playlists, and changes nothing in your account.",
+                    style = MaterialTheme.typography.bodySmall, color = look.muted,
+                )
+                MainButton(if (hasEnded) "Sign in again" else "Sign in", null) { nav.open(Route.SignIn) }
+            }
+        }
+    }
+}
+
+/** First the risks, then YouTube's own sign-in page. */
+@Composable
+fun SignInPage(app: App, nav: Nav) {
+    var hasAgreed by remember { mutableStateOf(false) }
+    var isChecking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize()) {
+        PageBar(nav, "Sign in to YouTube")
+        when {
+            problem != null -> Message("That didn't work", problem!!) { MainButton("Try again", null) { problem = null } }
+            isChecking -> Message("Checking your sign-in", "This takes a moment.") { Loading() }
+            !hasAgreed -> Column {
+                Panel {
+                    Text("Before you sign in", style = MaterialTheme.typography.titleMedium, color = look.text)
+                    for (risk in RISKS) Text(risk, style = MaterialTheme.typography.bodyMedium, color = look.text)
+                }
+                Box(Modifier.padding(16.dp)) { MainButton("Continue to YouTube", null) { hasAgreed = true } }
+            }
+            else -> LocalPlatform.current.SignInPage(
+                onSignIn = { cookies ->
+                    if (!isChecking) {
+                        isChecking = true
+                        scope.launch {
+                            try {
+                                app.signIn(cookies)
+                                app.say("Signed in as ${app.account.value?.name}")
+                                nav.back()
+                            } catch (e: MediaFailed) {
+                                problem = e.message
+                            }
+                            isChecking = false
+                        }
+                    }
+                },
+                Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private val RISKS = listOf(
+    "YouTube doesn't offer a sign-in for apps like this one. Using an account this way can get it blocked, for a while or for good.",
+    "TuneLink keeps that risk small. It only reads your pages, and downloads never use your account. A second Google account avoids the risk, but has its own mixes.",
+    "The sign-in stays on this phone, encrypted. It never goes to your PC.",
+)

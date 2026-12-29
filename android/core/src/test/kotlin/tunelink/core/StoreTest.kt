@@ -1,0 +1,300 @@
+package tunelink.core
+
+import java.io.File
+import java.util.Random
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import tunelink.TestDatabase
+import tunelink.repo
+import tunelink.song
+
+class StoreTest {
+    private val pc = Store(TestDatabase())
+    private val phone = Store(TestDatabase())
+
+    private fun pull(into: Store, from: Store, allow: Boolean = true): Removals {
+        fun once() = from.changesSince(into.known()).let { into.merge(it.records, it.known, allow) }
+        return try {
+            once()
+        } catch (_: PullAgain) {
+            once()
+        }
+    }
+
+    private fun sync(a: Store, b: Store) {
+        pull(a, b)
+        pull(b, a)
+        pull(a, b)
+    }
+
+    private fun titles(s: Store, playlist: String) = s.items(playlist).map { it.track.title }
+
+    private fun view(s: Store) = s.tracks() to s.playlists().map { it to s.items(it.id) }
+
+    @Test
+    fun `playlist order and moves`() {
+        val p = pc.createPlaylist("  My \u00a0 mix\n")
+        assertEquals("My mix", pc.playlists().single().name)
+        val ids = (0..3).map { pc.addToPlaylist(p, song(it)) }
+        pc.moveItem(ids[3], 0)
+        pc.moveItem(ids[0], 99)
+        assertEquals(listOf("Song 3", "Song 1", "Song 2", "Song 0"), titles(pc, p))
+        pc.removeItem(ids[1])
+        assertEquals(listOf("Song 3", "Song 2", "Song 0"), titles(pc, p))
+        pc.restoreItem(ids[1])
+        assertEquals(listOf("Song 3", "Song 1", "Song 2", "Song 0"), titles(pc, p))
+    }
+
+    @Test
+    fun `removing a song can be undone completely`() {
+        val p = pc.createPlaylist("Mix")
+        pc.addToPlaylist(p, song(1))
+        pc.addToPlaylist(p, song(2))
+        val before = view(pc)
+        val items = pc.removeTrack(song(1).id)
+        assertEquals(listOf("Song 2"), titles(pc, p))
+        assertEquals(listOf(song(1)), pc.removedTracks())
+        pc.restoreTrack(song(1).id, items)
+        assertEquals(before, view(pc))
+    }
+
+    @Test
+    fun `songs added at the same spot can still be reordered`() {
+        val p = pc.createPlaylist("Mix")
+        sync(pc, phone)
+        pc.addToPlaylist(p, song(1))
+        phone.addToPlaylist(p, song(2))
+        sync(pc, phone)
+        assertEquals(view(pc), view(phone))
+        pc.addToPlaylist(p, song(3))
+        pc.moveItem(pc.items(p)[2].id, 1)
+        assertEquals("Song 3", titles(pc, p)[1])
+    }
+
+    @Test
+    fun `an edit beats a deletion that had not seen it`() {
+        val p = pc.createPlaylist("Mix")
+        pc.addToPlaylist(p, song(1))
+        sync(pc, phone)
+        phone.addToPlaylist(p, song(2))
+        pc.deletePlaylist(p)
+        sync(pc, phone)
+        assertEquals(view(pc), view(phone))
+        assertEquals(listOf("Song 1", "Song 2"), titles(pc, p))
+    }
+
+    @Test
+    fun `a deletion notes everything this device knew, as the PC's does`() {
+        pc.addTrack(song(1))
+        sync(pc, phone)
+        phone.addTrack(song(2))
+        phone.removeTrack(song(1).id)
+        val removed = phone.changesSince(Known(emptyMap())).records.single { it.id == song(1).id }
+        assertEquals(phone.known().vv, removed.seen)
+        assertEquals(2, removed.seen.size)
+    }
+
+    @Test
+    fun `a large removal needs a yes and changes nothing before`() {
+        repeat(30) { pc.addTrack(song(it)) }
+        sync(pc, phone)
+        repeat(25) { phone.removeTrack(song(it).id) }
+        val before = pc.known()
+        val asked = assertThrows(LargeRemoval::class.java) { pull(pc, phone, allow = false) }
+        assertEquals(25, asked.removals.tracks.size)
+        assertEquals(30, pc.tracks().size)
+        assertEquals(before, pc.known())
+        pull(pc, phone)
+        assertEquals(5, pc.tracks().size)
+    }
+
+    @Test
+    fun `saying no to a large removal keeps everything, on both sides`() {
+        repeat(30) { pc.addTrack(song(it)) }
+        sync(pc, phone)
+        repeat(25) { phone.removeTrack(song(it).id) }
+        assertThrows(LargeRemoval::class.java) { pull(pc, phone, allow = false) }
+        pc.keepEverything()
+        assertEquals(Removals(emptyList(), emptyList(), 0), pull(pc, phone, allow = false))
+        pull(phone, pc)
+        assertEquals(30, pc.tracks().size)
+        assertEquals(30, phone.tracks().size)
+    }
+
+    /** A phone put back from a backup, after the PC had seen four songs more. Then it is used again. */
+    private fun restoredPhone(folder: File, songsInBackup: Int, changesSince: Int): Store {
+        val copy = File(folder, "backup.db")
+        Store(TestDatabase(File(folder, "phone.db").path)).use { original ->
+            repeat(songsInBackup) { original.addTrack(song(it)) }
+            File(folder, "phone.db").copyTo(copy)
+            for (n in 10..13) original.addTrack(song(n))
+            sync(original, pc)
+        }
+        return Store(TestDatabase(copy.path)).also { for (n in 1..changesSince) it.addTrack(song(20 + n)) }
+    }
+
+    @Test
+    fun `a restored backup syncs, whoever pulls first and however much it changed since`(@TempDir folder: File) {
+        for (inBackup in 0..1) for (changes in listOf(0, 1, 4, 9)) for (restoredFirst in listOf(true, false)) {
+            val own = File(folder, "$inBackup-$changes-$restoredFirst").apply { mkdir() }
+            val restored = restoredPhone(own, inBackup, changes)
+            if (restoredFirst) sync(restored, pc) else sync(pc, restored)
+            assertEquals(view(restored), view(pc))
+            val expected = (0 until inBackup) + (10..13) + (1..changes).map { 20 + it }
+            assertTrue(pc.tracks().containsAll(expected.map { song(it) }), own.name)
+        }
+    }
+
+    @Test
+    fun `a third device gets everything from a restored one at once`(@TempDir folder: File) {
+        val restored = restoredPhone(folder, 1, 1)
+        restored.changesSince(pc.known()) // the PC asks, which starts the recovery
+        val third = Store(TestDatabase())
+        third.addTrack(song(30))
+        pull(third, restored)
+        assertEquals(3, third.tracks().size) // 0, 21 and 30
+        sync(third, pc)
+        sync(restored, pc)
+        sync(third, pc)
+        assertEquals(view(pc), view(third))
+        assertEquals(view(pc), view(restored))
+        assertEquals(7, pc.tracks().size)
+    }
+
+    @Test
+    fun `a song deleted after a restore is deleted everywhere`(@TempDir folder: File) {
+        for (songs in listOf(0, 9)) for (restoredFirst in listOf(true, false)) {
+            val own = File(folder, "$songs$restoredFirst").apply { mkdir() }
+            pc.addTrack(song(5))
+            val restored = Store(TestDatabase(File(own, "a.db").path)).use {
+                sync(it, pc)
+                File(own, "a.db").copyTo(File(own, "backup.db"))
+                it.addTrack(song(1))
+                sync(it, pc)
+                Store(TestDatabase(File(own, "backup.db").path))
+            }
+            restored.removeTrack(song(5).id)
+            for (n in 1..songs) restored.addTrack(song(10 + n))
+            if (restoredFirst) sync(restored, pc) else sync(pc, restored)
+            assertEquals(view(pc), view(restored))
+            assertFalse(song(5) in pc.tracks())
+            assertTrue(song(1) in pc.tracks())
+        }
+    }
+
+    @Test
+    fun `restores are recognised, and marks merged, as in the shared vectors`() {
+        val vectors = Json.parse(repo.resolve("protocol/restore-vectors.json").readText()).asObject()!!
+        fun cases(name: String) = (vectors[name] as List<*>).map { it.asObject()!! }.also { assertTrue(it.isNotEmpty()) }
+        fun known(value: Any?) = value.asObject()!!.let { Known(versionVector(it["vv"]), it["marks"].asObject()!!.mapValues { m -> m.value as String }) }
+        for (case in cases("restored")) {
+            val db = TestDatabase()
+            val store = Store(db)
+            db.execute("UPDATE meta SET value='\"me\"' WHERE key='actor'")
+            db.execute("UPDATE meta SET value=? WHERE key='vv'", "{\"me\":${case["own"]}}")
+            for (run in case["runs"] as List<*>) (run as List<*>).let { db.execute("INSERT INTO runs VALUES (?,?)", it[0]!!, it[1]!!) }
+            store.changesSince(known(case["peer"]))
+            assertEquals(case["restored"], "me" !in store.known().vv, "$case")
+        }
+        for (case in cases("merged")) assertEquals(case["marks"], known(case["mine"]).merge(known(case["theirs"])).marks, "$case")
+    }
+
+    @Test
+    fun `opening the app again is not a restore`(@TempDir folder: File) {
+        val path = File(folder, "a.db").path
+        val actors = HashSet<String>()
+        repeat(6) { n ->
+            Store(TestDatabase(path)).use {
+                if (n != 2) it.addTrack(song(n)) // one time without changes
+                sync(it, pc)
+                sync(pc, it)
+                actors += it.known().vv.keys
+                assertEquals(it.known(), pc.known())
+            }
+        }
+        assertEquals(1, actors.size)
+    }
+
+    @Test
+    fun `a library from before marks starts using them`(@TempDir folder: File) {
+        val path = File(folder, "a.db").path
+        Store(TestDatabase(path)).use { it.addTrack(song(1)) }
+        TestDatabase(path).use { it.execute("DROP TABLE runs") }
+        val copy = File(path).copyTo(File(folder, "copy.db"))
+        Store(TestDatabase(path)).use {
+            assertEquals(emptyMap<String, String>(), it.known().marks)
+            sync(pc, it)
+            it.addTrack(song(2))
+            assertEquals(it.known().vv.keys, it.known().marks.keys)
+            sync(pc, it)
+        }
+        val restored = Store(TestDatabase(copy.path)) // a backup from before marks
+        for (n in 3..6) restored.addTrack(song(n))
+        sync(pc, restored)
+        assertEquals((1..6).map { song(it) }, pc.tracks())
+        assertEquals(view(pc), view(restored))
+    }
+
+    @Test
+    fun `malformed marks are refused`() {
+        val vv = mapOf("a" to 1L)
+        assertEquals(Known(vv), Known.parse(vv, null))
+        assertEquals("0123456789abcdef", Known.parse(vv, mapOf("a" to "0123456789abcdef")).marks["a"])
+        for (bad in listOf("x", mapOf("a" to 5L), mapOf("a" to "0123456789ABCDEF"), mapOf("a" to "012"),
+            mapOf("b" to "0123456789abcdef"), mapOf("a" to null))) {
+            assertThrows(InvalidRecord::class.java, { Known.parse(vv, bad) }, "$bad")
+        }
+    }
+
+    @Test
+    fun `text that is not valid Unicode is repaired before it is stored`() {
+        pc.addTrack(Track("yt:abcdefghijk", "half \ud83d emoji"))
+        assertEquals("half \ufffd emoji", pc.tracks().single().title)
+    }
+
+    @Test
+    fun `an edit the PC would refuse is refused here, and undone`() {
+        val before = pc.known()
+        assertThrows(InvalidRecord::class.java) { pc.addTrack(Track("yt:abcdefghijk", "x".repeat(20_000))) }
+        assertThrows(NoSuchElementException::class.java) { pc.renamePlaylist("nope", "x") }
+        assertEquals(before, pc.known())
+        assertEquals(emptyList<Track>(), pc.tracks())
+    }
+
+    @Test
+    fun `the library survives closing the app`(@TempDir folder: File) {
+        val path = File(folder, "a.db").path
+        val key = ByteArray(32) { it.toByte() }
+        val first = Store(TestDatabase(path))
+        val p = first.createPlaylist("Mix")
+        first.addToPlaylist(p, song(1))
+        first.addPeer(Peer(key, "pc-1", "PC", 5))
+        val id = first.deviceId
+        first.close()
+        val second = Store(TestDatabase(path))
+        assertEquals(id, second.deviceId)
+        assertEquals(listOf("Song 1"), titles(second, p))
+        assertEquals(listOf(Peer(key, "pc-1", "PC", 5)), second.peers())
+        second.removePeer(second.peers().single())
+        assertEquals(emptyList<Peer>(), second.peers())
+    }
+
+    @Test
+    fun `ranks stay ordered under random inserts, and short when appending`() {
+        val random = Random(1)
+        val keys = ArrayList<String>()
+        repeat(3000) {
+            val i = random.nextInt(keys.size + 1)
+            keys.add(i, Rank.between(keys.getOrNull(i - 1), keys.getOrNull(i)))
+        }
+        assertEquals(keys.toSortedSet().toList(), keys)
+        assertFalse(keys.any { !Rank.isValid(it) })
+        var last: String? = null
+        repeat(3000) { last = Rank.between(last, null) }
+        assertTrue(last!!.length < 60)
+    }
+}

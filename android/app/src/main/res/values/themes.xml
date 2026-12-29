@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TuneLink" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/start</item>
+        <item name="android:colorBackground">@color/start</item>
+    </style>
+    <color name="start">#0F131C</color>
+    <color name="icon_background">#171C2A</color>
+</resources>

@@ -1,0 +1,22 @@
+{
+  "scores": [
+    {"points": [], "score": 0},
+    {"points": [10, 10, -10], "score": 10},
+    {"points": [100, 10, -10], "score": 90},
+    {"points": [-100, -10, 10, 10], "score": -80},
+    {"points": [60, 60, -60, -60, -60, -60, 5], "score": -95}
+  ],
+  "picks": [
+    {"scores": {}, "recent": [], "r": 0.5, "pick": null},
+    {"scores": {"a": -100}, "recent": [], "r": 0.5, "pick": null},
+    {"scores": {"a": 0}, "recent": ["a"], "r": 0.5, "pick": "a"},
+    {"scores": {"a": 0, "b": -100}, "recent": ["a"], "r": 0.5, "pick": "a"},
+    {"scores": {"a": 0, "b": 0}, "recent": ["b", "a"], "r": 0.0, "pick": "b"},
+    {"scores": {"b": 100, "a": 0}, "recent": [], "r": 0.05, "pick": "a"},
+    {"scores": {"b": 100, "a": 0}, "recent": [], "r": 0.07, "pick": "b"},
+    {"scores": {"a": 25, "B": 0, "c": -25}, "recent": [], "r": 0.2, "pick": "B"},
+    {"scores": {"a": 25, "B": 0, "c": -25}, "recent": [], "r": 0.8, "pick": "a"},
+    {"scores": {"a": 25, "B": 0, "c": -25}, "recent": [], "r": 0.9, "pick": "c"},
+    {"scores": {"a": 0, "b": 0, "c": 0, "d": 0, "e": 0, "f": 0}, "recent": ["a", "b", "c"], "r": 0.3, "pick": "d"}
+  ]
+}

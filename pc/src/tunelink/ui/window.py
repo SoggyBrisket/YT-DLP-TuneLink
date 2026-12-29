@@ -1,0 +1,522 @@
+"""The main window: sidebar, search at the top, the pages with back and forward, the player."""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import (
+    QAccessible,
+    QAccessibleAnnouncementEvent,
+    QAction,
+    QColor,
+    QFont,
+    QFontMetrics,
+    QKeySequence,
+    QPainter,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QPushButton,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tunelink.core.store import Store
+from tunelink.link.manager import LinkManager
+from tunelink.media.pages import Catalog
+from tunelink.media.service import MediaFolder, MediaService, Source
+
+from .cards import label
+from .controller import Controller, Route
+from .devices import DevicesPage
+from .icons import IconButton, draw, icon
+from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
+from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
+from .settings import SettingsPage
+from .theme import look, plain
+
+SIDEBAR_WIDTH = 232
+ROOM_FOR_QUEUE = 1080
+MAX_HISTORY = 100
+MAX_PAGES = 14  # pages kept as they were, so that Back is instant
+WASH_HEIGHT = 380
+TOAST_MS, TOAST_UNDO_MS = 5000, 12_000
+_FIXED = {"home", "devices", "settings", "playing", "account", "library"}
+
+
+class _PlaceDelegate(QStyledItemDelegate):
+    """Sidebar entries: an icon and a name, with a bar beside the open one."""
+
+    def sizeHint(self, option, index) -> QSize:
+        heading = index.data(Qt.ItemDataRole.UserRole) is None
+        return QSize(0, 40 if heading else 38)
+
+    def paint(self, p, option, index) -> None:
+        t = look.theme
+        box = QRectF(option.rect).adjusted(8, 1, -8, -1)
+        text = index.data()
+        font = QFont(option.font)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if index.data(Qt.ItemDataRole.UserRole) is None:
+            font.setPixelSize(12)
+            font.setWeight(QFont.Weight.DemiBold)
+            p.setFont(font)
+            p.setPen(QColor(t.muted))
+            low = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom
+            p.drawText(box.adjusted(12, 0, 0, -6), low, text)
+            p.restore()
+            return
+        chosen = bool(option.state & QStyle.StateFlag.State_Selected)
+        over = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        p.setPen(Qt.PenStyle.NoPen)
+        if chosen or over:
+            p.setBrush(QColor(t.raised if chosen else t.surface))
+            p.drawRoundedRect(box, 8, 8)
+        if option.state & QStyle.StateFlag.State_HasFocus:
+            p.setPen(QColor(t.accent))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(box, 8, 8)
+        colour = QColor(t.text if chosen or over else t.muted)
+        glyph = index.data(Qt.ItemDataRole.UserRole + 1)
+        draw(p, glyph, t.accent if chosen else colour, box.left() + 12, box.center().y() - 10, 20)
+        font.setPixelSize(14)
+        font.setWeight(QFont.Weight(600 if chosen else 500))
+        p.setFont(font)
+        p.setPen(QColor(t.text) if chosen else colour)
+        room = box.adjusted(44, 0, -8, 0)
+        text = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, int(room.width()))
+        p.drawText(room, Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine, text)
+        p.restore()
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        store: Store,
+        media: MediaFolder,
+        service: MediaService,
+        manager: LinkManager,
+        catalog: Catalog | None = None,
+        account: Any = None,
+    ):
+        super().__init__()
+        look.start(QApplication.instance(), store.setting("theme"))
+        if account is None:
+            from tunelink.media.account import Account
+
+            account = Account(media.root.parent / "account.bin")
+        self.app = Controller(self, store, media, service, manager, catalog or Catalog(), account)
+        self.setWindowTitle("TuneLink")
+        self.setMinimumSize(780, 560)
+        self.resize(1240, 800)
+        self._history: list[Route] = []
+        self._at = -1
+        self._pages: OrderedDict[str, QWidget] = OrderedDict()
+        self._undo_action: Callable[[], None] | None = None
+        self._build()
+        self.app.said.connect(self._show_message)
+        self.app.opened.connect(self.open)
+        self.app.library_changed.connect(self._on_library_changed)
+        look.changed.connect(self._paint_icon)
+        self._paint_icon()
+        self.open(Route("home"))
+        self.search_box.setFocus()
+        manager.start()
+
+    # --- layout ---------------------------------------------------------------------
+
+    def _build(self) -> None:
+        name = QHBoxLayout()
+        name.setContentsMargins(20, 18, 8, 10)
+        name.addWidget(label("TuneLink", "section"))
+        self.places = QListWidget()
+        self.places.setAccessibleName("Pages and playlists")
+        self.places.setItemDelegate(_PlaceDelegate(self.places))
+        self.places.setMouseTracking(True)
+        self.places.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.places.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.places.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.places.customContextMenuRequested.connect(self._place_menu)
+        self.places.itemClicked.connect(self._open_place)
+        self.places.itemActivated.connect(self._open_place)
+        self.new_playlist = QPushButton("New playlist")
+        self.new_playlist.clicked.connect(lambda: self.app.new_playlist())
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(SIDEBAR_WIDTH)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(0, 0, 0, 12)
+        side.setSpacing(6)
+        side.addLayout(name)
+        side.addWidget(self.places, 1)
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(16, 6, 16, 4)
+        bottom.addWidget(self.new_playlist)
+        side.addLayout(bottom)
+
+        self.back = IconButton("back", "Back")
+        self.back.clicked.connect(lambda: self._step(-1))
+        self.forward = IconButton("forward", "Forward")
+        self.forward.clicked.connect(lambda: self._step(1))
+        self.search_box = QLineEdit(placeholderText="Search songs, artists, albums and videos")
+        self.search_box.setObjectName("search")
+        self.search_box.setAccessibleName("Search YouTube Music and YouTube")
+        self.search_box.setClearButtonEnabled(True)
+        self.search_box.setMaximumWidth(560)
+        self.search_box.returnPressed.connect(self._search)
+        _Glass(self.search_box)
+        top = QHBoxLayout()
+        top.setContentsMargins(24, 12, 24, 8)
+        top.setSpacing(6)
+        top.addWidget(self.back)
+        top.addWidget(self.forward)
+        top.addSpacing(8)
+        top.addWidget(self.search_box, 10)
+        top.addStretch(1)
+
+        self.stack = QStackedWidget()
+        self.devices = DevicesPage(self.app.manager)
+        self.devices.library_changed.connect(self.app.library_changed)
+        self.devices.paired.connect(lambda name: self.app.say(f"Paired with {name}"))
+        self._pages["devices:"] = self.devices
+        self.stack.addWidget(self.devices)
+        self.middle = _Middle(self)
+        middle = QVBoxLayout(self.middle)
+        middle.setContentsMargins(0, 0, 0, 0)
+        middle.setSpacing(0)
+        middle.addLayout(top)
+        middle.addWidget(self.stack, 1)
+
+        self.queue = QueuePanel(self.app)
+        upper = self._upper = QHBoxLayout()
+        upper.setSpacing(0)
+        upper.addWidget(sidebar)
+        upper.addWidget(self.middle, 1)
+        self.player_bar = PlayerBar(self.app)
+        self.player_bar.queue_wanted.connect(self._show_queue)
+        self.queue.closed.connect(lambda: self.player_bar.queue.setChecked(False))
+        whole = QWidget()
+        layout = QVBoxLayout(whole)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(upper, 1)
+        layout.addWidget(self.player_bar)
+        self.setCentralWidget(whole)
+        self.queue.setParent(whole)
+        self.queue.hide()
+
+        self.toast = QFrame(whole)
+        self.toast.setObjectName("toast")
+        self.message = label("")
+        self.undo = QPushButton("Undo")
+        self.undo.clicked.connect(self._run_undo)
+        row = QHBoxLayout(self.toast)
+        row.setContentsMargins(16, 8, 10, 8)
+        row.addWidget(self.message)
+        row.addWidget(self.undo)
+        self.toast.hide()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self.toast.hide)
+
+        player = self.app.player
+        for keys, action in (
+            (("Alt+Left", QKeySequence.StandardKey.Back), lambda: self._step(-1)),
+            (("Alt+Right", QKeySequence.StandardKey.Forward), lambda: self._step(1)),
+            (("Ctrl+F", "Ctrl+L", "Ctrl+K"), self._focus_search),
+            (("Ctrl+P", "Media Play", "Media Pause", "Toggle Media Play/Pause"), player.toggle),
+            (("Ctrl+Right", "Media Next"), player.next),
+            (("Ctrl+Left", "Media Previous"), player.previous),
+        ):
+            a = QAction(self)
+            a.setShortcuts([QKeySequence(k) for k in keys])
+            a.triggered.connect(lambda _=False, action=action: action())
+            self.addAction(a)
+
+    def _paint_icon(self) -> None:
+        self.setWindowIcon(icon("music"))
+        self.places.viewport().update()
+
+    # --- pages ----------------------------------------------------------------------
+
+    @property
+    def route(self) -> Route:
+        return self._history[self._at]
+
+    @property
+    def page(self) -> QWidget:
+        return self.stack.currentWidget()
+
+    def open(self, route: Route) -> None:
+        if self._at >= 0 and route.key == self.route.key:
+            if route.page == "search" and route.value:
+                self.page.search()
+            return
+        self._history = [*self._history[: self._at + 1], route][-MAX_HISTORY:]
+        self._at = len(self._history) - 1
+        self._show_route()
+
+    def _step(self, by: int) -> None:
+        if 0 <= self._at + by < len(self._history):
+            self._at += by
+            self._show_route()
+
+    def _show_route(self) -> None:
+        route = self.route
+        self.app.art.retry()  # pictures that failed, perhaps because the internet was away
+        page = self._pages.get(route.key)
+        if page is None:
+            page = self._pages[route.key] = self._make(route)
+            self.stack.addWidget(page)
+            self.middle.follow(page)
+        self._pages.move_to_end(route.key)
+        self.stack.setCurrentWidget(page)
+        if route.page in ("library", "playlist"):
+            page.refresh()  # it may have changed while it was out of sight
+        self.middle.update()
+        self._forget_old_pages()
+        self.search_box.setText((route.value or "") if route.page == "search" else "")
+        self.back.setEnabled(self._at > 0)
+        self.forward.setEnabled(self._at < len(self._history) - 1)
+        self._refresh_places()
+
+    def _make(self, route: Route) -> QWidget:
+        app, value = self.app, route.value
+        return {
+            "home": lambda: HomePage(app),
+            "search": lambda: SearchPage(app, value),
+            "library": lambda: SongsPage(app),
+            "playlist": lambda: SongsPage(app, value),
+            "card": lambda: CardPage(app, value, "card"),
+            "mine": lambda: CardPage(app, value, "mine"),
+            "account": lambda: AccountPage(app, value),
+            "settings": lambda: SettingsPage(app),
+            "playing": lambda: PlayingPage(app),
+        }[route.page]()
+
+    def _forget_old_pages(self) -> None:
+        old = [k for k in self._pages if k.partition(":")[0] not in _FIXED]
+        for key in old[: max(0, len(old) - MAX_PAGES)]:
+            self._drop(key)
+
+    def _drop(self, key: str) -> None:
+        page = self._pages.pop(key)
+        self.stack.removeWidget(page)
+        page.deleteLater()
+
+    def _on_library_changed(self) -> None:
+        gone = {
+            r.key
+            for r in self._history
+            if r.page == "playlist" and self.app.playlist_name(r.value) is None
+        }
+        if gone:
+            here = self.route.key in gone
+            before = [r for r in self._history[: self._at + 1] if r.key not in gone]
+            after = [r for r in self._history[self._at + 1 :] if r.key not in gone]
+            before = before or [Route("library")]
+            self._history, self._at = before + after, len(before) - 1
+            if here:
+                self._show_route()
+            for key in gone & self._pages.keys():
+                self._drop(key)
+        if hasattr(self.page, "refresh"):
+            self.page.refresh()
+            self.middle.update()
+        self._refresh_places()
+
+    # --- sidebar --------------------------------------------------------------------
+
+    def _refresh_places(self) -> None:
+        lists = self.app.store.playlists()
+        entries: list[tuple[str, str, Route | None]] = [
+            ("Home", "home", Route("home")),
+            ("Search", "search", Route("search")),
+            ("Library", "library", Route("library")),
+            ("From your account", "", None),
+            ("YouTube Music", "music", Route("account", Source.YOUTUBE_MUSIC)),
+            ("YouTube", "video", Route("account", Source.YOUTUBE)),
+            ("This app", "", None),
+            ("Devices", "devices", Route("devices")),
+            ("Settings", "settings", Route("settings")),
+            ("Playlists", "", None),
+            *((p.name, "playlist", Route("playlist", p.id)) for p in lists),
+        ]
+        here = "search:" if self.route.page == "search" else self.route.key
+        scrolled = self.places.verticalScrollBar().value()
+        self.places.blockSignals(True)
+        self.places.clear()
+        for text, glyph, route in entries:
+            item = QListWidgetItem(text)
+            if route is None:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+            else:
+                item.setData(Qt.ItemDataRole.UserRole, route)
+                item.setData(Qt.ItemDataRole.UserRole + 1, glyph)
+                item.setToolTip(plain(text))
+            self.places.addItem(item)
+            if route and route.key == here:
+                self.places.setCurrentItem(item)
+        self.places.blockSignals(False)
+        self.places.verticalScrollBar().setValue(scrolled)
+
+    def _open_place(self, item: QListWidgetItem) -> None:
+        if route := item.data(Qt.ItemDataRole.UserRole):
+            # Not from inside the list's own event, because opening a page rebuilds the list.
+            QTimer.singleShot(0, lambda: self._open_from_sidebar(route))
+
+    def _open_from_sidebar(self, route: Route) -> None:
+        self.open(route)
+        if route.page == "search":
+            self._focus_search()
+
+    def _place_menu(self, at) -> None:
+        item = self.places.itemAt(at)
+        route = item.data(Qt.ItemDataRole.UserRole) if item else None
+        if route and route.page == "playlist":
+            self.app.playlist_menu(route.value, self).exec(self.places.mapToGlobal(at))
+
+    # --- search ---------------------------------------------------------------------
+
+    def _focus_search(self) -> None:
+        self.search_box.setFocus()
+        self.search_box.selectAll()
+
+    def _search(self) -> None:
+        if words := " ".join(self.search_box.text().split()):
+            self.open(Route("search", words))
+
+    # --- messages -------------------------------------------------------------------
+
+    def _show_message(self, text: str, undo: Callable[[], None] | None) -> None:
+        self.message.setText(text)
+        self._undo_action = undo
+        self.undo.setVisible(undo is not None)
+        self.toast.show()
+        self.toast.raise_()
+        self._place_toast()
+        self._toast_timer.start(TOAST_UNDO_MS if undo else TOAST_MS)
+        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, text))
+
+    def _place_toast(self) -> None:
+        room = self.stack.width() - 48
+        self.message.setWordWrap(False)
+        self.toast.adjustSize()
+        if self.toast.width() > room:
+            self.message.setWordWrap(True)
+            self.toast.resize(room, self.toast.heightForWidth(room))
+        corner = self.stack.mapTo(self.centralWidget(), self.stack.rect().bottomLeft())
+        x = corner.x() + (self.stack.width() - self.toast.width()) // 2
+        self.toast.move(x, corner.y() - self.toast.height() - 14)
+
+    def _show_queue(self, on: bool) -> None:
+        self.queue.setVisible(on)
+        self._place_queue()
+
+    def _place_queue(self) -> None:
+        """Beside the page, or over it when the window is too narrow for both."""
+        beside = self._upper.indexOf(self.queue) >= 0
+        if self.width() >= ROOM_FOR_QUEUE:
+            if not beside:
+                self._upper.addWidget(self.queue)
+            return
+        if beside:
+            self._upper.removeWidget(self.queue)
+        whole = self.centralWidget()
+        width, height = self.queue.width(), whole.height() - BAR_HEIGHT
+        self.queue.setGeometry(whole.width() - width, 0, width, height)
+        self.queue.raise_()
+
+    def _run_undo(self) -> None:
+        if self._undo_action:
+            undo, self._undo_action = self._undo_action, None
+            undo()
+            self.app.say("Undone")
+
+    # --- the window itself ----------------------------------------------------------
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_queue()
+        if self.toast.isVisible():
+            self._place_toast()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.BackButton:
+            self._step(-1)
+        elif event.button() == Qt.MouseButton.ForwardButton:
+            self._step(1)
+        super().mouseReleaseEvent(event)
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            self.devices.hide_code()
+        super().changeEvent(event)
+
+    def closeEvent(self, event) -> None:
+        self.hide()
+        app = self.app
+        app.player.stop()
+        app.manager.stop()
+        app.downloads.cancel_all()
+        app.service.stop()
+        app.catalog.stop()
+        app.account.stop()
+        app.art.stop()
+        app.tasks.wait()
+        app.downloads.wait()
+        super().closeEvent(event)
+
+
+class _Middle(QWidget):
+    """Behind the search box and the page: the colour of what the page is about."""
+
+    def __init__(self, window: MainWindow):
+        super().__init__()
+        self._window = window
+        for signal in (window.app.art.loaded, window.app.player.changed, look.changed):
+            signal.connect(self._repaint)
+
+    def _repaint(self, *_) -> None:
+        self.update()
+
+    def follow(self, page: QWidget) -> None:
+        if isinstance(page, ScrollPage):
+            page.verticalScrollBar().valueChanged.connect(self.update)
+
+    def paintEvent(self, event) -> None:
+        page = self._window.page
+        if isinstance(page, ScrollPage):
+            top, height = -page.verticalScrollBar().value(), WASH_HEIGHT
+        elif isinstance(page, PlayingPage):
+            top, height = 0, self.height()
+        else:
+            return
+        if colour := page.tint():
+            wash(self, colour, top, height)
+
+
+class _Glass(QWidget):
+    """The magnifier inside the search box."""
+
+    def __init__(self, box: QLineEdit):
+        super().__init__(box)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(13, 10, 20, 20)
+        look.changed.connect(self.update)
+
+    def paintEvent(self, event) -> None:
+        draw(QPainter(self), "search", look.theme.muted, 0, 0, 20)

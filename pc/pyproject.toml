@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tunelink"
+version = "0.1.0"
+description = "Search YouTube and YouTube Music, organise playlists, sync with your phone"
+requires-python = ">=3.11"
+dependencies = [
+  "PySide6>=6.8",
+  "yt-dlp[default]>=2026.12.12",
+  "deno>=2.0",            # JavaScript runtime that yt-dlp needs for YouTube
+  "ytmusicapi>=1.12",
+  "noiseprotocol==0.3.1", # pinned: old but matches the published Noise vectors, see tests
+  "cryptography>=43",
+  "segno>=1.6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.8", "pefile"]
+
+[project.scripts]
+tunelink = "tunelink.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tunelink"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+faulthandler_timeout = 30
+
+[tool.ruff]
+line-length = 100
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

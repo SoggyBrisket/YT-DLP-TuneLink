@@ -1,0 +1,147 @@
+package tunelink.media
+
+import java.io.File
+import tunelink.core.Track
+
+enum class Source(val label: String) { YOUTUBE_MUSIC("YouTube Music"), YOUTUBE("YouTube") }
+
+enum class Kind { ALBUM, ARTIST, PLAYLIST, MIX }
+
+/** Something that opens as a page of its own. */
+data class Card(
+    val kind: Kind,
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val thumbnailUrl: String? = null,
+    val source: Source = Source.YOUTUBE_MUSIC,
+)
+
+/** A titled row of a page. */
+data class Shelf(val title: String, val cards: List<Card> = emptyList(), val tracks: List<Track> = emptyList())
+
+private val PICTURE_SITES = listOf("ytimg.com", "ggpht.com", "googleusercontent.com")
+
+/** The address, if pictures may come from there. A paired device could send any address. */
+fun safePicture(url: String?): String? = url?.takeIf {
+    val host = Regex("https://([a-z0-9.-]+)/.*").matchEntire(it)?.groupValues?.get(1)
+    host != null && PICTURE_SITES.any { site -> host == site || host.endsWith(".$site") }
+}
+
+val Track.picture: String?
+    get() = safePicture(thumbnailUrl) ?: videoId?.let { "https://i.ytimg.com/vi/$it/mqdefault.jpg" }
+
+data class Page(
+    val title: String,
+    val subtitle: String = "",
+    val thumbnailUrl: String? = null,
+    val tracks: List<Track> = emptyList(),
+    val shelves: List<Shelf> = emptyList(),
+)
+
+data class AccountInfo(val state: State = State.SIGNED_OUT, val name: String? = null) {
+    enum class State { SIGNED_OUT, SIGNED_IN, EXPIRED }
+}
+
+val AccountInfo?.isSignedIn: Boolean get() = this?.state == AccountInfo.State.SIGNED_IN
+
+/** Something from the account and when YouTube was asked for it. Null for what anyone can see. */
+class Dated<T>(val content: T, val atMillis: Long?)
+
+/** YouTube and YouTube Music. Every call may take seconds, and throws [MediaFailed]. */
+interface YouTube {
+    suspend fun search(query: String, source: Source): List<Track>
+
+    /** Artists, albums and playlists for these words. */
+    suspend fun shelves(query: String): List<Shelf>
+
+    /** [own] for cards from [home], which can be private. For those, see [home] about when to call it. */
+    suspend fun open(card: Card, own: Boolean, refresh: Boolean = false): Dated<Page>
+
+    /** The last copy of [open], without asking YouTube. */
+    suspend fun savedPage(card: Card, own: Boolean): Dated<Page>?
+
+    /** Downloads into [folder] and returns the file and its type. */
+    suspend fun download(videoId: String, folder: File, onProgress: (Long, Long?) -> Unit): Pair<File, String>
+
+    suspend fun account(): AccountInfo
+    suspend fun signIn(cookies: String): AccountInfo
+    suspend fun signOut(): AccountInfo
+
+    /**
+     * The person's own mixes, playlists and other rows. Uses the sign-in if the last copy is over a day
+     * old, or for a [refresh]. So call it only when the person opens that page, never at start or in the
+     * background, and with [refresh] only when they press Refresh.
+     */
+    suspend fun home(source: Source, refresh: Boolean = false): Dated<List<Shelf>>
+
+    /** The last copy of [home], without asking YouTube. */
+    suspend fun savedHome(source: Source): Dated<List<Shelf>>?
+}
+
+class HelperYouTube(private val helper: Helper) : YouTube {
+    override suspend fun search(query: String, source: Source) =
+        helper.ask("search", "query" to query, "source" to source.name).list(::track)
+
+    override suspend fun shelves(query: String) = helper.ask("shelves", "query" to query).list(::shelf)
+
+    override suspend fun open(card: Card, own: Boolean, refresh: Boolean) =
+        dated(helper.ask("open", "card" to fields(card), "own" to own, "refresh" to refresh), ::page)!!
+
+    override suspend fun savedPage(card: Card, own: Boolean) =
+        dated(helper.ask("saved_page", "card" to fields(card), "own" to own), ::page)
+
+    override suspend fun home(source: Source, refresh: Boolean) =
+        dated(helper.ask("home", "source" to source.name, "refresh" to refresh)) { it.list(::shelf) }!!
+
+    override suspend fun savedHome(source: Source) =
+        dated(helper.ask("saved_home", "source" to source.name)) { it.list(::shelf) }
+
+    private fun <T> dated(value: Any?, read: (Any?) -> T): Dated<T>? {
+        val d = value.asObject() ?: return null
+        return Dated(read(d["content"]), d["at"] as Long?)
+    }
+
+    private fun fields(card: Card) = mapOf(
+        "kind" to card.kind.name, "id" to card.id, "title" to card.title, "subtitle" to card.subtitle,
+        "thumbnail_url" to card.thumbnailUrl, "source" to card.source.name,
+    )
+
+    private fun page(value: Any?): Page {
+        val p = value.asObject()!!
+        return Page(
+            p["title"] as String, p["subtitle"] as String, p["thumbnail_url"] as String?,
+            p["tracks"].list(::track), p["shelves"].list(::shelf),
+        )
+    }
+
+    override suspend fun download(videoId: String, folder: File, onProgress: (Long, Long?) -> Unit): Pair<File, String> {
+        val args = arrayOf("video_id" to videoId, "folder" to folder.path)
+        val r = helper.ask("download", *args, settle = true, onProgress = onProgress).asObject()!!
+        return File(r["path"] as String) to r["mime"] as String
+    }
+
+    override suspend fun account() = accountInfo(helper.ask("account"))
+    override suspend fun signIn(cookies: String) = accountInfo(helper.ask("sign_in", "cookies" to cookies))
+    override suspend fun signOut() = accountInfo(helper.ask("sign_out"))
+
+    private fun <T> Any?.list(read: (Map<String, Any?>) -> T) = (this as List<*>).map { read(it.asObject()!!) }
+
+    private fun accountInfo(value: Any?): AccountInfo {
+        val a = value.asObject()!!
+        return AccountInfo(AccountInfo.State.valueOf((a["state"] as String).uppercase()), a["name"] as String?)
+    }
+
+    private fun track(t: Map<String, Any?>) = Track(
+        t["id"] as String, t["title"] as String, (t["artists"] as List<*>).map { it as String },
+        t["album"] as String?, t["duration_ms"] as Long?, t["thumbnail_url"] as String?,
+    )
+
+    private fun card(c: Map<String, Any?>) = Card(
+        Kind.valueOf(c["kind"] as String), c["id"] as String, c["title"] as String, c["subtitle"] as String,
+        c["thumbnail_url"] as String?, Source.valueOf(c["source"] as String),
+    )
+
+    private fun shelf(s: Map<String, Any?>) =
+        Shelf(s["title"] as String, s["cards"].list(::card), s["tracks"].list(::track))
+}

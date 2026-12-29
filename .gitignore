@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.gradle/
+local.properties
+*.apk
+hs_err_pid*.log
+*.jks
+*.keystore
+*.p12

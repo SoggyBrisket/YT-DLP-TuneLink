@@ -1,0 +1,481 @@
+package tunelink.core
+
+import java.security.SecureRandom
+import java.util.UUID
+
+/**
+ * This device's library. It can be changed while apart from the other device and merged later
+ * without losing anything. The rules are in docs/data-model.md; the PC's twin is core/store.py.
+ *
+ * Safe to use from any thread. Every call reads or writes the disk, so keep it off Android's main
+ * thread. Unknown ids throw [NoSuchElementException].
+ */
+class Store(private val db: Database, private val clock: () -> Long = System::currentTimeMillis) :
+    AutoCloseable {
+    private val lock = Any()
+    private var inTransaction = false
+
+    /** New each time the library is opened, so changes made after a restore look different. */
+    private val mark = randomMark()
+
+    init {
+        transaction {
+            when (val version = db.query("PRAGMA user_version") { it.long(0) }.single()) {
+                0L -> {
+                    SCHEMA.forEach { db.execute(it) }
+                    db.execute("PRAGMA user_version=$SCHEMA_VERSION")
+                    set("device_id", UUID.randomUUID().toString())
+                    set("actor", newActor())
+                    set("vv", emptyMap<String, Long>())
+                    set("hlc", 0L)
+                }
+                SCHEMA_VERSION -> Unit
+                else -> error("library was made by a different app version ($version)")
+            }
+            // Added later. A library from before starts with no runs.
+            db.execute("CREATE TABLE IF NOT EXISTS runs (first_seq INTEGER PRIMARY KEY, mark TEXT NOT NULL)")
+        }
+    }
+
+    override fun close() = synchronized(lock) { db.close() }
+
+    val deviceId: String get() = get("device_id") as String
+
+    /** The person's switch for using Wi-Fi beside Bluetooth. On at first. Change it with WifiLinks. */
+    internal var wifiAllowed: Boolean
+        get() = query("SELECT value FROM meta WHERE key='wifi'") { it.string(0) }.firstOrNull() != "false"
+        set(value) = transaction { set("wifi", value) }
+
+    // --- library ---------------------------------------------------------------------------
+
+    /** Does nothing if the track is already in the library. */
+    fun addTrack(track: Track) = transaction {
+        if (!isAlive(Record.TRACK, track.id)) write(Record.TRACK, track.id, track.toFields())
+    }
+
+    fun tracks(): List<Track> = loadTracks(alive = true)
+
+    /**
+     * Removes the track from the library and every playlist. The audio file stays on the device.
+     * Returns the playlist items it removed, so that [restoreTrack] can undo all of it.
+     */
+    fun removeTrack(trackId: String): List<String> = transaction {
+        require(Record.TRACK, trackId)
+        val items = db.query("SELECT id FROM records WHERE kind='item' AND alive=1 AND track_id=?", trackId) {
+            it.string(0)
+        }
+        for (id in items) delete(Record.ITEM, id)
+        delete(Record.TRACK, trackId)
+        items
+    }
+
+    fun removedTracks(): List<Track> = loadTracks(alive = false)
+
+    fun restoreTrack(trackId: String, items: List<String> = emptyList()) = transaction {
+        touch(Record.TRACK, trackId)
+        for (id in items) touch(Record.ITEM, id)
+    }
+
+    private fun loadTracks(alive: Boolean) =
+        query("SELECT id, fields FROM records WHERE kind='track' AND alive=${alive.sql}") {
+            Track.fromFields(it.string(0), fields(it.string(1)))
+        }.sortedWith(compareBy<Track> { it.title.lowercase() }.thenBy(ByCodePoint) { it.id })
+
+    // --- playlists -------------------------------------------------------------------------
+
+    /** Returns the new playlist's id. A name needs 1 to 200 characters. */
+    fun createPlaylist(name: String): String = transaction {
+        UUID.randomUUID().toString().also { write(Record.PLAYLIST, it, mapOf("name" to cleanName(name))) }
+    }
+
+    fun renamePlaylist(playlistId: String, name: String) = transaction {
+        require(Record.PLAYLIST, playlistId)
+        write(Record.PLAYLIST, playlistId, mapOf("name" to cleanName(name)))
+    }
+
+    /** The songs stay in the library, and [restorePlaylist] brings the playlist back whole. */
+    fun deletePlaylist(playlistId: String) = transaction {
+        require(Record.PLAYLIST, playlistId)
+        delete(Record.PLAYLIST, playlistId)
+    }
+
+    fun restorePlaylist(playlistId: String) = transaction { touch(Record.PLAYLIST, playlistId) }
+
+    fun playlists(): List<Playlist> = loadPlaylists(alive = true)
+
+    fun removedPlaylists(): List<Playlist> = loadPlaylists(alive = false)
+
+    private fun loadPlaylists(alive: Boolean) = query(
+        "SELECT p.id, p.fields, (SELECT COUNT(*) FROM records i WHERE i.kind='item' AND i.alive=1" +
+            " AND i.playlist_id=p.id) FROM records p WHERE p.kind='playlist' AND p.alive=${alive.sql}",
+    ) {
+        val name = (fields(it.string(1))["name"] as? String).orEmpty().ifEmpty { "Untitled" }
+        Playlist(it.string(0), name, it.long(2).toInt())
+    }.sortedWith(compareBy<Playlist> { it.name.lowercase() }.thenBy(ByCodePoint) { it.id })
+
+    /** The playlist's songs, in order. */
+    fun items(playlistId: String): List<PlaylistItem> = query(
+        "SELECT i.id, i.fields, t.id, t.fields FROM records i JOIN records t ON t.kind='track'" +
+            " AND t.id=i.track_id WHERE i.kind='item' AND i.alive=1 AND i.playlist_id=?",
+        playlistId,
+    ) {
+        val rank = fields(it.string(1))["rank"] as String
+        PlaylistItem(it.string(0), playlistId, rank, Track.fromFields(it.string(2), fields(it.string(3))))
+    }.sortedWith(compareBy<PlaylistItem> { it.rank }.thenBy(ByCodePoint) { it.id })
+
+    /** Adds the song at the end, and to the library if it isn't there. Returns the item's id. */
+    fun addToPlaylist(playlistId: String, track: Track): String = transaction {
+        require(Record.PLAYLIST, playlistId)
+        addTrack(track)
+        val id = UUID.randomUUID().toString()
+        putItem(id, playlistId, track.id, Rank.between(items(playlistId).lastOrNull()?.rank, null))
+        id
+    }
+
+    fun removeItem(itemId: String) = transaction {
+        require(Record.ITEM, itemId)
+        delete(Record.ITEM, itemId)
+    }
+
+    fun restoreItem(itemId: String) = transaction {
+        touch(Record.ITEM, itemId)
+        touch(Record.TRACK, load(Record.ITEM, itemId)!!.fields["track_id"] as String)
+    }
+
+    /** Moves a song within its playlist. [newIndex] counts without the moved song itself. */
+    fun moveItem(itemId: String, newIndex: Int) = transaction {
+        require(Record.ITEM, itemId)
+        val playlistId = load(Record.ITEM, itemId)!!.fields["playlist_id"] as String
+        val (moving, others) = items(playlistId).partition { it.id == itemId }
+        val moved = moving.firstOrNull() ?: throw NoSuchElementException(itemId)
+        val index = newIndex.coerceIn(0, others.size)
+        val before = others.getOrNull(index - 1)?.rank
+        val after = others.getOrNull(index)?.rank
+        if (before != null && after != null && before >= after) {
+            // Both devices added at the same spot. Spread everything out once.
+            var rank: String? = null
+            for (item in others.take(index) + moved + others.drop(index)) {
+                rank = Rank.between(rank, null)
+                putItem(item.id, playlistId, item.track.id, rank)
+            }
+        } else {
+            putItem(itemId, playlistId, moved.track.id, Rank.between(before, after))
+        }
+    }
+
+    private fun putItem(id: String, playlistId: String, trackId: String, rank: String) {
+        write(Record.ITEM, id, mapOf("playlist_id" to playlistId, "track_id" to trackId, "rank" to rank))
+        touch(Record.PLAYLIST, playlistId)
+        touch(Record.TRACK, trackId)
+    }
+
+    private fun cleanName(name: String): String {
+        val clean = name.wellFormed().split(SPACES).filter { it.isNotEmpty() }.joinToString(" ")
+        require(clean.characters in 1..200) { "a playlist name needs 1 to 200 characters" }
+        return clean
+    }
+
+    // --- likes and dislikes ----------------------------------------------------------------
+
+    /** Raises the song's score by 10, up to 100. Returns the new score. */
+    fun like(trackId: String): Int = vote(trackId, Score.VOTE_POINTS)
+
+    /** Lowers the song's score by 10, down to -100. Returns the new score. */
+    fun dislike(trackId: String): Int = vote(trackId, -Score.VOTE_POINTS)
+
+    /** From -100 to 100. A song without votes has 0. */
+    fun score(trackId: String): Int =
+        votes(" AND track_id=?", trackId).fold(0) { score, (_, points) -> Score.add(score, points) }
+
+    /** The score of every song that has votes, by track id. All others have 0. */
+    fun scores(): Map<String, Int> =
+        votes("").groupingBy { it.first }.fold(0) { score, (_, points) -> Score.add(score, points) }
+
+    private fun vote(trackId: String, points: Int): Int = transaction {
+        require(Record.TRACK, trackId)
+        val old = score(trackId)
+        val new = Score.add(old, points)
+        if (new != old) {
+            val fields = mapOf("track_id" to trackId, "points" to points.toLong())
+            write(Record.VOTE, UUID.randomUUID().toString(), fields)
+        }
+        new
+    }
+
+    /** Track id and points, oldest vote first: the order matters at the limits. */
+    private fun votes(where: String, vararg values: Any): List<Pair<String, Int>> = query(
+        "SELECT track_id, fields FROM records WHERE kind='vote' AND alive=1$where ORDER BY hlc, hlc_actor, id",
+        *values,
+    ) { it.string(0) to (fields(it.string(1))["points"] as Long).toInt() }
+
+    // --- sync ------------------------------------------------------------------------------
+
+    internal class Batch(val records: List<Record>, val known: Known)
+
+    internal fun known(): Known = transaction {
+        val vv = versionVector()
+        val actor = get("actor") as String
+        val own = markOf(vv[actor] ?: 0)
+        Known(vv, if (own == null) otherMarks() else otherMarks() + (actor to own))
+    }
+
+    /** Records the peer lacks, and what the peer has after merging them. */
+    internal fun changesSince(peer: Known): Batch = transaction {
+        recoverIfRestored(peer)
+        val records = db.query("SELECT $COLUMNS FROM records", read = ::record)
+        Batch(records.filter { !peer.vv.covers(it.changes) }, known())
+    }
+
+    /**
+     * If the peer knows changes of ours that we don't have, this library was put back from a backup.
+     * Using the old numbers again would hide edits, so continue as a new actor, forget what we claimed to
+     * have, and announce everything alive again. That may bring back a deleted song, never lose one.
+     */
+    private fun recoverIfRestored(peer: Known): Boolean {
+        val old = get("actor") as String
+        val n = peer.vv[old] ?: 0
+        val mark = peer.marks[old]
+        val isRestored = n > (versionVector()[old] ?: 0) || (n > 0 && mark != null && mark != markOf(n))
+        if (!isRestored) return false
+        val records = db.query("SELECT $COLUMNS FROM records", read = ::record)
+        val changed = records.filter { old in it.writes || old in it.seen || old in it.changes }
+        for (r in changed) save(r.copy(writes = r.writes - old, seen = r.seen - old, changes = r.changes - old))
+        set("vv", versionVector() - old)
+        set("actor", newActor())
+        db.execute("DELETE FROM runs")
+        for (r in records) if (r.isAlive) touch(r.kind, r.id)
+        // The rest are deletions. Without this the peer would never hear of those made since the restore.
+        for (r in changed) if (!r.isAlive) announce(r.kind, r.id)
+        return true
+    }
+
+    /** The mark of this device's own change [n]. Null if it was made before there were marks. */
+    private fun markOf(n: Long): String? =
+        db.query("SELECT mark FROM runs WHERE first_seq<=? ORDER BY first_seq DESC LIMIT 1", n) { it.string(0) }
+            .firstOrNull()
+
+    /** The marks of the other actors' newest changes. This device's own come from the runs. */
+    private fun otherMarks(): Map<String, String> =
+        (db.query("SELECT value FROM meta WHERE key='marks'") { it.string(0) }.firstOrNull() ?: "{}")
+            .let { Json.parse(it).asObject()!!.mapValues { (_, mark) -> mark as String } }
+
+    /**
+     * Counts as a use of everything in the library, so that deletions made elsewhere and not merged yet
+     * can't remove any of it. For when the person says no to a [LargeRemoval]; then sync again.
+     */
+    fun keepEverything() = transaction {
+        db.query("SELECT kind, id FROM records WHERE alive=1") { it.string(0) to it.string(1) }
+            .forEach { (kind, id) -> touch(kind, id) }
+    }
+
+    /** Applies a complete batch from the peer's [changesSince]: all of it, or none of it. */
+    internal fun merge(records: List<Record>, peer: Known, allowLargeRemoval: Boolean = false): Removals {
+        if (!records.all { peer.vv.covers(it.changes) }) throw InvalidRecord("batch does not cover its own records")
+        // Its own transaction: what it changes has to stay, although the batch is dropped.
+        if (transaction { recoverIfRestored(peer) }) throw PullAgain()
+        return transaction {
+            val before = visible()
+            var newest = get("hlc") as Long
+            for (incoming in records) {
+                val merged = incoming.mergedInto(load(incoming.kind, incoming.id))
+                newest = maxOf(newest, merged.hlc)
+                save(merged)
+            }
+            set("hlc", newest)
+            val known = known().merge(peer)
+            set("vv", known.vv)
+            set("marks", known.marks - (get("actor") as String))
+            val after = visible()
+            val removals = Removals(
+                tracks = (before.tracks - after.tracks.keys).values.toList(),
+                playlists = (before.playlists - after.playlists.keys).values.toList(),
+                items = (before.items - after.items).size,
+            )
+            if (removals.isLarge && !allowLargeRemoval) throw LargeRemoval(removals)
+            removals
+        }
+    }
+
+    private class Visible(val tracks: Map<String, String>, val playlists: Map<String, String>, val items: Set<String>)
+
+    private fun visible(): Visible {
+        val playlists = playlists().associate { it.id to it.name }
+        val items = db.query("SELECT id, playlist_id FROM records WHERE kind='item' AND alive=1") {
+            it.string(0) to it.string(1)
+        }
+        return Visible(
+            tracks().associate { it.id to it.title },
+            playlists,
+            items.filter { it.second in playlists }.mapTo(HashSet()) { it.first },
+        )
+    }
+
+    // --- this device only: audio files and paired devices ----------------------------------
+
+    fun setFile(f: AudioFile) = transaction {
+        db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?)", f.trackId, f.path, f.size, f.sha256, f.mime)
+    }
+
+    fun file(trackId: String): AudioFile? =
+        query("SELECT * FROM files WHERE track_id=?", trackId, read = ::audioFile).firstOrNull()
+
+    fun files(): List<AudioFile> = query("SELECT * FROM files ORDER BY track_id", read = ::audioFile)
+
+    private fun audioFile(r: Database.Row) =
+        AudioFile(r.string(0), r.string(1), r.long(2), r.string(3), r.string(4))
+
+    /** Devices this one is paired with, oldest first. */
+    fun peers(): List<Peer> = query("SELECT * FROM peers ORDER BY paired_at") {
+        Peer(it.bytes(0), it.string(1), it.string(2), it.long(3))
+    }
+
+    internal fun addPeer(peer: Peer) = transaction {
+        // Pairing a device again replaces its old key.
+        db.execute("DELETE FROM peers WHERE device_id=?", peer.deviceId)
+        db.execute(
+            "INSERT OR REPLACE INTO peers VALUES (?,?,?,?)",
+            peer.publicKey, peer.deviceId, peer.name, peer.pairedAtSeconds,
+        )
+    }
+
+    /** Forgets a paired device. While connected to it, use LinkSession.unpair(), which also tells it. */
+    fun removePeer(peer: Peer) = transaction { db.execute("DELETE FROM peers WHERE static_key=?", peer.publicKey) }
+
+    // --- plumbing --------------------------------------------------------------------------
+
+    private fun <T> transaction(block: () -> T): T = synchronized(lock) {
+        if (inTransaction) return block()
+        inTransaction = true
+        try {
+            db.transaction(block)
+        } finally {
+            inTransaction = false
+        }
+    }
+
+    private fun <T> query(sql: String, vararg values: Any, read: (Database.Row) -> T): List<T> =
+        synchronized(lock) { db.query(sql, *values, read = read) }
+
+    private fun get(key: String): Any? =
+        Json.parse(query("SELECT value FROM meta WHERE key=?", key) { it.string(0) }.single())
+
+    private fun set(key: String, value: Any) =
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", key, Json.write(value))
+
+    private fun versionVector(): VersionVector = versionVector(get("vv"))
+
+    /** The next change number of this device's actor, already counted in the version vector. */
+    private fun nextChange(): Pair<String, Long> {
+        val actor = get("actor") as String
+        val vv = versionVector()
+        val seq = (vv[actor] ?: 0) + 1
+        // The first change since the library was opened starts a run.
+        if (markOf(seq) != mark) db.execute("INSERT INTO runs VALUES (?,?)", seq, mark)
+        set("vv", vv + (actor to seq))
+        return actor to seq
+    }
+
+    private fun nextHlc(): Long {
+        // Wall-clock milliseconds plus a counter that never goes back, even if the clock does.
+        val hlc = maxOf(get("hlc") as Long + 1, clock() shl 16)
+        set("hlc", hlc)
+        return hlc
+    }
+
+    private fun write(kind: String, id: String, fields: Map<String, Any?>) {
+        val old = load(kind, id)
+        val change = nextChange()
+        val record = Record(
+            kind, id,
+            old?.fields.orEmpty() + fields, // keep fields that a newer app version added
+            nextHlc(), change.first,
+            old?.writes.orEmpty() + change, old?.seen.orEmpty(), old?.changes.orEmpty() + change,
+        )
+        record.check()
+        save(record)
+    }
+
+    /** Counts as a use of the record, so a deletion made elsewhere can't remove it unseen. */
+    private fun touch(kind: String, id: String) {
+        val old = load(kind, id) ?: throw NoSuchElementException(id)
+        val change = nextChange()
+        save(old.copy(writes = old.writes + change, changes = old.changes + change))
+    }
+
+    /** Has the record sent again as it is. */
+    private fun announce(kind: String, id: String) {
+        val old = load(kind, id) ?: throw NoSuchElementException(id)
+        save(old.copy(changes = old.changes + nextChange()))
+    }
+
+    private fun delete(kind: String, id: String) {
+        val old = load(kind, id) ?: throw NoSuchElementException(id)
+        val change = nextChange()
+        save(old.copy(changes = old.changes + change, seen = old.seen.max(versionVector())))
+    }
+
+    private fun isAlive(kind: String, id: String) =
+        db.query("SELECT 1 FROM records WHERE kind=? AND id=? AND alive=1", kind, id) {}.isNotEmpty()
+
+    private fun require(kind: String, id: String) {
+        if (!isAlive(kind, id)) throw NoSuchElementException(id)
+    }
+
+    private fun load(kind: String, id: String): Record? =
+        db.query("SELECT $COLUMNS FROM records WHERE kind=? AND id=?", kind, id, read = ::record).firstOrNull()
+
+    private fun save(r: Record) = db.execute(
+        "INSERT OR REPLACE INTO records ($COLUMNS,alive,playlist_id,track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        r.kind, r.id, Json.write(r.fields), r.hlc, r.hlcActor,
+        Json.write(r.writes), Json.write(r.seen), Json.write(r.changes), r.isAlive.sql,
+        if (r.kind == Record.ITEM) r.fields["playlist_id"] as String else "",
+        if (r.kind == Record.ITEM || r.kind == Record.VOTE) r.fields["track_id"] as String else "",
+    )
+
+    private fun record(r: Database.Row) = Record(
+        r.string(0), r.string(1), fields(r.string(2)), r.long(3), r.string(4),
+        versionVector(Json.parse(r.string(5))),
+        versionVector(Json.parse(r.string(6))),
+        versionVector(Json.parse(r.string(7))),
+    )
+
+    private companion object {
+        const val SCHEMA_VERSION = 1L
+        const val COLUMNS = "kind,id,fields,hlc,hlc_actor,writes,seen,changes"
+        val SPACES = Regex("[\\s\\p{Z}\\u001c-\\u001f\\u0085]+")
+
+        // Android 8 has SQLite 3.18, so no generated columns, JSON functions or upserts.
+        val SCHEMA = listOf(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            "CREATE TABLE records (kind TEXT NOT NULL, id TEXT NOT NULL, fields TEXT NOT NULL," +
+                " hlc INTEGER NOT NULL, hlc_actor TEXT NOT NULL, writes TEXT NOT NULL, seen TEXT NOT NULL," +
+                " changes TEXT NOT NULL, alive INTEGER NOT NULL, playlist_id TEXT NOT NULL," +
+                " track_id TEXT NOT NULL, PRIMARY KEY (kind, id))",
+            "CREATE INDEX records_playlist ON records(playlist_id) WHERE kind='item'",
+            "CREATE INDEX records_track ON records(track_id) WHERE kind='item'",
+            "CREATE INDEX records_vote ON records(track_id) WHERE kind='vote'",
+            "CREATE TABLE files (track_id TEXT PRIMARY KEY, path TEXT NOT NULL, size INTEGER NOT NULL," +
+                " sha256 TEXT NOT NULL, mime TEXT NOT NULL)",
+            "CREATE TABLE peers (static_key BLOB PRIMARY KEY, device_id TEXT NOT NULL, name TEXT NOT NULL," +
+                " paired_at INTEGER NOT NULL)",
+        )
+
+        val Boolean.sql: Long get() = if (this) 1 else 0
+
+        fun randomMark() =
+            ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+        fun newActor() = UUID.randomUUID().toString().replace("-", "")
+
+        fun fields(json: String): Map<String, Any?> = Json.parse(json).asObject()!!
+    }
+}
+
+/** The peer's changes would remove a lot. Nothing was applied: ask the person. */
+class LargeRemoval(val removals: Removals) : Exception("sync would remove many songs or playlists")
+
+/**
+ * This library turned out to be an old backup, so the batch was cut short. Nothing was applied;
+ * ask again with what is now [Store.known].
+ */
+internal class PullAgain : Exception()

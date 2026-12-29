@@ -1,0 +1,286 @@
+"""The real PC code, driven by the Kotlin tests: one JSON command per line in, one answer out."""
+
+import ipaddress
+import json
+import random
+import socket
+import sqlite3
+import sys
+import threading
+import time
+from pathlib import Path
+
+from tunelink.core import rank
+from tunelink.core.model import Position, Track
+from tunelink.core.store import InvalidRecord, PullAgain, Store, valid_position
+from tunelink.link import session as link
+from tunelink.link.pairing import PairingDesk
+from tunelink.link.secure import HandshakeFailed, Identity
+from tunelink.link.stream import SocketStream
+from tunelink.media.service import MediaFolder
+from tunelink.wifi import WifiLinks, dial
+
+dial.HOME_NETWORKS.append(ipaddress.ip_network("127.0.0.0/8"))  # the simulated phone is here
+
+now = {}  # clock per store, None means the real one
+stores = []
+
+
+def track(t):
+    return Track(t["id"], t["title"], tuple(t.get("artists", ())))
+
+
+# --- stores -------------------------------------------------------------------------------
+
+
+def new_store(path=":memory:"):
+    n = len(stores)
+    now[n] = None
+    stores.append(Store(path, clock=lambda: int(time.time() * 1000) if now[n] is None else now[n]))
+    return n
+
+
+def backup(store, path):
+    stores[store]._db.execute("VACUUM INTO ?", (path,))
+
+
+def set_clock(store, ms):
+    now[store] = ms
+
+
+def edit(store, action, args):
+    args = [track(a) if isinstance(a, dict) else a for a in args]
+    return getattr(stores[store], action)(*args)
+
+
+def view(store):
+    s = stores[store]
+    return {
+        "tracks": sorted([t.id, t.title, list(t.artists)] for t in s.tracks()),
+        "playlists": sorted(
+            [p.id, p.name, p.track_count, [[i.id, i.track.id] for i in s.items(p.id)]]
+            for p in s.playlists()
+        ),
+        "scores": s.scores(),
+    }
+
+
+def close(store):
+    stores[store].close()
+
+
+def known(store):
+    at = stores[store].position()
+    return {"vv": at.vv, "marks": at.marks}
+
+
+def changes(store, since):
+    records, at = stores[store].changes_since(valid_position(since["vv"], since.get("marks")))
+    return {"records": records, "vv": at.vv, "marks": at.marks}
+
+
+def merge(store, batch):
+    r = stores[store].merge(batch["records"], Position(batch["vv"], batch["marks"]), True)
+    return [sorted(r.tracks), sorted(r.playlists), r.items]
+
+
+def valid(texts):
+    def ok(text):
+        try:
+            Store(":memory:").merge([json.loads(text)], Position({"a": 1}))
+            return True
+        except ValueError:  # InvalidRecord, broken JSON, and text that can't be stored
+            return False
+
+    return [ok(t) for t in texts]
+
+
+def ranks(pairs):
+    return [rank.between(*p) for p in pairs]
+
+
+# --- one PC that the phone connects to ------------------------------------------------------
+
+
+class PC:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.store = stores[new_store(self.root / "pc.db")]
+        self.media = MediaFolder(self.root / "pc-audio", self.store)
+        self.identity = Identity.generate()
+        self.time = 0.0
+        self.desk = PairingDesk(clock=lambda: self.time)
+        self.session = None
+        self.changes = 0
+        self.wifi_changes = 0
+        self.wifi = WifiLinks(
+            self.identity, self.store, self.media, "Søren's PC",
+            on_library_changed=self.changed_over_wifi,
+        )  # fmt: skip
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.answered = threading.Semaphore(0)
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        while True:
+            stream = SocketStream(self.server.accept()[0])
+            self.session = None
+            try:
+                s = link.listen(
+                    stream, self.identity, self.store, self.media, "Søren's PC", self.desk
+                )
+                s.on_library_changed = self.changed
+                self.wifi.attach(s)
+                self.session = s.start()
+            except HandshakeFailed:
+                pass
+            self.answered.release()
+
+    def changed(self):
+        self.changes += 1
+
+    def changed_over_wifi(self, key):
+        self.wifi_changes += 1
+
+
+pc = None
+
+
+def start_pc(root):
+    global pc
+    pc = PC(root)
+    return {"store": len(stores) - 1, "port": pc.server.getsockname()[1]}
+
+
+def offer():
+    # A Windows PC's name can hold anything.
+    code = pc.desk.open("Søren's PC & more", pc.identity.public_key, "AA:BB:CC:DD:EE:FF")
+    return code.to_uri()
+
+
+def advance(seconds):
+    pc.time += seconds
+
+
+def connected():
+    """Wait for the PC to finish a handshake. False if it refused."""
+    assert pc.answered.acquire(timeout=20)
+    return pc.session is not None
+
+
+def peers():
+    return [[p.name, p.device_id] for p in pc.store.peers()]
+
+
+def closed():
+    end = time.monotonic() + 5
+    while not pc.session.closed and time.monotonic() < end:
+        time.sleep(0.01)
+    return pc.session.closed
+
+
+def library_changes():
+    return pc.changes
+
+
+def add_song(n, size):
+    t = Track(f"yt:{n:011d}", f"Song {n}")
+    pc.store.add_track(t)
+    source = pc.media.root / "incoming"
+    source.write_bytes(random.Random(n).randbytes(size))
+    f = pc.media.adopt(t.id, source, "audio/webm")
+    return {"track_id": f.track_id, "sha256": f.sha256, "path": str(pc.media.find(t.id))}
+
+
+def damage(track_id):
+    path = pc.media.find(track_id)
+    path.write_bytes(bytes(path.stat().st_size))
+
+
+def sync(allow=False):
+    pc.session.sync_library(allow)
+
+
+def notify():
+    pc.session.notify_library_changed()
+
+
+def copy_missing():
+    return [pc.session.fetch_file(f).sha256 for f in pc.session.missing_files()]
+
+
+def read_while_copying():
+    """Start a bulk copy, then play. Returns the finishing order."""
+    (f,) = pc.session.missing_files()
+    order = []
+
+    def run(name, *args, **kw):
+        pc.session.read(f, *args, **kw)
+        order.append(name)
+
+    bulk = threading.Thread(target=run, args=("bulk", 0, 1_000_000), kwargs={"playing": False})
+    bulk.start()
+    time.sleep(0.05)
+    run("playing", 1_000_000, 100_000)
+    bulk.join(20)
+    return order
+
+
+def phone_key():
+    return pc.session.peer.static_key
+
+
+def allow_wifi(on):
+    pc.wifi.set_enabled(on)
+
+
+def on_wifi():
+    return pc.wifi.on_wifi(phone_key())
+
+
+def wifi_changes():
+    return pc.wifi_changes
+
+
+def copy_over_best():
+    """Copy what is missing. Returns the hash of each song, and which links carried them."""
+    used = []
+
+    def progress(done, total):
+        used.append(on_wifi())
+        end = time.monotonic() + 5
+        while not on_wifi() and time.monotonic() < end:  # give the phone time to open its door
+            time.sleep(0.01)
+
+    missing = pc.wifi.best(phone_key()).missing_files()
+    done = [pc.wifi.fetch_file(phone_key(), f, progress).sha256 for f in missing]
+    return {"done": done, "used": used}
+
+
+def unpair_everywhere():
+    pc.wifi.unpair(phone_key())
+
+
+def unpair():
+    pc.session.unpair()
+
+
+def hang_up():
+    pc.session.close()
+
+
+def send_raw(hex):
+    pc.session._channel.send(bytes.fromhex(hex))
+
+
+COMMANDS = {f.__name__: f for f in list(globals().values()) if callable(f)}
+
+for line in sys.stdin:
+    message = json.loads(line)
+    try:
+        answer = {"ok": COMMANDS[message.pop("do")](**message)}
+    except (InvalidRecord, PullAgain, KeyError, sqlite3.Error) as e:
+        answer = {"error": type(e).__name__}
+    except Exception as e:
+        answer = {"error": type(e).__name__, "text": repr(e)}
+    print(json.dumps(answer), flush=True)

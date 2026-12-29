@@ -1,0 +1,223 @@
+"""Runs the PC's search, download and account code on the phone.
+
+The app starts this with the Python inside youtubedl-android and talks to it in lines of JSON over
+stdin and stdout. The first line holds the settings. After that:
+
+    app:    {"id": 1, "op": "search", "args": {...}}      {"id": 1, "op": "cancel"}
+    helper: {"id": 1, "progress": [done, total]}, then {"id": 1, "result": ...}
+            or {"id": 1, "error": "text for the person", "kind": "failed", "cancelled" or "expired"}
+            {"keep": "sign_in", "value": "<base64>" or null}: keep it encrypted, or forget it.
+            The same for "pages", the last pages of the account.
+
+The sign-in passes through here, so nothing may write these lines to a log.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import sys
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, TextIO
+
+from tunelink.core import secrets
+from tunelink.core.model import Track
+from tunelink.media.account import Account, AccountError, SignInExpired, feed_in_process
+from tunelink.media.pages import Card, Catalog, Kind, Page, Shelf
+from tunelink.media.saved_pages import Saved
+from tunelink.media.service import MIME_BY_SUFFIX, MediaService, Source, watch_url
+from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
+
+
+class Store:
+    """The app keeps these bytes, encrypted with a key that can't leave the phone."""
+
+    def __init__(self, name: str, settings: dict[str, Any], send: Callable[[dict[str, Any]], None]):
+        self._name, self._send = name, send
+        self._saved, self._lost = settings.get(name), bool(settings.get(f"{name}_lost"))
+
+    def load(self) -> bytes | None:
+        if self._lost:
+            raise secrets.Unreadable("the phone can't open it any more")
+        return base64.b64decode(self._saved) if self._saved else None
+
+    def save(self, secret: bytes) -> None:
+        self._send({"keep": self._name, "value": base64.b64encode(secret).decode()})
+
+    def clear(self) -> None:
+        self._send({"keep": self._name, "value": None})
+
+
+class Helper:
+    def __init__(self, out: TextIO, settings: dict[str, Any], **parts: Any):
+        """`parts` replaces the pieces that need the internet, for tests."""
+        self._out = out
+        self._write_lock = threading.Lock()
+        self._cancelled: dict[int, threading.Event] = {}
+        ytdlp = parts.get("ytdlp") or YtDlp(lambda: settings["ytdlp"])
+        music = parts.get("ytmusic")
+        self._ytdlp = ytdlp
+        self._media = MediaService(None, ytdlp, music)  # the app itself keeps the files
+        self._catalog = Catalog(ytdlp, music)
+        sign_in, pages = (Store(name, settings, self._send) for name in ("sign_in", "pages"))
+        self._account = Account(sign_in, pages=pages, feed=feed_in_process)
+        # Downloads take long, so they must not keep a search waiting.
+        self._downloads = ThreadPoolExecutor(2)
+        self._others = ThreadPoolExecutor(4)
+
+    def serve(self, lines: TextIO) -> None:
+        """Until the app closes its end."""
+        for line in lines:
+            message = json.loads(line)
+            id, op = message["id"], message["op"]
+            if op == "cancel":
+                if event := self._cancelled.get(id):
+                    event.set()
+                continue
+            self._cancelled[id] = threading.Event()
+            pool = self._downloads if op == "download" else self._others
+            pool.submit(self._answer, id, op, message.get("args") or {})
+        self._ytdlp.stop()
+
+    def _answer(self, id: int, op: str, args: dict[str, Any]) -> None:
+        cancel = self._cancelled[id]
+        try:
+            if cancel.is_set():
+                raise Cancelled
+            result = getattr(self, f"_do_{op}")(id, cancel, **args)
+            answer = {"id": id, "result": result}
+        except Cancelled:
+            answer = {"id": id, "error": "Cancelled", "kind": "cancelled"}
+        except SignInExpired as e:
+            answer = {"id": id, "error": str(e), "kind": "expired"}
+        except (AccountError, YtDlpError) as e:
+            answer = {"id": id, "error": str(e), "kind": "failed"}
+        except Exception as e:  # noqa: BLE001 - its text could hold an answer from the account, so leave it out
+            text = f"Something went wrong ({type(e).__name__}). Please try again."
+            answer = {"id": id, "error": text, "kind": "failed"}
+        finally:
+            del self._cancelled[id]
+        self._send(answer)
+
+    def _send(self, message: dict[str, Any]) -> None:
+        line = json.dumps(message)
+        with self._write_lock:
+            self._out.write(line + "\n")
+            self._out.flush()
+
+    # --- what the app can ask -----------------------------------------------------------
+
+    def _do_search(self, _id, _cancel, query: str, source: str, limit: int = 30) -> Any:
+        return [_track(t) for t in self._media.search(query, Source[source], limit)]
+
+    def _do_shelves(self, _id, _cancel, query: str) -> Any:
+        return [_shelf(s) for s in self._catalog.search(query)]
+
+    def _do_open(self, _id, _cancel, card: dict[str, Any], own: bool, refresh: bool) -> Any:
+        c = _to_card(card)
+        if not _is_own(c, own):
+            return {"content": _page(self._catalog.open(c)), "at": None}
+        page = self._account.open(c, refresh)
+        saved = self._account.saved_page(c)
+        return {"content": _page(page), "at": _millis(saved)}
+
+    def _do_saved_page(self, _id, _cancel, card: dict[str, Any], own: bool) -> Any:
+        c = _to_card(card)
+        saved = self._account.saved_page(c) if _is_own(c, own) else None
+        return saved and {"content": _page(saved.content), "at": _millis(saved)}
+
+    def _do_download(self, id, cancel, video_id: str, folder: str) -> Any:
+        def progress(done: int, total: int | None) -> None:
+            self._send({"id": id, "progress": [done, total]})
+
+        path = self._ytdlp.download_audio(watch_url(video_id), Path(folder), progress, cancel)
+        mime = MIME_BY_SUFFIX.get(path.suffix.lower())
+        if mime is None:
+            raise YtDlpError(f"unexpected audio type {path.suffix}")
+        return {"path": str(path), "mime": mime}
+
+    def _do_version(self, _id, _cancel) -> Any:
+        return self._ytdlp.version()
+
+    def _do_account(self, _id=None, _cancel=None) -> Any:
+        return {"state": self._account.state, "name": self._account.name}
+
+    def _do_sign_in(self, _id, _cancel, cookies: str) -> Any:
+        self._account.sign_in(cookies)
+        return self._do_account()
+
+    def _do_sign_out(self, _id, _cancel) -> Any:
+        self._account.sign_out()
+        return self._do_account()
+
+    # These two use the sign-in at most once a day, unless the person asks for a refresh. Call them only
+    # when the person opens that page: docs/account.md, "When the sign-in is used".
+    def _do_home(self, _id, _cancel, source: str, refresh: bool) -> Any:
+        shelves = self._account.home(Source[source], refresh)
+        saved = self._account.saved_home(Source[source])
+        return {"content": [_shelf(s) for s in shelves], "at": _millis(saved)}
+
+    def _do_saved_home(self, _id, _cancel, source: str) -> Any:
+        saved = self._account.saved_home(Source[source])
+        return saved and {"content": [_shelf(s) for s in saved.content], "at": _millis(saved)}
+
+
+def _millis(saved: Saved | None) -> int | None:
+    return round(saved.at * 1000) if saved else None
+
+
+def _is_own(c: Card, own: bool) -> bool:
+    """Albums and artists are public, so they never need the account."""
+    return own and c.kind in (Kind.PLAYLIST, Kind.MIX)
+
+
+def _track(t: Track) -> dict[str, Any]:
+    return {"id": t.id, **t.to_fields()}
+
+
+def _card(c: Card) -> dict[str, Any]:
+    return {
+        "kind": c.kind.name,
+        "id": c.id,
+        "title": c.title,
+        "subtitle": c.subtitle,
+        "thumbnail_url": c.thumbnail_url,
+        "source": c.source.name,
+    }
+
+
+def _to_card(c: dict[str, Any]) -> Card:
+    return Card(
+        Kind[c["kind"]], c["id"], c["title"], c["subtitle"], c["thumbnail_url"], Source[c["source"]]
+    )
+
+
+def _shelf(s: Shelf) -> dict[str, Any]:
+    tracks = [_track(t) for t in s.tracks]
+    return {"title": s.title, "cards": [_card(c) for c in s.cards], "tracks": tracks}
+
+
+def _page(p: Page) -> dict[str, Any]:
+    return {
+        "title": p.title,
+        "subtitle": p.subtitle,
+        "thumbnail_url": p.thumbnail_url,
+        "tracks": [_track(t) for t in p.tracks],
+        "shelves": [_shelf(s) for s in p.shelves],
+    }
+
+
+def main() -> None:
+    logging.disable()  # nobody reads it, and it must never hold anything from the account
+    out = sys.stdout
+    sys.stdout = sys.stderr  # a stray print must not end up between the answers
+    settings = json.loads(sys.stdin.readline())
+    Helper(out, settings).serve(sys.stdin)
+
+
+if __name__ == "__main__":
+    main()

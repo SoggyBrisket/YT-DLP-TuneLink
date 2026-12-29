@@ -1,0 +1,73 @@
+package tunelink.android
+
+import android.app.Application
+import android.os.Build
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import tunelink.App
+import tunelink.Settings
+import tunelink.core.AndroidDatabase
+import tunelink.core.AudioFolder
+import tunelink.core.Store
+import tunelink.link.IdentityFile
+import tunelink.link.LinkConnector
+import tunelink.media.HelperYouTube
+import tunelink.phone.BluetoothDialer
+import tunelink.phone.PreferenceValues
+import tunelink.ui.Nav
+
+/** Builds the app's parts once, off the main thread. */
+class TuneLinkApplication : Application() {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val isOnScreen = MutableStateFlow(false)
+    val settings by lazy { Settings(PreferenceValues(this)) }
+    val dialer by lazy { BluetoothDialer(this) }
+    val player by lazy { AndroidPlayer(this, scope) }
+
+    /** Here, so that it outlives the activity when Android makes that anew. */
+    val nav by lazy { Nav() }
+
+    private val built = MutableStateFlow<App?>(null)
+
+    /** Null for a moment after the start. */
+    val app: StateFlow<App?> = built.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        scope.launch(Dispatchers.IO) {
+            val store = Store(AndroidDatabase(this@TuneLinkApplication))
+            val audio = AudioFolder(File(filesDir, "audio"), store)
+            val identity = IdentityFile(File(filesDir, "identity")).loadOrCreate()
+            val runtime = PythonRuntime(this@TuneLinkApplication)
+            val app = App(
+                scope = scope,
+                store = store,
+                audio = audio,
+                connector = LinkConnector(identity, store, audio, Build.MODEL),
+                dialer = dialer,
+                settings = settings,
+                youtube = HelperYouTube(runtime.helper),
+                isActive = combine(isOnScreen, player.state) { seen, p -> seen || p.isPlaying }
+                    .stateIn(scope, SharingStarted.Eagerly, false),
+                makePlayer = { player.also { p -> p.use(it) } },
+            )
+            app.start()
+            built.value = app
+            launch { runtime.keepCurrent() }
+            app.devices.view.map { all -> all.any { it.isConnected } }.distinctUntilChanged()
+                .collect { if (it) LinkService.start(this@TuneLinkApplication) }
+        }
+    }
+}

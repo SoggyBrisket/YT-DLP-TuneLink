@@ -1,0 +1,28 @@
+{
+  "comment": "own: your newest change number. runs: [first seq, mark]. peer: its vv and marks for your actor, 'me'.",
+  "restored": [
+    {"own": 0, "runs": [], "peer": {"vv": {}, "marks": {}}, "restored": false},
+    {"own": 5, "runs": [[1, "aaaaaaaaaaaaaaaa"]], "peer": {"vv": {}, "marks": {}}, "restored": false},
+    {"own": 5, "runs": [[1, "aaaaaaaaaaaaaaaa"]], "peer": {"vv": {"me": 5}, "marks": {"me": "aaaaaaaaaaaaaaaa"}}, "restored": false},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"], [6, "bbbbbbbbbbbbbbbb"]], "peer": {"vv": {"me": 5}, "marks": {"me": "aaaaaaaaaaaaaaaa"}}, "restored": false},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"], [6, "bbbbbbbbbbbbbbbb"]], "peer": {"vv": {"me": 6}, "marks": {"me": "bbbbbbbbbbbbbbbb"}}, "restored": false},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"], [6, "bbbbbbbbbbbbbbbb"]], "peer": {"vv": {"me": 6}, "marks": {"me": "aaaaaaaaaaaaaaaa"}}, "restored": true},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"], [6, "bbbbbbbbbbbbbbbb"]], "peer": {"vv": {"me": 9}, "marks": {"me": "cccccccccccccccc"}}, "restored": true},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"]], "peer": {"vv": {"me": 9}, "marks": {}}, "restored": false},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"]], "peer": {"vv": {"me": 10}, "marks": {}}, "restored": true},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"]], "peer": {"vv": {"me": 10}, "marks": {"me": "aaaaaaaaaaaaaaaa"}}, "restored": true},
+    {"own": 9, "runs": [[6, "bbbbbbbbbbbbbbbb"]], "peer": {"vv": {"me": 4}, "marks": {}}, "restored": false},
+    {"own": 9, "runs": [[6, "bbbbbbbbbbbbbbbb"]], "peer": {"vv": {"me": 4}, "marks": {"me": "aaaaaaaaaaaaaaaa"}}, "restored": true},
+    {"own": 9, "runs": [], "peer": {"vv": {"me": 9}, "marks": {"me": "aaaaaaaaaaaaaaaa"}}, "restored": true},
+    {"own": 9, "runs": [[1, "aaaaaaaaaaaaaaaa"]], "peer": {"vv": {"me": 0, "x": 3}, "marks": {"me": "cccccccccccccccc"}}, "restored": false}
+  ],
+  "merged": [
+    {"mine": {"vv": {}, "marks": {}}, "theirs": {"vv": {"x": 2}, "marks": {"x": "aaaaaaaaaaaaaaaa"}}, "marks": {"x": "aaaaaaaaaaaaaaaa"}},
+    {"mine": {"vv": {"x": 3}, "marks": {"x": "aaaaaaaaaaaaaaaa"}}, "theirs": {"vv": {"x": 2}, "marks": {"x": "bbbbbbbbbbbbbbbb"}}, "marks": {"x": "aaaaaaaaaaaaaaaa"}},
+    {"mine": {"vv": {"x": 3}, "marks": {"x": "aaaaaaaaaaaaaaaa"}}, "theirs": {"vv": {"x": 4}, "marks": {"x": "bbbbbbbbbbbbbbbb"}}, "marks": {"x": "bbbbbbbbbbbbbbbb"}},
+    {"mine": {"vv": {"x": 3}, "marks": {"x": "aaaaaaaaaaaaaaaa"}}, "theirs": {"vv": {"x": 4}, "marks": {}}, "marks": {}},
+    {"mine": {"vv": {"x": 3}, "marks": {}}, "theirs": {"vv": {"x": 2}, "marks": {"x": "bbbbbbbbbbbbbbbb"}}, "marks": {}},
+    {"mine": {"vv": {"x": 3}, "marks": {"x": "aaaaaaaaaaaaaaaa"}}, "theirs": {"vv": {"x": 3}, "marks": {"x": "bbbbbbbbbbbbbbbb"}}, "marks": {"x": "aaaaaaaaaaaaaaaa"}},
+    {"mine": {"vv": {"x": 3}, "marks": {}}, "theirs": {"vv": {"x": 3}, "marks": {"x": "bbbbbbbbbbbbbbbb"}}, "marks": {"x": "bbbbbbbbbbbbbbbb"}}
+  ]
+}

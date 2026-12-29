@@ -1,0 +1,52 @@
+package tunelink
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Small values kept on this phone. Android's SharedPreferences in the app, a map in tests. */
+interface KeyValues {
+    operator fun get(key: String): String?
+    operator fun set(key: String, value: String?)
+}
+
+/** What the person chose on this phone. The Wi-Fi switch is in WifiLinks, beside what it switches. */
+class Settings(private val values: KeyValues) {
+    inner class Choice<T>(private val key: String, read: (String?) -> T, private val write: (T) -> String) {
+        private val now = MutableStateFlow(read(values[key]))
+        val state: StateFlow<T> = now.asStateFlow()
+
+        fun set(value: T) {
+            values[key] = write(value)
+            now.value = value
+        }
+    }
+
+    private fun switch(key: String, first: Boolean) =
+        Choice(key, { it?.toBooleanStrictOrNull() ?: first }, Boolean::toString)
+
+    /** The id of a theme. The screens know which there are. */
+    val theme = Choice("theme", { it ?: "system" }, { it })
+
+    /** For App.recent: one track id on each line. */
+    internal val recent = Choice("recent", { it ?: "" }, { it })
+
+    /** For App.searches: one search on each line. */
+    internal val searches = Choice("searches", { it ?: "" }, { it })
+
+    /** Songs that aren't on this phone are downloaded when it is their turn, not skipped. */
+    val downloadInTurn = switch("download-in-turn", true)
+
+    /** Copy songs from the PC by itself while connected. */
+    val copyFromPc = switch("copy-from-pc", false)
+
+    /** Keep trying to reach paired PCs. */
+    val stayConnected = switch("stay-connected", true)
+
+    /** Where a paired PC was reached, by its device id. */
+    fun addressOf(deviceId: String): String? = values["address-$deviceId"]
+
+    fun setAddress(deviceId: String, address: String?) {
+        values["address-$deviceId"] = address
+    }
+}

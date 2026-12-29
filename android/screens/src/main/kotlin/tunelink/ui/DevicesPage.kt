@@ -1,0 +1,283 @@
+package tunelink.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.launch
+import tunelink.App
+import tunelink.core.Peer
+import tunelink.core.Removals
+import tunelink.devices.DeviceView
+import tunelink.devices.Radio
+import tunelink.devices.Status
+import tunelink.link.HandshakeFailed
+import tunelink.link.InvalidPairingCode
+import tunelink.link.PairingCode
+
+@Composable
+fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = room.margin, vertical = 6.dp).clip(Corners.panel)
+            .background(look.surface).padding(16.dp),
+        Arrangement.spacedBy(10.dp), content = content,
+    )
+}
+
+@Composable
+fun DevicesPage(app: App, nav: Nav) {
+    val devices by app.devices.view.collectAsState()
+    val radio by app.devices.radio.collectAsState()
+    val allow = LocalPlatform.current.rememberPermission(Permission.BLUETOOTH) {}
+    var leaving by remember { mutableStateOf<Peer?>(null) }
+    LaunchedEffect(Unit) { app.devices.connectNow() }
+    LazyColumn {
+        item {
+            Text(
+                "Devices", Modifier.padding(start = room.margin, top = 16.dp, bottom = 12.dp),
+                style = MaterialTheme.typography.headlineMedium, color = look.text,
+            )
+        }
+        item { RadioHint(radio, allow) }
+        items(devices, { it.peer.deviceId }) { d -> DevicePanel(app, d, radio) { leaving = d.peer } }
+        if (devices.isEmpty()) {
+            item {
+                Message("Connect your PC", "Open Devices in TuneLink on the PC and choose to add a phone. Then scan the code it shows.")
+            }
+        }
+        item {
+            Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
+                val text = if (devices.isEmpty()) "Scan the code" else "Add another PC"
+                val scan = { nav.open(Route.Scan) }
+                val canScan = radio == Radio.READY
+                if (devices.isEmpty()) MainButton(text, Icons.Scan, canScan, scan)
+                else SideButton(text, Icons.Scan, canScan, scan)
+            }
+        }
+    }
+    leaving?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { leaving = null }, containerColor = look.surface,
+            title = { Text("Forget ${peer.name}?") },
+            text = { Text("They stop syncing. Your songs and playlists stay on both.") },
+            confirmButton = {
+                TextButton({
+                    leaving = null
+                    app.scope.launch { app.devices.unpair(peer) }
+                }) { Text("Forget") }
+            },
+            dismissButton = { TextButton({ leaving = null }) { Text("Cancel") } },
+        )
+    }
+    devices.firstOrNull { it.question != null }?.let { Question(app, it.peer, it.question!!) }
+}
+
+@Composable
+private fun RadioHint(radio: Radio, allow: () -> Unit) {
+    val platform = LocalPlatform.current
+    when (radio) {
+        Radio.READY -> Unit
+        Radio.MISSING -> Panel { Text("This phone has no Bluetooth, so it can't connect to a PC.", color = look.text) }
+        Radio.OFF -> Panel {
+            Text("Bluetooth is off.", color = look.text, style = MaterialTheme.typography.bodyLarge)
+            MainButton("Switch it on", null) { platform.switchBluetoothOn() }
+        }
+        Radio.NOT_ALLOWED -> Panel {
+            Text("Allow Nearby devices", color = look.text, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                "TuneLink connects to your PC over Bluetooth. Android calls that permission Nearby devices.",
+                color = look.muted, style = MaterialTheme.typography.bodyMedium,
+            )
+            MainButton("Allow", null, onClick = allow)
+        }
+    }
+}
+
+@Composable
+private fun DevicePanel(app: App, d: DeviceView, radio: Radio, onForget: () -> Unit) {
+    val library by app.library.view.collectAsState()
+    val missing = d.files.keys.count { it in library.trackIds && it !in library.here }
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Devices, null, tint = if (d.isConnected) look.accent else look.muted)
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(d.peer.name, style = MaterialTheme.typography.bodyLarge, color = look.text)
+                Text(statusText(d, radio), style = MaterialTheme.typography.bodySmall, color = look.muted)
+            }
+            Menu("More for ${d.peer.name}", listOf(Action("Forget this PC", Icons.Delete, onForget)))
+        }
+        d.problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = look.text) }
+        val copying = d.copying
+        if (copying != null) {
+            Text("Copying song ${copying.song} of ${copying.songs}", style = MaterialTheme.typography.bodyMedium, color = look.text)
+            LinearProgressIndicator(
+                progress = if (copying.size > 0) copying.done.toFloat() / copying.size else 0f, Modifier.fillMaxWidth(),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (copying != null) {
+                PanelButton("Stop") { app.devices.stopCopying(d.peer) }
+            } else if (d.isConnected && missing > 0) {
+                MainButton("Copy ${songsText(missing)} here", Icons.Download) { app.devices.copy(d.peer) }
+            }
+            if (d.isConnected && copying == null) PanelButton("Sync", Icons.Refresh, !d.isSyncing) { app.devices.syncNow() }
+            if (d.status == Status.AWAY && radio == Radio.READY) PanelButton("Connect", Icons.Refresh) { app.devices.connectNow() }
+        }
+    }
+}
+
+/** A plain button on a panel, where the usual colour of one wouldn't show. */
+@Composable
+fun PanelButton(text: String, icon: ImageVector? = null, isEnabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick, enabled = isEnabled,
+        colors = ButtonDefaults.buttonColors(containerColor = look.raised, contentColor = look.text),
+    ) { ButtonContent(text, icon) }
+}
+
+private fun statusText(d: DeviceView, radio: Radio) = when {
+    d.status == Status.REFUSED -> "This PC no longer knows this phone. Scan a new code."
+    d.isSyncing -> "Syncing"
+    d.isConnected && d.isOnWifi -> "Connected over Bluetooth and Wi-Fi"
+    d.isConnected -> "Connected over Bluetooth"
+    radio != Radio.READY -> "Not connected"
+    d.status == Status.CONNECTING -> "Looking for it"
+    else -> "Not in reach. Is TuneLink open on the PC?"
+}
+
+/** A sync would remove a lot. Nothing has happened yet. */
+@Composable
+private fun Question(app: App, peer: Peer, r: Removals) {
+    val what = listOfNotNull(
+        songsText(r.tracks.size).takeIf { r.tracks.isNotEmpty() },
+        "${r.playlists.size} playlist${if (r.playlists.size == 1) "" else "s"}".takeIf { r.playlists.isNotEmpty() },
+        "${r.items} playlist entries".takeIf { r.items > 0 },
+    ).joinToString(", ")
+    AlertDialog(
+        onDismissRequest = {}, containerColor = look.surface,
+        title = { Text("Remove these here too?") },
+        text = {
+            val names = (r.playlists + r.tracks).take(6).joinToString("\n") { "• $it" }
+            Text("On ${peer.name}, a lot was removed: $what.\n\n$names")
+        },
+        confirmButton = { TextButton({ app.devices.answer(peer, remove = true) }) { Text("Remove here too") } },
+        dismissButton = { TextButton({ app.devices.answer(peer, remove = false) }) { Text("Keep everything") } },
+    )
+}
+
+// --- pairing -----------------------------------------------------------------------------------
+
+@Composable
+fun ScanPage(app: App, nav: Nav) {
+    var mayUseCamera by remember { mutableStateOf<Boolean?>(null) }
+    val ask = LocalPlatform.current.rememberPermission(Permission.CAMERA) { mayUseCamera = it }
+    var code by remember { mutableStateOf<PairingCode?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val isTaken = remember { AtomicBoolean() } // the camera sees the same code many times a second
+    LaunchedEffect(Unit) { ask() }
+
+    fun pair(c: PairingCode, address: String) {
+        scope.launch {
+            try {
+                app.devices.pair(c, address)
+                app.say("Connected to ${c.name}")
+                nav.back()
+            } catch (_: HandshakeFailed) {
+                problem = "The PC didn't accept the code. It works once and for two minutes, so show a new one there."
+            } catch (_: IOException) {
+                problem = "The PC couldn't be reached. Is Bluetooth on there, and is it close by?"
+            }
+        }
+    }
+
+    fun again() {
+        code = null
+        problem = null
+        isTaken.set(false)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        PageBar(nav, "Scan the PC's code")
+        val c = code
+        when {
+            problem != null -> Message("That didn't work", problem!!) { MainButton("Scan again", null) { again() } }
+            c != null && c.bluetoothAddress == null -> ChoosePc(app, c) { pair(c.also { code = null }, it) }
+            isTaken.get() && c != null -> {
+                Loading()
+                Message("Connecting to ${c.name}", "Android may ask you to pair the two over Bluetooth. Accept it on both.")
+            }
+            mayUseCamera == false -> Message("The camera isn't allowed", "TuneLink needs it to read the code on your PC's screen.") {
+                MainButton("Allow the camera", null, onClick = ask)
+            }
+            mayUseCamera == true -> {
+                Message("Point the camera at the code", "On the PC, open Devices in TuneLink and add a phone.")
+                LocalPlatform.current.Scanner(
+                    onCode = { text ->
+                        if (isTaken.compareAndSet(false, true)) {
+                            scope.launch {
+                                try {
+                                    val found = PairingCode.parse(text)
+                                    code = found
+                                    found.bluetoothAddress?.let { pair(found, it) }
+                                } catch (e: InvalidPairingCode) {
+                                    problem = e.message?.replaceFirstChar { it.uppercase() } + "."
+                                }
+                            }
+                        }
+                    },
+                    Modifier.weight(1f).fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(20.dp)),
+                )
+            }
+        }
+    }
+}
+
+/** The code didn't say which computer to call, so the person picks it from those Android knows. */
+@Composable
+private fun ChoosePc(app: App, code: PairingCode, onChoose: (String) -> Unit) {
+    val known = remember { app.devices.known() }
+    if (known.isEmpty()) {
+        Message("Pair ${code.name} first", "Pair it in Android's Bluetooth settings, then scan a new code.")
+        return
+    }
+    Text("Which of these is ${code.name}?", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium, color = look.text)
+    for (pc in known) {
+        Text(
+            pc.name, Modifier.fillMaxWidth().clickable { onChoose(pc.address) }.padding(16.dp),
+            style = MaterialTheme.typography.bodyLarge, color = look.text,
+        )
+    }
+}

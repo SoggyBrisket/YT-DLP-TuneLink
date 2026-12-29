@@ -1,0 +1,523 @@
+"""The player: the bar along the bottom, the queue beside the page, and the large view."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QStyle,
+    QStyleOptionSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tunelink.core.model import Track
+
+from .art import Art, track_picture
+from .cards import Picture, label
+from .controller import Controller
+from .icons import IconButton
+from .player import Repeat
+from .theme import look, plain
+from .tracklist import clock_text
+
+BAR_HEIGHT = 88
+
+
+class Elided(QLabel):
+    """One line that ends in … instead of pushing its neighbours away."""
+
+    clicked = Signal()
+
+    def __init__(self, size: int = 14, weight: int = 400, muted: bool = False):
+        super().__init__()
+        font = self.font()
+        font.setPixelSize(size)
+        font.setWeight(QFont.Weight(weight))
+        self._font, self._muted = font, muted
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(QFontMetrics(font).height() + 2)
+        look.changed.connect(self.update)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setToolTip(plain(text))
+        self.setAccessibleName(text)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self.clicked.emit()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setFont(self._font)
+        p.setPen(QColor(look.theme.muted if self._muted else look.theme.text))
+        text = self.text().replace("\n", " ")
+        text = QFontMetrics(self._font).elidedText(text, Qt.TextElideMode.ElideRight, self.width())
+        flags = self.alignment() | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine
+        p.drawText(self.rect(), flags, text)
+
+
+class LineSlider(QSlider):
+    """A thin line that jumps to where it is clicked."""
+
+    def __init__(self, name: str):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.setAccessibleName(name)
+        self.setFixedHeight(20)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        look.changed.connect(self.update)
+
+    def _value_at(self, x: float) -> int:
+        return QStyle.sliderValueFromPosition(
+            self.minimum(), self.maximum(), round(x) - 6, max(1, self.width() - 12)
+        )
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or not self.maximum():
+            return
+        self.setSliderDown(True)
+        self.setSliderPosition(self._value_at(event.position().x()))
+
+    def mouseMoveEvent(self, event) -> None:
+        if self.isSliderDown():
+            self.setSliderPosition(self._value_at(event.position().x()))
+
+    def mouseReleaseEvent(self, event) -> None:
+        self.setSliderDown(False)
+
+    def enterEvent(self, event) -> None:
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        return QSize(120, 20)
+
+    def paintEvent(self, event) -> None:
+        t = look.theme
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        middle, length = self.height() / 2, self.width() - 12
+        span = max(1, self.maximum() - self.minimum())
+        at = 6 + length * (option.sliderPosition - self.minimum()) / span
+        p.setBrush(QColor(t.line))
+        p.drawRoundedRect(QRectF(6, middle - 2, length, 4), 2, 2)
+        if not self.maximum():
+            return
+        p.setBrush(QColor(t.accent))
+        p.drawRoundedRect(QRectF(6, middle - 2, at - 6, 4), 2, 2)
+        if self.underMouse() or self.isSliderDown() or self.hasFocus():
+            p.setBrush(QColor(t.text))
+            p.drawEllipse(QRectF(at - 6, middle - 6, 12, 12))
+
+
+class PlayerBar(QFrame):
+    queue_wanted = Signal(bool)
+
+    def __init__(self, app: Controller):
+        super().__init__()
+        self.setObjectName("playerBar")
+        self.setFixedHeight(BAR_HEIGHT)
+        self._app = app
+        player = app.player
+
+        self.picture = Picture(app.art, 56, radius=6)
+        self.title = Elided(14, 600)
+        self.artist = Elided(12, muted=True)
+        for part in (self.title, self.picture):
+            part.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title.clicked.connect(self._open_large)
+        self.picture.mouseReleaseEvent = lambda _: self._open_large()
+        words = QVBoxLayout()
+        words.setSpacing(1)
+        words.addStretch(1)
+        words.addWidget(self.title)
+        words.addWidget(self.artist)
+        words.addStretch(1)
+        self.like = IconButton("like", "Like", 34)
+        self.dislike = IconButton("dislike", "Dislike", 34)
+        self.score = label("", "small")
+        self.score.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.score.setFixedWidth(32)
+        self.score.setToolTip("Score, from −100 to 100")
+        self.like.clicked.connect(lambda: self._vote(True))
+        self.dislike.clicked.connect(lambda: self._vote(False))
+        left = QWidget()
+        row = QHBoxLayout(left)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(self.picture)
+        row.addSpacing(8)
+        row.addLayout(words, 1)
+        for w in (self.like, self.score, self.dislike):
+            row.addWidget(w)
+
+        self.shuffle = IconButton("shuffle", "Smart shuffle")
+        self.shuffle.setCheckable(True)
+        self.shuffle.clicked.connect(player.set_shuffling)
+        self.previous = IconButton("previous", "Previous")
+        self.previous.clicked.connect(player.previous)
+        self.play = IconButton("play", "Play", 42).set_filled()
+        self.play.clicked.connect(player.toggle)
+        self.next = IconButton("next", "Next")
+        self.next.clicked.connect(player.next)
+        self.repeat = IconButton("repeat", Repeat.OFF.value)
+        self.repeat.setCheckable(True)
+        self.repeat.clicked.connect(player.cycle_repeat)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch(1)
+        for w in (self.shuffle, self.previous, self.play, self.next, self.repeat):
+            buttons.addWidget(w)
+        buttons.addStretch(1)
+        self.seek = LineSlider("Position in the song")
+        self.seek.setMaximum(0)
+        self.seek.setSingleStep(5000)
+        self.seek.setPageStep(30_000)
+        self.seek.sliderReleased.connect(lambda: player.seek(self.seek.value()))
+        self.seek.sliderMoved.connect(lambda ms: self.elapsed.setText(clock_text(ms) or "0:00"))
+        self.seek.actionTriggered.connect(
+            lambda _: None if self.seek.isSliderDown() else player.seek(self.seek.sliderPosition())
+        )
+        self.elapsed, self.length = label("", "small"), label("", "small")
+        self.elapsed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for w in (self.elapsed, self.length):
+            w.setFixedWidth(52)
+        line = QHBoxLayout()
+        line.setSpacing(4)
+        line.addWidget(self.elapsed)
+        line.addWidget(self.seek, 1)
+        line.addWidget(self.length)
+        centre = QWidget()
+        stack = QVBoxLayout(centre)
+        stack.setContentsMargins(0, 6, 0, 4)
+        stack.setSpacing(0)
+        stack.addLayout(buttons)
+        stack.addLayout(line)
+
+        self.queue = IconButton("queue", "Queue")
+        self.queue.setCheckable(True)
+        self.queue.toggled.connect(self.queue_wanted)
+        self.mute = IconButton("volume", "Mute")
+        self.mute.clicked.connect(self._toggle_mute)
+        self.volume = LineSlider("Volume")
+        self.volume.setFixedWidth(110)
+        self.volume.setMaximum(100)
+        self.volume.setValue(round(player.volume * 100))
+        self.volume.valueChanged.connect(self._set_volume)
+        self._before_mute = self.volume.value() or 50
+        right = QWidget()
+        row = QHBoxLayout(right)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addStretch(1)
+        for w in (self.queue, self.mute, self.volume):
+            row.addWidget(w)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 0, 16, 0)
+        layout.setSpacing(16)
+        left.setMinimumWidth(280)
+        layout.addWidget(left, 3)
+        layout.addWidget(centre, 4)
+        layout.addWidget(right, 3)
+        self._layout = layout
+
+        player.changed.connect(self.refresh)
+        player.moved.connect(self._moved)
+        app.scores_changed.connect(self.refresh)
+        app.library_changed.connect(self.refresh)
+        self.refresh()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        roomy = self.width() >= 980
+        self.volume.setVisible(roomy)  # the mute button stays
+        self._layout.setStretch(2, 3 if roomy else 0)
+
+    def _open_large(self) -> None:
+        if self._app.player.track:
+            self._app.open("playing")
+
+    def _vote(self, like: bool) -> None:
+        if track := self._app.player.track:
+            self._app.vote([track], like)
+
+    def _set_volume(self, percent: int) -> None:
+        self._app.player.set_volume(percent / 100)
+        self._app.store.set_setting("volume", percent)
+        self.mute.set_icon("volume" if percent else "mute")
+        self.mute.set_label("Mute" if percent else "Unmute")
+
+    def _toggle_mute(self) -> None:
+        if self.volume.value():
+            self._before_mute = self.volume.value()
+            self.volume.setValue(0)
+        else:
+            self.volume.setValue(self._before_mute)
+
+    def refresh(self) -> None:
+        player = self._app.player
+        track = player.track
+        for w in (self.play, self.previous, self.next, self.like, self.dislike):
+            w.setEnabled(track is not None)
+        self.play.setEnabled(track is not None and not player.loading)
+        self.play.set_icon("pause" if player.playing else "play")
+        self.play.set_label("Pause" if player.playing else "Play")
+        self.shuffle.setEnabled(player.origin is not None)
+        self.shuffle.setChecked(player.shuffling)
+        self.repeat.setChecked(player.repeat is not Repeat.OFF)
+        self.repeat.set_label(player.repeat.value)
+        if track is None:
+            self.picture.show_picture(None, "")
+            self.title.setText("Nothing playing")
+            self.artist.setText("Pick a song to start")
+            self.score.setText("")
+            return
+        self.picture.show_picture(track_picture(track), track.id)
+        self.title.setText(track.title)
+        self.artist.setText("Getting the song…" if player.loading else ", ".join(track.artists))
+        self.score.setText(signed(self._app.store.score(track.id)))
+
+    def _moved(self, ms: int, length: int) -> None:
+        if not self.seek.isSliderDown():
+            self.seek.setMaximum(length)
+            self.seek.setValue(ms)
+            self.elapsed.setText(clock_text(ms) or "0:00" if length else "")
+        self.length.setText(clock_text(length))
+
+
+def signed(score: int) -> str:
+    return f"+{score}" if score > 0 else str(score).replace("-", "−")
+
+
+class SongButton(QAbstractButton):
+    """One small song in the queue."""
+
+    def __init__(self, art: Art, track: Track, current: bool = False):
+        super().__init__()
+        self._art, self.track, self._current = art, track, current
+        self.setFixedHeight(52)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName(", ".join((track.title, *track.artists)))
+        self.setToolTip(plain(track.title))
+        if not current:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        art.loaded.connect(self._loaded)
+
+    def _loaded(self, url: str) -> None:
+        if url == track_picture(self.track):
+            self.update()
+
+    def enterEvent(self, event) -> None:
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        t = look.theme
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if (self.underMouse() and not self._current) or self.hasFocus():
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(t.raised))
+            p.drawRoundedRect(QRectF(self.rect()), 8, 8)
+        box = QRectF(6, 6, 40, 40)
+        self._art.paint(p, box, track_picture(self.track), self.track.id, radius=5)
+        room = self.width() - 64
+        for text, colour, size, weight, top in (
+            (self.track.title, t.accent if self._current else t.text, 14, 600, 7),
+            (", ".join(self.track.artists), t.muted, 12, 400, 27),
+        ):
+            font = QFont(self.font())
+            font.setPixelSize(size)
+            font.setWeight(QFont.Weight(weight))
+            p.setFont(font)
+            p.setPen(QColor(colour))
+            text = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, room)
+            p.drawText(QRectF(56, top, room, 20), Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class QueueList(QWidget):
+    """What plays now and next."""
+
+    def __init__(self, app: Controller, with_current: bool = True):
+        super().__init__()
+        self._app, self._with_current = app, with_current
+        self._list = QVBoxLayout()
+        self._list.setContentsMargins(0, 0, 0, 0)
+        self._list.setSpacing(0)
+        inside = QWidget()
+        inside.setObjectName("page")
+        outer = QVBoxLayout(inside)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addLayout(self._list)
+        outer.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(inside)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(scroll)
+        self._shown: object = None
+        app.player.queue_changed.connect(self.refresh)
+        app.player.changed.connect(self.refresh)
+        look.changed.connect(self.update)
+
+    def showEvent(self, event) -> None:
+        self.refresh()
+
+    def refresh(self) -> None:
+        if not self.isVisible():
+            return
+        player = self._app.player
+        extra, rest = player.upcoming()
+        title = player.origin.title if player.origin else ""
+        state = (player.track, extra, rest, player.shuffling, title)
+        if state == self._shown:
+            return
+        self._shown = state
+        while self._list.count():
+            if w := self._list.takeAt(0).widget():
+                w.hide()
+                w.deleteLater()
+        if self._with_current and player.track:
+            self._heading("Now playing")
+            self._list.addWidget(SongButton(self._app.art, player.track, current=True))
+        if extra:
+            self._heading("Added by you")
+            for n, track in enumerate(extra):
+                self._song(
+                    track, lambda n=n: player.play_extra(n), lambda n=n: player.remove_extra(n)
+                )
+        if player.shuffling:
+            self._heading("Smart shuffle")
+            text = f"Each next song is drawn from {title}. Songs you like come up more often."
+            self._list.addWidget(label(text, "muted", wrap=True))
+        elif rest:
+            self._heading(f"Next from {title}" if title else "Next")
+            for n, track in rest:
+                self._song(track, lambda n=n: player.play_at(n))
+        elif not extra:
+            self._list.addWidget(label("Nothing else is in the queue.", "muted", wrap=True))
+
+    def _heading(self, text: str) -> None:
+        self._list.addSpacing(12 if self._list.count() else 0)
+        self._list.addWidget(label(text, "strong"))
+        self._list.addSpacing(4)
+
+    def _song(self, track: Track, play: Callable, remove: Callable | None = None) -> None:
+        line = QWidget()
+        row = QHBoxLayout(line)
+        row.setContentsMargins(0, 0, 0, 0)
+        button = SongButton(self._app.art, track)
+        button.clicked.connect(lambda: play())
+        row.addWidget(button, 1)
+        if remove:
+            x = IconButton("close", f"Take {track.title} out of the queue", 30)
+            x.clicked.connect(lambda: remove())
+            row.addWidget(x)
+        self._list.addWidget(line)
+
+
+class QueuePanel(QFrame):
+    closed = Signal()
+
+    def __init__(self, app: Controller):
+        super().__init__()
+        self.setObjectName("queue")
+        self.setFixedWidth(320)
+        close = IconButton("close", "Close the queue", 32)
+        close.clicked.connect(self.closed)
+        top = QHBoxLayout()
+        top.addWidget(label("Queue", "section"), 1)
+        top.addWidget(close)
+        self.list = QueueList(app)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 10, 0)
+        layout.addLayout(top)
+        layout.addWidget(self.list, 1)
+
+
+class PlayingPage(QWidget):
+    """The song that plays, large, with what comes next beside it."""
+
+    def __init__(self, app: Controller):
+        super().__init__()
+        self._app = app
+        self.picture = Picture(app.art, 360, radius=14)
+        self.title = Elided(26, 700)
+        self.artist = Elided(16, muted=True)
+        self.origin = Elided(13, muted=True)
+        left = QVBoxLayout()
+        left.setSpacing(0)
+        left.addStretch(1)
+        left.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignHCenter)
+        left.addSpacing(22)
+        for w in (self.title, self.artist, self.origin):
+            w.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            left.addWidget(w)
+            left.addSpacing(6)
+        left.addStretch(1)
+        self._next = QWidget()
+        self._next.setMaximumWidth(380)
+        right = QVBoxLayout(self._next)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.addWidget(label("Up next", "section"))
+        right.addWidget(QueueList(app, with_current=False), 1)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(32, 24, 32, 24)
+        layout.setSpacing(32)
+        layout.addLayout(left, 3)
+        layout.addWidget(self._next, 2)
+        app.player.changed.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self) -> None:
+        player = self._app.player
+        track = player.track
+        if track is None:
+            self.picture.show_picture(None, "")
+            self.title.setText("Nothing playing")
+            self.artist.setText("")
+            self.origin.setText("")
+        else:
+            self.picture.show_picture(track_picture(track), track.id)
+            self.title.setText(track.title)
+            self.artist.setText(" · ".join(filter(None, (", ".join(track.artists), track.album))))
+            title = player.origin.title if player.origin else ""
+            self.origin.setText(f"Playing from {title}" if title else "")
+
+    def resizeEvent(self, event) -> None:
+        self._next.setVisible(self.width() > 760)
+        size = max(180, min(460, self.height() - 210, self.width() - 100))
+        self.picture.setFixedSize(size, size)
+
+    def tint(self) -> QColor | None:
+        track = self._app.player.track
+        return self._app.art.tint(track_picture(track), track.id) if track else None
+
+
+def wash(widget: QWidget, colour: QColor, top: int, height: int) -> None:
+    """The picture's colour, fading into the page. Weak enough to keep text readable."""
+    t = look.theme
+    fade = QLinearGradient(0, top, 0, top + height)
+    fade.setColorAt(0, t.wash(colour))
+    fade.setColorAt(1, QColor(t.background))
+    QPainter(widget).fillRect(0, top, widget.width(), height, fade)

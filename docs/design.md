@@ -1,0 +1,138 @@
+# Design
+
+How TuneLink looks and behaves, for the PC and the phone. The PC's values are in
+`pc/src/tunelink/ui/theme.py`. `pc/tests/test_look.py` checks that this table matches them.
+
+Two ideas shape it. **Listening is a player**: a bar that is always there, cover art, a queue, previous,
+next, shuffle and repeat. **Finding is a website**: a search box, results with pictures in sections, pages
+that open, and back and forward. The covers bring the colour, so everything around them stays calm.
+Use our own icons, words and names, never another service's.
+
+## Themes
+
+| Name | Id | | Background | Panel | Surface | Raised | Line | Text | Muted | Accent | On accent |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Midnight | `midnight` | dark | `#12141C` | `#0B0D13` | `#1B1E29` | `#262A38` | `#2F3446` | `#F3F4F8` | `#A3A9BC` | `#8EA2FF` | `#0B0D13` |
+| Daylight | `daylight` | light | `#FFFFFF` | `#F4F5F9` | `#F1F2F7` | `#E3E6F0` | `#D5D9E5` | `#15171F` | `#565C6E` | `#3D52D5` | `#FFFFFF` |
+| Black | `black` | dark | `#000000` | `#000000` | `#131313` | `#222222` | `#2E2E2E` | `#FFFFFF` | `#A8A8A8` | `#EDEDED` | `#000000` |
+| Ocean | `ocean` | dark | `#0B1B26` | `#07131C` | `#122838` | `#1A374B` | `#24475F` | `#EAF5FA` | `#9BB6C5` | `#4FD1D9` | `#06202A` |
+| Plum | `plum` | dark | `#1D1226` | `#150C1D` | `#2A1B37` | `#382549` | `#48325C` | `#F7F0FB` | `#BBA6C9` | `#F58BC8` | `#2A0E20` |
+| Ember | `ember` | dark | `#1E1512` | `#150E0C` | `#2C1F1A` | `#3B2A23` | `#4C3830` | `#FBF2EC` | `#C6AEA2` | `#FF9A62` | `#2B1206` |
+| Meadow | `meadow` | light | `#FBFAF4` | `#F0EFE4` | `#F0EFE4` | `#E2E1D0` | `#D2D0BC` | `#1E2119` | `#565B4C` | `#2F6B4F` | `#FFFFFF` |
+
+The default is `system`: Midnight or Daylight, following the device. On the PC it is called "Match Windows",
+on the phone "Match phone". The choice belongs to one device and is never synced.
+
+| Colour | Used for |
+|---|---|
+| Background | Behind the page |
+| Panel | Sidebar, player bar, queue. On the phone: navigation bar and mini player |
+| Surface | Cards, fields, menus, plain buttons, a row under the pointer |
+| Raised | Selected or pressed |
+| Line | Borders, and the part of a slider that isn't filled |
+| Text, Muted | Titles; everything second to them |
+| Accent, On accent | The one main button, what is playing, what is switched on; text and icons on it |
+
+- Like and dislike have no colours of their own. A score above 0 is Accent, 0 is Muted, below 0 is Text.
+  Always write the sign: +20, −10.
+- Don't show a state by colour alone. A shuffle or repeat button that is on also has a dot below it.
+- Muted text has a contrast of at least 4.5 to 1 on all four backgrounds, and Text at least 7 to 1.
+- The top of a page about one thing takes a little of its cover's average colour, fading into Background:
+  cap its HSL lightness at 0.36 (dark themes) or raise it to 0.64 (light), then mix 27% (dark) or 24%
+  (light) of it into Background. That keeps Muted readable over any cover.
+- No cover yet, or none at all: a diagonal gradient of two colours worked out from the id, with a white
+  icon at 75%. The first is HSL hue `h`, the second `h + 38`, with `h` from the SHA-256 of the id.
+
+## Type, spacing, shape
+
+The system's own font: Segoe UI on Windows, the default (Roboto) on Android. Sizes are px on the PC, sp on
+the phone.
+
+| Style | PC | Phone | Weight |
+|---|---|---|---|
+| Display: greeting, name of an album | 34 | 28 | 700 |
+| Heading: title of a page | 26 | 24 | 700 |
+| Section | 19 | 18 | 650 |
+| Strong | 15 | 16 | 600 |
+| Body, song title | 14 | 16 | 400, titles 600 |
+| Second line, artist | 13 | 14 | 400 |
+| Small: times, column names | 12 | 12 | 400 |
+
+- Page margin 32 on the PC, 16 on the phone, 24 unfolded. Gap between cards 16, between sections 20 to 24.
+- Corners: covers in lists 5, covers on cards 8, large cover 14, panels 12, fields 8, buttons fully round.
+- Song rows are 56 high with a 40 cover; on the phone 64 high with a 48 cover.
+- Everything that can be pressed is at least 34 on the PC and 48 dp on the phone.
+- Text that is too long ends in …, on one line. Titles come from other people: show them as plain text.
+
+## Pages
+
+| Page | What is on it |
+|---|---|
+| Home | Greeting, Recently played, Songs you like most, Your playlists. Empty: one button to Search |
+| Search | Before: recent searches. After: chips All, YouTube Music, YouTube, then Songs (6, with Show all), Artists, Albums, Playlists, Videos |
+| Album, artist, playlist, mix | Cover, name, facts, Play, Smart shuffle, Save as playlist, songs; an artist also has albums and similar artists |
+| Library | Play, Smart shuffle, find, sort by title, artist, album or score, all songs |
+| A playlist of ours | The same, with rename, delete and moving songs, in its own order |
+| YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
+| Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
+| Settings | Theme, YouTube account, Playback, Storage, About |
+| Now playing | Large cover, title, artist, where it plays from, what is up next |
+
+**Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
+again only when the page is opened with a copy over a day old, or on Refresh, which the account's own playlists
+and mixes also have. Never at start, on a timer, or when the window comes back. If asking fails or the sign-in
+has ended, the saved copy stays and the message goes above it.
+
+**PC.** Sidebar (232 wide): Home, Search, Library; *From your account* YouTube Music, YouTube; *This app*
+Devices, Settings; *Playlists*. On top: back, forward and the search box, on every page. At the bottom the
+player bar (88 high). The queue opens on the right (320 wide), or over the page when the window is narrower
+than 1080. The smallest window is 780 by 560.
+
+**Phone, folded** (window narrower than 600 dp). A navigation bar with four entries: **Home, Search,
+Library, Devices**. Library has chips: Songs, Playlists, YouTube Music, YouTube. Settings is the gear at
+the top of Home. Above the navigation bar sits the mini player (64 dp): cover, title, artist, play and
+next, with a thin line for the position. Pressing it, or swiping up, opens Now playing over the whole
+screen: cover, title, dislike, score and like, position, then shuffle, previous, play, next, repeat, and
+the queue as a sheet from below. Cards are two across, in rows that scroll sideways. The system's Back
+does what Back does on the PC.
+
+**Phone, unfolded** (600 dp and wider; the Pixel 10 fold's inner screen is almost square). A navigation
+rail on the left replaces the bar, and now has room for YouTube Music, YouTube and Settings. The page gets
+up to 5 cards across. From 840 dp, or whenever Now playing is open, use two panes: the page or the cover on
+the left, the queue on the right. The mini player becomes the PC's player bar without the volume.
+
+- Decide by the width of the window, never by the model of the phone: split screen makes it narrow too.
+- Folding and unfolding must keep the page, the scroll position, typed text and the music.
+- Half folded on a table (`FoldingFeature.State.HALF_OPENED`, horizontal fold): cover above the fold,
+  controls below it. Never put a button on the fold.
+
+## How things behave
+
+- **Playing a song** in a list plays it, then the rest of that list. It ends smart shuffle. Songs that
+  aren't here are downloaded when the queue reaches them, the next one from halfway through the song before
+  it. With *Download songs when the queue reaches them* off, they are skipped.
+- **A song that can't be got**: if the queue came to it, say so and go on; after 3 in a row, stop and say
+  that. If the person chose the song, stay on it, so that Play tries again.
+- **The queue**: songs added by hand go first, then the list goes on where it was.
+- **Previous** starts the song again after 3 seconds of playing, before that it goes to the song before.
+- **Repeat** goes from off to the queue to one song. Pressing Next leaves a repeated song.
+- **Smart shuffle** follows `docs/data-model.md`. On a page it starts at once, and pressing it again draws
+  another song. In the player bar it applies from the next song on. On pages from YouTube, songs that aren't
+  downloaded can be drawn too, because nothing there is.
+- **Like** on a song that isn't in the library adds it first. **Dislike** needs a song in the library.
+- **Removing** never asks. It says what it did, with Undo for 12 seconds.
+- **Loading**: show the page at once, and each part when it arrives. What has arrived doesn't move or lose
+  its selection. A part that fails says so and leaves the others.
+- **Empty and failed pages** say why in a sentence, and offer the one thing that helps.
+- **Pictures** come only over https from ytimg.com, ggpht.com and googleusercontent.com, because a paired
+  device can send any address. Never wait for them. The PC keeps 100 MB on disk and 64 MB in memory.
+- **Messages** appear above the player for 5 seconds.
+
+## For everyone
+
+Each button has a name for screen readers, and its tooltip on the PC says the same. Everything works with
+the keyboard; what has the focus has an Accent ring or bar. Follow the phone's font size and its setting
+for less motion.
+
+PC keys: Ctrl+F search · Alt+Left and Alt+Right back and forward · Ctrl+P play or pause · Ctrl+Left and
+Ctrl+Right previous and next · in a list Enter plays, Del removes, Alt+Up and Alt+Down move.
