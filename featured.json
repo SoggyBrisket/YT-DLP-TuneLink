@@ -1,0 +1,4 @@
+{
+ "list": "{\n \"number\": 1,\n \"plugins\": [\n  {\n   \"id\": \"music-mic\",\n   \"name\": \"Music through my mic\",\n   \"version\": \"1.0.0\",\n   \"about\": \"Plays your music through your microphone, together with your voice, so that teammates hear it in the voice chat of games like Warzone and Squad.\",\n   \"need\": {\n    \"text\": \"Needs VB-CABLE first, a free driver by VB-Audio that adds a virtual microphone to Windows. Unpack the download, right-click VBCABLE_Setup_x64.exe and choose Run as administrator. Then restart the PC.\",\n    \"link\": \"https://vb-audio.com/Cable/\",\n    \"link_text\": \"Get VB-CABLE from VB-Audio\"\n   },\n   \"api\": 1,\n   \"sha256\": \"1764efd264165b259c0a4d5b20b3b0573bce3c5fd822d01c1d66800394e6382a\"\n  }\n ],\n \"blocked\": []\n}",
+ "signature": "L4T3HF03flK3gb3VjW0QndrlNAq9KycEb5pWiUJT/6rE3dHpNyeU7Rpe6h+I9XTqrMyIMsh/5bUxwvcQh/JOCg=="
+}
