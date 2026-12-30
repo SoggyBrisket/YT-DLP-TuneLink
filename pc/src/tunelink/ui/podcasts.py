@@ -378,6 +378,19 @@ def kind_text(channel: Channel) -> str:
     return f"Episodes: {', '.join(s.name for s in channel.sources)}"
 
 
+def gone_text(channel: Channel) -> str:
+    """Its playlist was removed, and what TuneLink does now."""
+    if channel.kind is Kind.UNKNOWN:
+        now = "TuneLink is finding out which videos are the episodes."
+    elif channel.kind is Kind.WORDS:
+        now = f"Now its videos with “{channel.words}” in the title count as episodes."
+    elif channel.kind is Kind.ALL:
+        now = "Now all its videos count as episodes."
+    else:
+        now = f"Now this counts: {', '.join(s.name for s in channel.sources)}."
+    return f"{channel.name}: “{channel.gone}” is no longer on YouTube. {now}"
+
+
 class WhatCounts(QFrame):
     """Says which videos of the chosen channel are episodes, and lets the person change it."""
 
@@ -664,7 +677,15 @@ class PodcastsPage(ScrollPage):
         if engine.refused_until > now:
             text = "YouTube refuses downloads for now. TuneLink tries again within an hour."
             self._notice(text, [])
-        unsure = [c for c in channels if c.kind in (Kind.ALL, Kind.WORDS) and not c.chosen]
+        for c in channels:
+            if c.gone and self.only in (None, c.id):
+                change = Button("Change", lambda id=c.id: self._choose_what(id), "primary")
+                fine = Button("That's fine", lambda id=c.id: engine.confirm(id))
+                self._notice(gone_text(c), [change, fine])
+        unsure = [
+            c for c in channels
+            if c.kind in (Kind.ALL, Kind.WORDS) and not c.chosen and not c.gone
+        ]  # fmt: skip
         if unsure and self.only is None:
             c = unsure[0]
             which = f"those with “{c.words}” in the title" if c.words else "all its videos"

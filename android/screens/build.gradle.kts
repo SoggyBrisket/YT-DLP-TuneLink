@@ -36,6 +36,8 @@ java {
 tasks.test {
     useJUnitPlatform()
     systemProperty("tunelink.repo", rootDir.parent)
+    systemProperty("tunelink.python", System.getenv("TUNELINK_PYTHON") ?: "python3")
+    inputs.dir(rootDir.resolveSibling("pc/src/tunelink")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootDir.resolveSibling("docs/design.md")).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("pictures", layout.buildDirectory.dir("pictures").get().asFile.path)
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }

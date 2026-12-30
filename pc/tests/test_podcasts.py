@@ -17,7 +17,7 @@ from tunelink.media.channels import FeedError, FoundChannel, Playlist, Upload
 from tunelink.media.fetch import Fetcher, Resting, most_to_keep
 from tunelink.media.podcasts import Podcasts
 from tunelink.media.video import Choice, Look, NotYet
-from tunelink.media.ytdlp import Cancelled, SignInNeeded, YtDlp, YtDlpError
+from tunelink.media.ytdlp import Cancelled, PlaylistGone, SignInNeeded, YtDlp, YtDlpError, _error
 
 av = pytest.importorskip("av")
 
@@ -94,6 +94,8 @@ class World:
 
     def _playlist(self, _, id, limit):
         self.asked.append((id, limit))
+        if isinstance(self.videos[id], Exception):
+            raise self.videos[id]
         return self.videos[id][:limit], True
 
     def _choose(self, choose, *args):
@@ -278,6 +280,110 @@ def test_a_playlist_called_podcast_is_used_only_while_it_goes_on(fresh):
     fresh.videos[PL] = [ago(fresh, OLD, 4)]
     fresh.check()
     assert fresh.store.channel(CHANNEL).sources[0].id == PL
+
+
+def counted(world, *numbers):
+    return [
+        replace(world.upload(f"count{n:06}", -(30 - n) * 24), title=f"PKA {n}", duration_ms=HOUR)
+        for n in numbers
+    ]
+
+
+def test_a_removed_playlist_is_noticed_and_the_episodes_are_recognised_again(fresh):
+    fresh.pods.add_channel(FoundChannel(CHANNEL, "A show"))
+    fresh.videos[PL] = [ago(fresh, OLD, 2)]
+    fresh.pods.choose(Kind.PLAYLISTS, [core.Source(PL, "The show")])
+    fresh.feed = [fresh.upload(OLD, -48)]
+    fresh.pass_hours(24)
+    fresh.check()
+    fresh.pass_hours(24)
+    # Removed, and one episode and another video have come since it was last read.
+    fresh.videos[PL] = PlaylistGone("gone")
+    episode, talk = replace(fresh.upload(NEW), title="PKA 30"), fresh.upload("t" * 11)
+    fresh.pages = [[replace(episode, duration_ms=HOUR), *counted(fresh, 27, 26, 25, 24)]]
+    fresh.feed = [episode, talk, *fresh.feed]
+    fresh.check()
+    channel = fresh.store.channel(CHANNEL)
+    assert (channel.kind, channel.words, channel.gone) == (Kind.WORDS, "PKA", "The show")
+    assert fresh.state(NEW) is State.WANTED and fresh.state("t" * 11) is State.KNOWN
+    # The ones from before the last look are listed, and don't all come at once.
+    assert older(fresh) == [f"count{n:06}" for n in (27, 26, 25, 24)]
+    fresh.pods.confirm(CHANNEL)
+    assert fresh.store.channel(CHANNEL).gone == ""
+
+
+@pytest.mark.parametrize(
+    "error, listed",
+    [
+        (YtDlpError("HTTP Error 500"), False),
+        (YtDlpError("Failed to resolve url (does the playlist exist?)"), False),
+        (YtDlpError("refused", refused=True), False),
+        (PlaylistGone("gone"), True),  # YouTube contradicts itself
+    ],
+)
+def test_a_playlist_that_only_fails_for_a_while_stays_chosen(fresh, error, listed):
+    fresh.videos[PL] = [ago(fresh, OLD, 2)]
+    fresh.pods.choose(Kind.PLAYLISTS, [core.Source(PL, "The show")])
+    fresh.pass_hours(1)
+    fresh.playlists = [SHOW] if listed else []
+    videos, fresh.videos[PL] = fresh.videos[PL], error
+    fresh.feed = [fresh.upload(NEW)]
+    fresh.check()
+    channel = fresh.store.channel(CHANNEL)
+    assert (channel.kind, channel.chosen, channel.gone) == (Kind.PLAYLISTS, True, "")
+    assert fresh.state(NEW) is State.KNOWN
+    fresh.videos[PL] = [ago(fresh, NEW, 0), *videos]
+    fresh.pass_hours(2.1)
+    fresh.check()
+    assert fresh.state(NEW) is State.WANTED  # nothing was missed
+
+
+def test_nothing_is_decided_while_the_channels_own_lists_fail(fresh, monkeypatch):
+    fresh.videos[PL] = [ago(fresh, OLD, 2)]
+    fresh.pods.choose(Kind.PLAYLISTS, [core.Source(PL, "The show")])
+
+    def fails(*_):
+        raise YtDlpError("timed out")
+
+    monkeypatch.setattr(channels, "read_lists", fails)
+    fresh.videos[PL] = PlaylistGone("gone")
+    fresh.feed = [fresh.upload(NEW)]
+    fresh.check()
+    assert fresh.store.channel(CHANNEL).kind is Kind.PLAYLISTS
+
+
+def test_the_other_playlists_go_on_when_one_is_removed(fresh):
+    fresh.videos = {PL: [ago(fresh, OLD, 2)], OTHER: [ago(fresh, SHORT, 3)]}
+    fresh.pods.choose(Kind.PLAYLISTS, [core.Source(PL, "One"), core.Source(OTHER, "Two")])
+    fresh.pass_hours(1)
+    fresh.videos |= {PL: PlaylistGone("gone"), OTHER: [ago(fresh, NEW, 0), *fresh.videos[OTHER]]}
+    fresh.feed = [fresh.upload(NEW)]
+    fresh.check()
+    channel = fresh.store.channel(CHANNEL)
+    assert ([s.name for s in channel.sources], channel.chosen, channel.gone) == (
+        ["Two"],
+        True,
+        "One",
+    )
+    assert fresh.state(NEW) is State.WANTED and OLD in older(fresh)
+
+
+@pytest.mark.parametrize(
+    "said, gone",
+    [
+        ("WARNING: [youtube:tab] YouTube said: ERROR - The playlist does not exist.\n"
+         "ERROR: [youtube:tab] PLx: Unable to download API page: HTTP Error 404", True),
+        ("ERROR: [youtube:tab] PLx: YouTube said: This playlist is private.", True),
+        ("ERROR: [youtube:tab] PLx: The channel/playlist does not exist and the URL redirected to"
+         " youtube.com home page", True),
+        ("ERROR: [youtube:tab] PLx: Failed to resolve url (does the playlist exist?)", False),
+        ("ERROR: [youtube:tab] PLx: Unable to download API page: HTTP Error 404", False),
+        ("WARNING: [youtube:tab] YouTube said: ERROR - The playlist does not exist.\n"
+         "ERROR: [youtube:tab] PLx: HTTP Error 429: Too Many Requests", False),
+    ],
+)  # fmt: skip
+def test_yt_dlps_words_for_a_removed_playlist(said, gone):
+    assert isinstance(_error(said), PlaylistGone) is gone
 
 
 def test_the_persons_choice_sorts_what_is_known_and_downloads_nothing_from_before(world):

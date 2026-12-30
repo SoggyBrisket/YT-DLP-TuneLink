@@ -5,7 +5,7 @@ import time
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QSystemTrayIcon
+from PySide6.QtWidgets import QLabel, QPushButton, QSystemTrayIcon
 from test_podcasts import make
 from test_ui import app, window  # noqa: F401
 
@@ -153,6 +153,24 @@ def test_the_person_picks_what_counts_as_an_episode(app, window, page):  # noqa:
     page._remove_channel()
     window._run_action()
     assert engine.store.channel(CHANNEL.id).kind is Kind.WORDS
+
+
+def test_a_removed_playlist_is_told_on_the_channel(app, page):  # noqa: F811
+    engine = page.desk.engine
+    engine.store.set_kind(CHANNEL.id, Kind.WORDS, words="PKA")
+    engine.store.note_gone(CHANNEL.id, ["The show"])
+    said = (
+        "The Long Bench: “The show” is no longer on YouTube."
+        " Now its videos with “PKA” in the title count as episodes."
+    )
+    for only in (None, CHANNEL.id):
+        page.only = only
+        page.refresh()
+        assert page.notices.count() == 1
+        card = page.notices.itemAt(0).widget()
+        assert said in [w.text() for w in card.findChildren(QLabel)]
+    next(b for b in card.findChildren(QPushButton) if b.text() == "That's fine").click()
+    until(app, lambda: page.notices.count() == 0)
 
 
 def test_a_long_list_has_a_way_to_the_rest_and_rough_dates(app, page, monkeypatch):  # noqa: F811

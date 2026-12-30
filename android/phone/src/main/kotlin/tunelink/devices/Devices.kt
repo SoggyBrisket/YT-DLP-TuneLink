@@ -23,6 +23,7 @@ import tunelink.Settings
 import tunelink.core.AudioFile
 import tunelink.core.InvalidRecord
 import tunelink.core.LargeRemoval
+import tunelink.core.Lyrics
 import tunelink.core.Peer
 import tunelink.core.Removals
 import tunelink.core.Store
@@ -105,7 +106,34 @@ class Devices(
         store,
         onChange = { peer -> refresh(peer) },
         onLibraryChanged = { peer -> device(peer)?.syncs?.trySend(Unit) },
+        onRemote = { peer, message -> onRemote(peer, message) },
     )
+
+    // --- the remote control -------------------------------------------------------------------
+
+    private val watched = MutableStateFlow(false)
+
+    /** A watch is open that may control a PC, so PCs are looked for also while the app is out of sight. */
+    var isWatched: Boolean
+        get() = watched.value
+        set(value) {
+            watched.value = value
+            if (value) connectNow()
+        }
+
+    /** What a PC says about what it plays. Runs on a background thread and must not block. */
+    @Volatile var onRemote: (Peer, Map<String, Any?>) -> Unit = { _, _ -> }
+
+    /** The PCs that can be reached now. */
+    fun connected(): List<Peer> = views.value.map { it.peer }.filter { wifi.best(it) != null }
+
+    fun sendRemote(peer: Peer, type: String, vararg fields: Pair<String, Any?>) {
+        wifi.best(peer)?.sendRemote(type, *fields)
+    }
+
+    /** The lyrics that the PC has for a song. Throws IOException. */
+    suspend fun lyrics(peer: Peer, trackId: String): Lyrics? =
+        runInterruptible(Dispatchers.IO) { wifi.over(peer) { it.lyrics(trackId) } }
 
     /** Starts looking after the PCs that are paired. */
     suspend fun start() {
@@ -203,8 +231,8 @@ class Devices(
         while (true) {
             var session = device.handover.tryReceive().getOrNull()
             if (session == null) {
-                combine(isActive, dialer.radio, settings.stayConnected.state) { active, radio, stay ->
-                    active && radio == Radio.READY && stay
+                combine(isActive, watched, dialer.radio, settings.stayConnected.state) { active, watched, radio, stay ->
+                    (active || watched) && radio == Radio.READY && stay
                 }.first { it }
                 val address = settings.addressOf(peer.deviceId)
                 if (wifi.best(peer) == null) change(peer) { it.copy(status = Status.CONNECTING) }

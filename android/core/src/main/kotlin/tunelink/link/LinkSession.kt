@@ -129,6 +129,9 @@ class LinkSession internal constructor(
     /** Something changed on the other device. Call [syncLibrary] when it suits. */
     @Volatile var onLibraryChanged: () -> Unit = {}
 
+    /** Something about what the other device plays: docs/protocol.md, Remote control. */
+    @Volatile var onRemote: (Map<String, Any?>) -> Unit = {}
+
     /** The link has ended. Called once. */
     @Volatile var onClosed: () -> Unit = {}
 
@@ -210,6 +213,12 @@ class LinkSession internal constructor(
 
     /** Tells the other device to pull. Call it after this library changed. */
     fun notifyLibraryChanged() = send(encode("library.changed"))
+
+    /** One of the messages of the remote control. Doesn't wait. */
+    fun sendRemote(type: String, vararg fields: Pair<String, Any?>) = send(encode("remote.$type", *fields))
+
+    /** The lyrics that the other device has. Throws [RemoteError] if there are none. */
+    fun lyrics(trackId: String): Lyrics? = readLyrics(trackId)
 
     /** Where this device can be reached over Wi-Fi for the next seconds. */
     internal fun offerWifi(hosts: List<String>, port: Int) =
@@ -492,6 +501,7 @@ class LinkSession internal constructor(
             "sync.part", "sync.end", "files.part", "files.end", "extras.part", "extras.end", "lyrics", "error" ->
                 waiting[m.long("req")]?.put(Message(m))
             "library.changed" -> announce(changeAnnounced) { onLibraryChanged() }
+            "remote.now" -> callbacks.execute { onRemote(m) }
             "wifi.want" -> announce(wifiAnnounced) { onWifiWanted() }
             "unpaired" -> {
                 store.removePeer(peer)

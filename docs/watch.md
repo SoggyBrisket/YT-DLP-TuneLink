@@ -21,7 +21,7 @@ so the two apps may have different versions. Names and values below never change
 |---|---|---|
 | `/tunelink/hello` | Watch | Empty. The app is open there: sent at once and every 10 seconds. The phone answers with `now` |
 | `/tunelink/bye` | Watch | Empty. It was closed |
-| `/tunelink/do` | Watch | `act`, `song`, `value`: a button |
+| `/tunelink/do` | Watch | `act`, `song`, `value`, `player`: a button |
 | `/tunelink/words` | Watch | The id of a song as plain text. The phone answers with `lyrics` |
 | `/tunelink/picture` | Watch | The id of a song in the queue as plain text. The phone answers with `cover` |
 | `/tunelink/now` | Phone | All that the watch shows, whenever it changes. Between two of them the watch lets the time run by itself |
@@ -29,14 +29,33 @@ so the two apps may have different versions. Names and values below never change
 | `/tunelink/cover` | Phone | Not JSON: the number of the cover, a line break, and a square JPEG of at most 80,000 bytes, or nothing if the phone can't get it |
 
 `now` has `song` (`id`, `title`, `artist`, `score`, `unsaved`, `words`, `cover`) or null, `playing`, `waiting`, `position`, `duration`,
-`repeat`, `smart`, `next`, `volume`, `loudest` and `theme`. `words` is a number that changes with the lyrics, or null.
+`repeat`, `smart`, `next`, `volume`, `loudest`, `theme`, `player`, `others`, `gone` and `kind`. `words` is a number that changes with the lyrics, or null.
 `cover` is the number of the song's picture, the same for songs with the same one, or null. The watch keeps the last eight pictures and
 asks only for others.
 
-- `act` is one of play, pause, next, previous, like, dislike, save, smart, repeat, volume, seek. A like, dislike, save or
+- `act` is one of play, pause, next, previous, like, dislike, save, smart, repeat, volume, seek, player. A like, dislike, save or
   seek counts for the song in `song`, the one the person saw, even if another plays by now.
 - The phone looks twice a second for changes, only while a watch said hello in the last 25 seconds.
 - The watch shows play, pause and the volume at once, and lets the phone's word on them count again after 1.2 seconds.
+
+## A PC that is linked to the phone
+
+The phone stays the watch's only partner. While a watch is open, it asks the linked PCs what they play, shows that on the
+watch and passes the buttons on (`Computers`; on the PC `tunelink/ui/remote.py`; messages in `docs/protocol.md`).
+
+- `player` (`id`, `name`) is the device that the watch is about, and null if there is only the phone. The phone's id is
+  `phone`. `others` are those it could change to. `kind` is `song` or `episode`; in an episode, previous and next skip.
+- The watch belongs to the device that **started playing last**, or that the person chose on the watch since (`act` player).
+  One song after another is no start: up to 2 seconds of silence don't count. Both sides send how long ago it was, not a
+  time, because clocks differ.
+- A press names the `player` it was meant for, and goes there even if the watch has changed to another meanwhile.
+- **Never stale.** A PC that isn't connected, or leaves a question or button unanswered for 4 seconds, is `gone`: the watch
+  says so and offers the others. If something else plays, the watch changes to that. `song` is null then, so that an older
+  watch app shows nothing either.
+- **Staying connected.** The phone app keeps a link to a PC while it lasts, but only looks for one that is lost while it is
+  in sight or plays. An open watch counts too (`Devices.isWatched`), and has it try at once. Nothing is asked and nothing is
+  dialled for this while no watch is open, so a closed watch app costs the battery nothing extra. While one is open, the
+  phone's processor stays awake (`WatchService`), or it would answer late in a pocket.
 
 ## Installing and updating
 
@@ -51,4 +70,5 @@ code (`Updates`, `PackageUpdater`). Its connection is the phone's over Bluetooth
 - `WatchAppTest` runs on a virtual watch on GitHub with a pretended phone: buttons, swipes, the crown, an update of itself. It also gets a message through the real Play
   services there, which can send to themselves.
 - `test-watch-install.ps1` uses the install window on Windows with a pretended watch.
-- **Not tried yet:** a real watch with a real phone. Two virtual devices can only be paired by hand, with a Google account.
+- `WatchTest` also pairs with the PC's real link code in a process of its own, and `test_ui_remote.py` tests the PC's side with its real window.
+- **Not tried yet:** a real watch with a real phone, and controlling a PC over real Bluetooth. Two virtual devices can only be paired by hand, with a Google account.

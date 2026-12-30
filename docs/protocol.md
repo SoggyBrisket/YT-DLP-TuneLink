@@ -65,6 +65,7 @@ The phone sends hello first, and the PC answers with its own.
 | `cancel` | `req` | Stop answering it |
 | `ping` | | Sent after 15 quiet seconds. 45 seconds of silence means the link is gone |
 | `unpaired` | | Forget me. The link then closes |
+| `remote.on`, `remote.off`, `remote.do`, `remote.now` | | See Remote control |
 
 `req` is chosen by the asker, from 1 to 2^32-1. Ignore unknown types and fields. A missing `marks` means none. Close the link on a
 malformed message. At most 32 requests may be open.
@@ -80,6 +81,26 @@ on that link. Covers and details found on the web are announced with `library.ch
 
 Send order: control, audio being played, library, bulk copies and covers; one frame at a time. Two-way sync is
 each side pulling from the other. A copy is checked against its SHA-256 before it joins the library.
+
+## Remote control
+
+A phone with an open watch can control a PC (`docs/watch.md`). These messages have no `req`, go with the most urgent
+ones, and are lost if the link is.
+
+| `t` | From | Fields |
+|---|---|---|
+| `remote.on` | Phone | What do you play? Sent at once and every 5 seconds while a watch is open |
+| `remote.do` | Phone | `act`, `song`, `value`, as in `docs/watch.md` |
+| `remote.off` | Phone | The watch was closed |
+| `remote.now` | PC | What it plays |
+
+The PC answers each `remote.on` and `remote.do` with a `remote.now`, and sends one when something changes, until 16
+seconds after the last question. A PC before 0.7 never answers, and then the phone acts as if there were none.
+
+`remote.now` has the fields of the watch's `now` with the same names, except `theme`, `player`, `others` and `gone`. Its
+`song` has `picture`, a web address or null, instead of `cover`; the phone only loads it from YouTube's own picture sites. `ago` is
+how many milliseconds ago it started to play, or null if it hasn't. `playing` is also true while a song is on its way, and
+`pause` stops that too. An episode's id is `episode:<video id>`.
 
 ## Wi-Fi (optional)
 

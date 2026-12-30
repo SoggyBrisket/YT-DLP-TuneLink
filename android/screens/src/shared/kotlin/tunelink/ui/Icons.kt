@@ -168,6 +168,16 @@ object Icons {
             "M19 12a7 7 0 1 1-2.2-5.1L19 9M19 4.5V9h-4.5",
         )
     }
+    val Earlier: ImageVector by lazy {
+        lines(
+            "M5 4.5v5h5M5.4 9.3a7.8 7.8 0 1 1-1 5.2",
+        )
+    }
+    val Later: ImageVector by lazy {
+        lines(
+            "M19 4.5v5h-5M18.6 9.3a7.8 7.8 0 1 0 1 5.2",
+        )
+    }
     val Warning: ImageVector by lazy {
         lines(
             "M12 4a8 8 0 1 0 0 16a8 8 0 0 0 0-16zM12 8v4.8M12 15.8v.2",

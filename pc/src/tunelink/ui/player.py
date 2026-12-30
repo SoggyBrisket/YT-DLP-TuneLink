@@ -111,6 +111,7 @@ class Player(QObject):
         self._coming: _Place | None = None  # where to go on once its song can start
         self.filling = False  # a saved song plays only until the coming one starts
         self.fills = True  # the person's switch for that
+        self._hushed = False  # paused while a song only filled in, so the coming one waits too
         self._picking = False  # a person is choosing, so what plays may go on meanwhile
         self._outcome = ""  # of that: "started", "waits", "refused" or nothing happened
         self._fill_timer = QTimer(self)
@@ -220,6 +221,7 @@ class Player(QObject):
     def _end_waiting(self) -> None:
         self.filling = False
         self._coming, self.loading, self._look_ahead = None, False, True
+        self._hushed = False
         self._fill_timer.stop()
         self.queue_changed.emit()
         self.changed.emit()
@@ -275,7 +277,10 @@ class Player(QObject):
 
     def cycle_repeat(self) -> None:
         order = list(Repeat)
-        self.repeat = order[(order.index(self.repeat) + 1) % len(order)]
+        self.set_repeat(order[(order.index(self.repeat) + 1) % len(order)])
+
+    def set_repeat(self, repeat: Repeat) -> None:
+        self.repeat = repeat
         self.queue_changed.emit()
         self.changed.emit()
 
@@ -430,7 +435,7 @@ class Player(QObject):
                 self._say_missing(track)
             return
         self._outcome = "started"
-        self._coming, self.filling = None, False
+        self._coming, self.filling, self._hushed = None, False, False
         self._asked_ahead, self._look_ahead = None, True
         if self._resume and self._resume[0] != track.id:
             self._resume = None
@@ -464,7 +469,7 @@ class Player(QObject):
         """It was wanted, and can be played now."""
         if self._coming and self._coming["track"].id == track.id:
             # Paused means silence. But a song that only filled in is paused to get rid of it.
-            self._switch(play=self.playing or self.filling)
+            self._switch(play=self.playing or (self.filling and not self._hushed))
         elif self.loading and self.track and self.track.id == track.id:
             self._start(track, self._at, remember=False)
 
@@ -493,7 +498,7 @@ class Player(QObject):
 
     def _coming_failed(self, track: Track, why: str | None, stop: bool) -> None:
         """What plays goes on. If nobody picked that very song, the one after it is tried."""
-        if not why or self._coming["_chosen"] or stop:
+        if not why or self._coming["_chosen"] or stop or self._hushed:
             if self.filling:
                 self._at = self._coming["_at"]  # the songs after it can still come
             self._end_waiting()
@@ -527,6 +532,27 @@ class Player(QObject):
     def position(self) -> int:
         return self._media_player.position()
 
+    def length(self) -> int:
+        return self._media_player.duration()
+
+    @property
+    def drawn(self) -> Track | None:
+        """What smart shuffle plays next, once it has chosen."""
+        return self._drawn if self.shuffling and not self._extra else None
+
+    def around(self) -> list[Track]:
+        """The song that plays, those before it, and those of the queue."""
+        before = [t for t, _ in reversed(self._history)]
+        return [*([self.track] if self.track else []), *before, *self._extra, *self._songs]
+
+    def pause(self) -> None:
+        """Silence, also from a song that is still on its way."""
+        if self.loading:
+            self.stop_waiting()
+        elif self.playing:
+            self._hushed = self.filling
+            self._media_player.pause()
+
     def toggle(self) -> None:
         if self.track is None or self.loading:
             return
@@ -535,6 +561,7 @@ class Player(QObject):
         elif self._media_player.source().isEmpty() and self._stream is None:
             self._start(self.track, self._at, remember=False, chosen=True)
         else:
+            self._hushed = False
             self._media_player.play()
 
     def seek(self, ms: int) -> None:

@@ -3,6 +3,7 @@ package tunelink.android
 import android.app.Application
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
@@ -100,7 +101,7 @@ class TuneLinkApplication : Application() {
                 ),
                 makePlayer = { player.also { p -> p.use(it) } },
             )
-            app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main)
+            app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)
             app.start()
             built.value = app
             launch { runtime.keepCurrent() }

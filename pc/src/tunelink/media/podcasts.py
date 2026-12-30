@@ -32,7 +32,7 @@ from . import channels, video
 from .channels import FeedError, FoundChannel, Playlist, Upload
 from .fetch import Fetcher
 from .video import Look, NotYet
-from .ytdlp import Cancelled, SignInNeeded, YtDlp, YtDlpError
+from .ytdlp import Cancelled, PlaylistGone, SignInNeeded, YtDlp, YtDlpError
 
 log = logging.getLogger(__name__)
 
@@ -253,6 +253,10 @@ class Podcasts:
         self._page_read[channel.id] = now
         read: _Read = {}
         try:
+            if channel.kind is Kind.PLAYLISTS:
+                channel = self._without_removed(channel, read)
+                if channel is None:
+                    return
             if channel.kind is Kind.UNKNOWN:
                 kind, sources, words = self._decide(channel, read)
                 with self._lock:
@@ -293,6 +297,7 @@ class Podcasts:
         podcasts = tuple(Source(p.id, p.name) for p in found)
         if any(self._goes_on(p, read) for p in podcasts):
             return Kind.PLAYLISTS, podcasts, ""
+        podcasts = tuple(p for p in podcasts if p.id in read)
         self._rest()
         lists = channels.read_lists(self._ytdlp, channel.id, "playlists")
         named = [Source(p.id, p.name) for p in lists if _CALLED_PODCAST.search(p.name)]
@@ -316,10 +321,53 @@ class Podcasts:
 
     def _goes_on(self, source: Source, read: _Read) -> bool:
         self._rest()
-        read[source.id] = channels.read_playlist(self._ytdlp, source.id, PLAYLIST_LIMIT)
+        try:
+            read[source.id] = channels.read_playlist(self._ytdlp, source.id, PLAYLIST_LIMIT)
+        except PlaylistGone:
+            return False
         uploads, _ = read[source.id]
         newest = max((u.published or 0 for u in uploads), default=0)
         return newest >= self.store.now() - STILL_GOING_MS
+
+    def _read_source(self, source: Source, first: bool, read: _Read) -> None:
+        limit = PLAYLIST_TOP if source.grows_at_top and not first else PLAYLIST_LIMIT
+        self._rest()
+        read[source.id] = channels.read_playlist(self._ytdlp, source.id, limit)
+
+    def _without_removed(self, channel: Channel, read: _Read) -> Channel | None:
+        """Drops playlists that YouTube has removed. Without any left, its episodes have to be
+        recognised again. Only if YouTube says so for that playlist, and shows the channel's others
+        without it: any other failure passes. None if the person changed the channel meanwhile."""
+        lost: list[Source] = []
+        for source in channel.sources:
+            try:
+                self._read_source(source, not channel.read_at, read)
+            except PlaylistGone as e:
+                lost.append(source)
+                error = e
+        if not lost:
+            return channel
+        listed: set[str] = set()
+        for tab in ("podcasts", "playlists"):
+            self._rest()
+            listed |= {p.id for p in channels.read_lists(self._ytdlp, channel.id, tab)}
+        if any(s.id in listed for s in lost):
+            raise error
+        left = tuple(s for s in channel.sources if s not in lost)
+        with self._lock:
+            now_is = self.store.channel(channel.id)
+            if now_is is None or (now_is.sources, now_is.new_from) != (
+                channel.sources, channel.new_from
+            ):  # fmt: skip
+                return None
+            log.info("%d of a channel's playlists are gone, %d are left", len(lost), len(left))
+            self.store.note_gone(channel.id, [s.name for s in lost])
+            if left:
+                self.store.set_read(channel.id, left)
+            else:
+                self.store.forget_playlists(channel.id)
+        self.on_change()
+        return self.store.channel(channel.id)
 
     def _lists_of(
         self, channel: Channel, read: _Read
@@ -333,10 +381,8 @@ class Podcasts:
             return channels.read_page(self._ytdlp, channel.id, limit), ()
         lists, sources = [], []
         for source in channel.sources:
-            limit = PLAYLIST_TOP if source.grows_at_top and not first else PLAYLIST_LIMIT
             if source.id not in read:
-                self._rest()
-                read[source.id] = channels.read_playlist(self._ytdlp, source.id, limit)
+                self._read_source(source, first, read)
             uploads, at_top = read[source.id]
             lists.append(uploads)
             sources.append(replace(source, grows_at_top=at_top))

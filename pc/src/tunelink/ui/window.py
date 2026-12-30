@@ -52,6 +52,7 @@ from .icons import IconButton, draw
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
 from .podcasts import PodcastsPage
+from .remote import RemoteDesk
 from .settings import SettingsPage
 from .songlist import SongListPage
 from .theme import look, plain
@@ -177,6 +178,9 @@ class MainWindow(QMainWindow):
         self.app.library_changed.connect(self._on_library_changed)
         look.changed.connect(self.places.viewport().update)
         self.setWindowIcon(QIcon(str(ICON)))
+        self.remote = RemoteDesk(
+            self.app, manager, lambda: self._pages.get("watch:"), self.player_bar.volume, self
+        )
         self.background = self.app.background = Background(self, self.app)
         self.app.podcasts.changed.connect(self._refresh_places)
         self.open(Route("home"))

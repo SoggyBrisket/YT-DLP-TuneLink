@@ -1,13 +1,17 @@
 package tunelink.watch
 
+import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import tunelink.App
 import tunelink.core.Lyrics
+import tunelink.core.Track
 import tunelink.play.Place
 import tunelink.play.Repeat
 
@@ -41,6 +45,9 @@ data class WatchView(val name: String, val state: State) {
 /**
  * The phone's side of the watch app. It tells a watch what plays for as long as the app is open there, and
  * does what its buttons say. Without an open watch it does nothing at all.
+ *
+ * While a PC that is linked to the phone plays, the watch is about that PC. It belongs to whatever started
+ * playing last, or was chosen on the watch since.
  */
 class WatchDesk(
     private val app: App,
@@ -49,6 +56,7 @@ class WatchDesk(
     private val shrinker: Shrinker,
     /** Where the player has to be called. */
     private val main: CoroutineContext,
+    /** Milliseconds that go on while the phone sleeps. */
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private class Watch(var seen: Long, var sent: Now? = null, var sentAt: Long = 0, var isReached: Boolean = true)
@@ -58,6 +66,37 @@ class WatchDesk(
     private val heardOf = HashSet<String>()
     private var isServing = false
     private val changed = Channel<Unit>(Channel.CONFLATED)
+
+    private val computers = Computers(app.devices, clock) { changed.trySend(Unit) }
+    @Volatile private var phoneStarted: Long? = null
+
+    /** The id of a device that the person chose on the watch, and when. */
+    @Volatile private var chosen: Pair<String, Long>? = null
+
+    init {
+        app.scope.launch {
+            var quietSince: Long? = null
+            app.player.state.map { it.isPlaying }.distinctUntilChanged().collect { plays ->
+                val time = clock()
+                // One song after the other is no new start.
+                if (!plays) quietSince = time
+                else if (phoneStarted == null || quietSince.let { it != null && time - it > BREATH }) phoneStarted = time
+            }
+        }
+    }
+
+    /** The PC that the watch is about, or null for this phone. */
+    private fun shown(): Computers.Pc? {
+        val pcs = computers.all()
+        fun turn(id: String, started: Long?) =
+            maxOf(started ?: Long.MIN_VALUE, chosen?.takeIf { it.first == id }?.second ?: Long.MIN_VALUE)
+        val last = pcs.maxByOrNull { turn(it.id, it.startedAt) } ?: return null
+        if (turn(last.id, last.startedAt) <= turn(Player.PHONE, phoneStarted)) return null
+        if (!computers.isGone(last)) return last
+        // Whatever still plays is of more use than a PC that can't be reached.
+        if (app.player.state.value.isPlaying) return null
+        return pcs.find { it.now.isPlaying && !computers.isGone(it) } ?: last
+    }
 
     private var lyricsOf: Triple<String, Long, Long?>? = null
 
@@ -88,11 +127,18 @@ class WatchDesk(
             }
             Paths.WORDS -> app.scope.launch {
                 val id = data.toString(Charsets.UTF_8)
-                line.send(node, Paths.LYRICS, Words(id, app.extras.lyrics(id)).toBytes())
+                val pc = shown()?.takeIf { it.now.song?.id == id }
+                val lyrics = try {
+                    if (pc == null) app.extras.lyrics(id) else app.devices.lyrics(pc.peer, id)
+                } catch (_: IOException) {
+                    return@launch // the watch asks again
+                }
+                line.send(node, Paths.LYRICS, Words(id, lyrics).toBytes())
             }
             Paths.PICTURE -> app.scope.launch {
                 val id = data.toString(Charsets.UTF_8)
-                val track = app.player.state.value.queue.find { it.id == id } ?: return@launch
+                val track = app.player.state.value.queue.find { it.id == id }
+                    ?: computers.all().firstNotNullOfOrNull { pc -> pc.track?.takeIf { it.id == id } } ?: return@launch
                 val address = app.extras.pictureOf(track) ?: return@launch
                 val small = shrinker.shrink(address)?.takeIf { it.size <= Cover.MAX_BYTES }
                 line.send(node, Paths.COVER, Cover(numberOf(address), small ?: ByteArray(0)).toBytes())
@@ -108,6 +154,7 @@ class WatchDesk(
             if (isFresh) watch.sent = null // it asks because it wants to know
             if (!isServing) {
                 isServing = true
+                app.devices.isWatched = true
                 app.scope.launch { serve() }
             }
         }
@@ -118,10 +165,15 @@ class WatchDesk(
         while (true) {
             val open = synchronized(watches) {
                 watches.values.removeAll { clock() - it.seen > SILENCE }
-                if (watches.isEmpty()) isServing = false
+                if (watches.isEmpty()) {
+                    isServing = false
+                    app.devices.isWatched = false
+                    computers.leave()
+                }
                 watches.toMap()
             }
             if (open.isEmpty()) return
+            computers.ask()
             val now = now()
             val time = clock()
             for ((node, watch) in open) {
@@ -145,6 +197,28 @@ class WatchDesk(
     }
 
     private suspend fun now(): Now {
+        val pc = shown()
+        val reached = computers.all().filterNot(computers::isGone)
+        if (pc == null && reached.isEmpty()) return ofPhone()
+        val players = (listOf(Player(Player.PHONE, "Phone")) + reached.map { it.player })
+        val player = pc?.player ?: players.first()
+        val isGone = pc != null && pc !in reached
+        // One that is gone plays nothing, also for a watch app that doesn't know the word.
+        val now = if (pc == null) ofPhone() else if (isGone) Now(theme = app.settings.theme.state.value) else of(pc)
+        return now.copy(player = player, others = players.filter { it.id != player.id }, isGone = isGone)
+    }
+
+    private fun of(pc: Computers.Pc): Now {
+        val now = pc.now
+        val runs = now.isPlaying && !now.isWaiting
+        return now.copy(
+            song = now.song?.copy(cover = pc.track?.let(app.extras::pictureOf)?.let(::numberOf)),
+            positionMs = now.positionMs + if (runs) clock() - pc.heardAt else 0,
+            theme = app.settings.theme.state.value,
+        )
+    }
+
+    private suspend fun ofPhone(): Now {
         val (state, position) = withContext(main) { app.player.state.value to app.player.positionMs }
         val song = state.track?.let { t ->
             Song(
@@ -172,6 +246,15 @@ class WatchDesk(
     private fun fingerprint(lyrics: Lyrics) = lyrics.hashCode().toLong()
 
     private fun press(press: Press) {
+        if (press.act == Act.PLAYER) {
+            press.player?.let { chosen = it to clock() }
+            return
+        }
+        if (press.player != Player.PHONE) {
+            // An older watch app doesn't say which device it means.
+            val pc = if (press.player == null) shown() else computers.all().find { it.id == press.player } ?: return
+            if (pc != null) return computers.press(pc, press)
+        }
         val player = app.player
         val state = player.state.value
         val shown = state.queue.find { it.id == press.songId }
@@ -188,6 +271,7 @@ class WatchDesk(
             Act.SAVE -> shown?.takeIf { app.isUnsaved(it.id) }?.let(app::save)
             Act.SMART -> if (state.track != null && state.isSmart != (press.value == 1L)) player.toggleSmart()
             Act.REPEAT -> Repeat.entries.getOrNull(press.value.coerceIn(-1, 100).toInt())?.let(player::setRepeat)
+            Act.PLAYER -> Unit
             Act.VOLUME -> loudness.volume = press.value.coerceIn(0, loudness.loudest.toLong()).toInt()
             Act.SEEK -> if (state.track?.id == press.songId) {
                 player.seekTo(press.value.coerceIn(0, state.durationMs.coerceAtLeast(0)))
@@ -200,5 +284,6 @@ class WatchDesk(
         const val SILENCE = 25_000L
         const val EVERY = 500L
         const val JUMP = 1_500L
+        const val BREATH = 2_000L
     }
 }

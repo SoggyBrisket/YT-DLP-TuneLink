@@ -68,6 +68,7 @@ class Controller(QObject):
     explained = Signal(str)  # the same, but only if no other message is showing
     opened = Signal(object)  # Route
     extras_changed = Signal(str)  # a song's cover, details or lyrics; its track id
+    episode_changed = Signal()  # an episode plays, pauses, or its page is left
     played_changed = Signal(str)  # a song that is played without being saved; its track id
 
     def __init__(

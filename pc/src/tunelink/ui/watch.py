@@ -249,6 +249,14 @@ class WatchPage(QWidget):
     def next(self) -> None:
         self.seek(self.player.position() + FORWARD_MS)
 
+    @property
+    def muted(self) -> bool:
+        return self._audio.isMuted()
+
+    def set_volume(self, percent: int) -> None:
+        self.controls.volume.setValue(percent)
+        self._set_muted(False)
+
     def _moved(self, ms: int) -> None:
         if not self.controls.position.isSliderDown():
             self.controls.position.setValue(ms)
@@ -274,6 +282,7 @@ class WatchPage(QWidget):
         keep_screen_on(self.playing)
         if self.player.playbackState() == _State.PausedState:
             self._save()
+        self.app.episode_changed.emit()
 
     def _status_changed(self, status: _Status) -> None:
         if status in (_Status.LoadedMedia, _Status.BufferedMedia) and self._resume:
@@ -397,5 +406,6 @@ class WatchPage(QWidget):
         keep_screen_on(False)
         self._desk.engine.playing = None
         self.episode = None
+        self.app.episode_changed.emit()
 
     stop = leave

@@ -184,9 +184,44 @@ def start_app(root):
     global app
     store = Store(Path(root) / "app.db")
     media = MediaFolder(Path(root) / "app", store)
-    app = LinkManager(store, media, "PC", Path(root) / "app.key", TcpListener)
+    app = LinkManager(store, media, "Office PC", Path(root) / "app.key", TcpListener)
+    app.on_remote = lambda key, message: (remote.append(message), play_again(key))
     app.start()
     return {"port": app._listener.server.getsockname()[1]}
+
+
+remote = []  # what the phone's remote control said
+plays = None  # what this PC answers
+
+
+def play_again(key):
+    if plays is not None:
+        app.send_remote(key, {"t": "remote.now", **plays})
+
+
+def app_plays(now):
+    """Stands in for tunelink/ui/remote.py. None: it doesn't answer."""
+    global plays
+    plays = now
+    for peer in app._store.peers():
+        play_again(peer.static_key)
+
+
+def app_remote():
+    return [m for m in remote if m["t"] != "remote.on"]
+
+
+def app_asked():
+    return len(remote)
+
+
+def app_lyrics(track_id, text):
+    app._store.set_lyrics(track_id, Lyrics(text, False, "Somebody"))
+
+
+def app_hang_up():
+    for link in list(app._links.values()):
+        link.session.close()
 
 
 def app_offer():

@@ -14,6 +14,8 @@ import java.awt.GradientPaint
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.Socket
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -31,7 +33,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import tunelink.PythonPeer
 import tunelink.core.Lyrics
+import tunelink.link.ByteStream
+import tunelink.link.PairingCode
 import tunelink.play.Place
 import tunelink.play.Repeat
 import tunelink.ui.watch.LYRICS
@@ -46,6 +51,7 @@ import tunelink.watch.Loudness
 import tunelink.watch.Node
 import tunelink.watch.Now
 import tunelink.watch.Paths
+import tunelink.watch.Player
 import tunelink.watch.Press
 import tunelink.watch.Reach
 import tunelink.watch.Remote
@@ -65,6 +71,11 @@ class WatchTest {
     @Volatile private var cover: ByteArray? = null
     @Volatile private var phoneAnswers = true
 
+    /** The PC's real link code in a process of its own, once a test pairs with it. */
+    private var pc: PythonPeer? = null
+    @Volatile private var pcPort = 0
+    @Volatile private var later = 0L
+
     /** The player is used from one thread, as on a phone. */
     private val main = Dispatchers.Default.limitedParallelism(1)
 
@@ -74,7 +85,11 @@ class WatchTest {
     }
 
     @BeforeEach fun setUp() {
-        stage = Stage(folder.toFile())
+        stage = Stage(folder.toFile()) {
+            val port = pcPort.takeIf { it > 0 } ?: throw IOException("it is off")
+            val socket = Socket("127.0.0.1", port)
+            ByteStream(socket.getInputStream(), socket.getOutputStream(), socket::close)
+        }
         stage.addSongs(folder.toFile())
         val toWatch = object : Line {
             override suspend fun nodes() = if (isNear) listOf(Node("watch", "Pixel Watch 5")) else emptyList()
@@ -91,11 +106,14 @@ class WatchTest {
                 return isNear
             }
         }
-        desk = WatchDesk(stage.app, toWatch, loudness, { cover }, main)
+        desk = WatchDesk(stage.app, toWatch, loudness, { cover }, main) { System.nanoTime() / 1_000_000 + later }
         remote = Remote(stage.scope, toPhone)
     }
 
-    @AfterEach fun tearDown() = stage.close()
+    @AfterEach fun tearDown() {
+        stage.close()
+        pc?.close()
+    }
 
     private fun waitFor(what: String, condition: () -> Boolean) {
         val end = System.nanoTime() + 10_000_000_000
@@ -258,6 +276,127 @@ class WatchTest {
         assertEquals(0, Now.from("{\"volume\":-5,\"loudest\":0}".toByteArray())!!.volume)
     }
 
+    // --- a linked PC ----------------------------------------------------------------------------------
+
+    private val episode = mapOf("id" to "episode:aaaaaaaaaaa", "title" to "PKA 836 W/ Somebody", "artist" to "WoodysGamertag", "score" to 0)
+    private val pcSong = mapOf("id" to "yt:pcsong00001", "title" to "Desk Song", "artist" to "The Monitors", "score" to 40, "words" to 5)
+
+    private fun pcPlays(song: Map<String, Any?>?, vararg more: Pair<String, Any?>) {
+        val now = mapOf("song" to song, "playing" to true, "position" to 1000, "duration" to 200_000, "volume" to 16, "loudest" to 20, "ago" to 0)
+        pc!!.call("app_plays", "now" to now + more)
+    }
+
+    private fun pair() = runBlocking {
+        val peer = PythonPeer().also { pc = it }
+        pcPort = ((peer.call("start_app", "root" to folder.toString()) as Map<*, *>)["port"] as Long).toInt()
+        val code = PairingCode.parse(peer.call("app_offer") as String)
+        stage.app.devices.pair(code, code.bluetoothAddress!!)
+        waitFor("the PC") { stage.app.devices.connected().isNotEmpty() }
+    }
+
+    private fun told() = (pc!!.call("app_remote") as List<*>).map { it as Map<*, *> }
+
+    @Test fun `playing on the PC hands the watch to it, and the watch pauses it`() {
+        play()
+        pair()
+        pcPlays(pcSong)
+        waitFor("the PC's song") { now?.song?.title == "Desk Song" }
+        assertEquals("Office PC", now!!.player!!.name)
+        assertEquals(listOf(Player.PHONE), now!!.others.map { it.id })
+        assertTrue(now!!.isPlaying)
+        remote.toggle()
+        waitFor("the pause on the PC") { told().any { it["act"] == "pause" } }
+        assertTrue(playing.isPlaying) // the phone isn't touched
+        pcPlays(pcSong, "playing" to false)
+        Thread.sleep(1_300) // the watch's own word on it holds for so long
+        waitFor("silence") { !now!!.isPlaying }
+        assertTrue(remote.turn(2))
+        remote.like()
+        remote.seekTo(90_000)
+        waitFor("the other buttons") { told().size >= 4 }
+        assertEquals(setOf("pause", "volume", "like", "seek"), told().map { it["act"] }.toSet())
+        assertEquals(18L, told().find { it["act"] == "volume" }!!["value"])
+        assertEquals("yt:pcsong00001", told().find { it["act"] == "like" }!!["song"])
+        assertEquals(9, loudness.volume)
+        remote.close()
+        waitFor("the end") { told().last()["t"] == "remote.off" }
+    }
+
+    @Test fun `the watch goes to what started last, or was chosen since`() {
+        pair()
+        pcPlays(pcSong, "ago" to 5_000)
+        remote.open()
+        waitFor("the PC, as nothing played on the phone") { now?.player?.name == "Office PC" }
+        stage.player.play(SONGS, 0, Place.LIBRARY)
+        waitFor("the phone") { now!!.player!!.isPhone && now!!.song!!.id == SONGS[0].id }
+        stage.player.next() // the next song is no new start
+        pcPlays(pcSong, "ago" to 0)
+        waitFor("the PC again") { now!!.player!!.name == "Office PC" }
+        stage.player.next()
+        Thread.sleep(700)
+        assertEquals("Office PC", now!!.player!!.name)
+        remote.control(now!!.others.single())
+        waitFor("the choice") { now!!.player!!.isPhone }
+        remote.toggle()
+        waitFor("the pause on the phone") { !playing.isPlaying }
+        assertTrue(told().none { it["t"] == "remote.do" })
+        // A press that was meant for the PC still goes there.
+        val id = now!!.others.single().id
+        desk.heard("watch", Paths.DO, Press(Act.PAUSE, player = id).toBytes())
+        waitFor("the late press") { told().any { it["act"] == "pause" } }
+        assertFalse(playing.isPlaying)
+    }
+
+    @Test fun `says so when the PC is gone, and goes on when it is back`() {
+        pair()
+        pcPlays(pcSong)
+        remote.open()
+        waitFor("the PC") { now?.song?.title == "Desk Song" }
+        val port = pcPort
+        pcPort = 0
+        pc!!.call("app_hang_up")
+        waitFor("the word that it's gone") { now!!.isGone }
+        assertNull(now!!.song)
+        scene(PLAYER).use { it.settle("pc-gone") }
+        pcPort = port
+        stage.app.devices.connectNow()
+        waitFor("the PC again") { !now!!.isGone && now!!.song?.title == "Desk Song" }
+
+        pc!!.call("app_plays", "now" to null) // connected, but it doesn't answer
+        remote.toggle()
+        later += 4_500
+        waitFor("no answer") { now!!.isGone }
+        stage.player.play(SONGS, 0, Place.LIBRARY)
+        waitFor("the phone, which plays") { now!!.song?.id == SONGS[0].id && !now!!.isGone }
+    }
+
+    @Test fun `shows the PC's lyrics, and episodes with what fits them`() {
+        pair()
+        pc!!.call("app_lyrics", "track_id" to "yt:pcsong00001", "text" to "Words from the PC")
+        pcPlays(pcSong)
+        remote.open()
+        waitFor("the lyrics") { remote.state.value.words?.lyrics?.text == "Words from the PC" }
+        scene(PLAYER).use { it.settle("pc-song") }
+        scene(MORE).use { it.settle("pc-more") }
+        pcPlays(episode, "kind" to "episode")
+        waitFor("the episode") { now!!.isEpisode }
+        scene(PLAYER).use {
+            it.settle("pc-episode")
+            it.press(182f, 106f)
+            waitFor("the skip") { told().any { m -> m["act"] == "next" } }
+        }
+        scene(MORE).use { it.settle("pc-episode-more") }
+    }
+
+    @Test fun `an older PC app changes nothing`() {
+        play()
+        pair()
+        waitFor("a question") { (pc!!.call("app_asked") as Long) > 0 }
+        Thread.sleep(600)
+        assertNull(now!!.player)
+        assertEquals(SONGS[0].id, now!!.song!!.id)
+    }
+
     // --- pictures ------------------------------------------------------------------------------------
 
     private val screenThread = object : CoroutineDispatcher() {
@@ -292,7 +431,7 @@ class WatchTest {
 
     private fun scene(page: Int, turned: Int = 0) =
         ImageComposeScene(size, size, Density(2f), screenThread) {
-            WatchRoot(remote, null, "0.6.3", rememberPagerState(page) { PAGES }, IntSize(size, size), turned) { jpeg ->
+            WatchRoot(remote, null, "0.7.0", rememberPagerState(page) { PAGES }, IntSize(size, size), turned) { jpeg ->
                 org.jetbrains.skia.Image.makeFromEncoded(jpeg).toComposeImageBitmap()
             }
         }

@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.media.AudioManager
+import android.os.PowerManager
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tunelink.watch.Cover
 import tunelink.watch.Loudness
+import tunelink.watch.Paths
 import tunelink.watch.Shrinker
 import tunelink.wear.MessageService
 
@@ -27,10 +29,24 @@ import tunelink.wear.MessageService
 class WatchService : MessageService() {
     override fun onMessageReceived(event: MessageEvent) {
         val application = application as TuneLinkApplication
+        // A PC is asked and answers in between the messages of the watch, so the phone mustn't doze off then.
+        if (event.path != Paths.BYE) awake(this).acquire(AWAKE_MILLIS)
         application.scope.launch {
             application.app.filterNotNull().first() // the desk is there as soon as the app is
             application.watch.heard(event.sourceNodeId, event.path, event.data ?: ByteArray(0))
         }
+    }
+
+    companion object {
+        /** A little longer than the time between two hellos of an open watch. It ends by itself. */
+        private const val AWAKE_MILLIS = 12_000L
+        private var lock: PowerManager.WakeLock? = null
+
+        @Synchronized
+        internal fun awake(context: Context): PowerManager.WakeLock = lock
+            ?: context.applicationContext.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tunelink:watch")
+                .apply { setReferenceCounted(false) }.also { lock = it }
     }
 }
 

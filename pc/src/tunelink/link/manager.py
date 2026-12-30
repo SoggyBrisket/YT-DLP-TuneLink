@@ -106,6 +106,7 @@ class LinkManager:
         desk: PairingDesk | None = None,
     ):
         self.on_event: Callable[[Event], None] = lambda event: None
+        self.on_remote: Callable[[bytes, dict[str, Any]], None] = lambda key, message: None
         self.key_problem: str | None = None
         self._store, self._media, self._name = store, media, name
         self._key_file = key_file
@@ -135,6 +136,7 @@ class LinkManager:
         self._wifi = WifiLinks(
             identity, self._store, self._media, self._name,
             on_change=self._on_wifi_change, on_library_changed=self.sync,
+            on_remote=self._on_remote,
         )  # fmt: skip
         self._wifi.set_enabled(self.wifi_enabled)
         self._identity = identity
@@ -271,6 +273,17 @@ class LinkManager:
     def _link(self, static_key: bytes) -> DeviceLink | None:
         with self._lock:
             return self._links.get(static_key)
+
+    def send_remote(self, static_key: bytes, message: dict[str, Any]) -> None:
+        """To the phone's remote control. Lost if the device isn't connected."""
+        link = self._link(static_key)
+        if link and (session := link.session):
+            session.send_remote(message)
+
+    def _on_remote(self, static_key: bytes, message: dict[str, Any]) -> None:
+        with self._emitting:
+            if not self._stopped:
+                self.on_remote(static_key, message)
 
     # --- connections ----------------------------------------------------------------
 

@@ -46,6 +46,10 @@ class YtDlpError(Exception):
         self.sign_in = sign_in  # signing in would help
 
 
+class PlaylistGone(YtDlpError):
+    """YouTube says that there is no such playlist, or that it is private now."""
+
+
 class SignInNeeded(YtDlpError):
     """YouTube gives this song only to someone who is signed in. `why` says so in one sentence."""
 
@@ -542,6 +546,9 @@ def guest_args(folder: Path | None) -> list[str]:
     return [python(), "-m", "tunelink.media.guest", str(folder or "")]
 
 
+_GONE = re.compile(r"playlist (does not exist|is private|is unviewable|has been removed)", re.I)
+
+
 def _error(stderr: str) -> YtDlpError:
     """What went wrong, sorted by what the app can do about it."""
     lines = [line for line in stderr.splitlines() if line.startswith("ERROR")]
@@ -558,6 +565,9 @@ def _error(stderr: str) -> YtDlpError:
         )
     if "not a bot" in low:  # about this internet connection, so every song gets the same answer
         return SignInNeeded("YouTube asks for a sign-in before it gives this song.", refused=True)
+    # Often only in a warning, before an error that says nothing.
+    if _GONE.search(stderr):
+        return PlaylistGone("This playlist is no longer on YouTube.")
     if "confirm your age" in low or "age-restricted" in low:
         return SignInNeeded("This song has an age limit, so YouTube asks for a sign-in.")
     # yt-dlp's own hint about cookies stands behind every other wish for a sign-in.

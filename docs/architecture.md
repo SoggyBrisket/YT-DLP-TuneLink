@@ -65,6 +65,10 @@ sync, and TuneLink before 0.7 refuses a sync with a kind of record it doesn't kn
   channel are remembered with `member` off, and not shown.
 - **Playlists** are read to their end once, and later only their first 100 if new ones appear at the top. A new video in the feed
   is looked up there at once, and every 2 hours for 3 days, since some channels add it later.
+- **Removed playlists.** A playlist counts as gone when YouTube says so for it ("does not exist", "is private") and the
+  channel's own lists can be read and don't have it. Any other failure is taken for a passing one, and nothing changes.
+  The other chosen playlists go on. Without any left, the episodes are recognised as for a new channel, and what came
+  since the last good look still downloads. The channel says what happened until the person has seen it (`gone`).
 - **Dates.** The feed has exact ones. YouTube's pages only say "3 years ago" (`rough`; yt-dlp's `approximate_date`), so
   within that the page's order counts. Before 0.6.3 pages had no dates, and a channel's videos and livestreams were
   laid into each other, which put 15-year-old streams among the newest videos.

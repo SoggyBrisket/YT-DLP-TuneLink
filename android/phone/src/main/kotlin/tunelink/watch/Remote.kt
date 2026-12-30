@@ -58,7 +58,7 @@ class Remote(
 
     private fun coverOf(song: Song?): ByteArray? = synchronized(covers) { song?.cover?.let(covers::get) }
 
-    private val volumes = Channel<Int>(Channel.CONFLATED)
+    private val volumes = Channel<Pair<Int, String?>>(Channel.CONFLATED)
 
     /** One after the other, so that they arrive in the order they were pressed. */
     private val presses = Channel<Press>(Channel.UNLIMITED)
@@ -69,7 +69,7 @@ class Remote(
         if (job != null) return
         view.update { it.copy(reach = Reach.LOOKING) }
         job = scope.launch {
-            launch { for (v in volumes) { send(Press(Act.VOLUME, value = v.toLong())); delay(VOLUME_EVERY) } }
+            launch { for (v in volumes) { send(Press(Act.VOLUME, value = v.first.toLong(), player = v.second)); delay(VOLUME_EVERY) } }
             launch {
                 do { val old = presses.tryReceive() } while (old.isSuccess) // too late for what was pressed before
                 for (press in presses) send(press)
@@ -118,7 +118,7 @@ class Remote(
                 heardAt = time
                 view.update { old ->
                     val mine = old.now
-                    fun isHeld(act: Act) = mine != null && held[act]?.let { time - it < HOLD } == true
+                    fun isHeld(act: Act) = mine != null && mine.player?.id == new.player?.id && held[act]?.let { time - it < HOLD } == true
                     val now = new.copy(
                         volume = if (isHeld(Act.VOLUME)) mine!!.volume else new.volume,
                         isPlaying = if (isHeld(Act.PLAY)) mine!!.isPlaying else new.isPlaying,
@@ -201,6 +201,12 @@ class Remote(
     }
 
     fun next() = press(Act.NEXT)
+
+    /** Changes to this one of [Now.others]. */
+    fun control(player: Player) {
+        presses.trySend(Press(Act.PLAYER, player = player.id))
+    }
+
     fun previous() = press(Act.PREVIOUS)
     fun like() = press(Act.LIKE)
     fun dislike() = press(Act.DISLIKE)
@@ -226,14 +232,15 @@ class Remote(
         if (volume == now.volume) return false
         held[Act.VOLUME] = clock()
         change { it.copy(volume = volume) }
-        volumes.trySend(volume)
+        volumes.trySend(volume to now.player?.id)
         return true
     }
 
     private fun change(edit: (Now) -> Now) = view.update { it.copy(now = it.now?.let(edit)) }
 
     private fun press(act: Act, value: Long = 0) {
-        presses.trySend(Press(act, view.value.now?.song?.id, value))
+        val now = view.value.now
+        presses.trySend(Press(act, now?.song?.id, value, now?.player?.id))
     }
 
     private suspend fun send(press: Press) {

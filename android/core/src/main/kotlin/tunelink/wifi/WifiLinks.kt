@@ -27,6 +27,8 @@ class WifiLinks(
     private val onChange: (Peer) -> Unit = {},
     /** The device said over Wi-Fi that its library changed. */
     private val onLibraryChanged: (Peer) -> Unit = {},
+    /** The device said what it plays, over any link. */
+    private val onRemote: (Peer, Map<String, Any?>) -> Unit = { _, _ -> },
     private val addresses: () -> List<InetAddress> = ::wifiAddresses,
 ) {
     private class Device(val peer: Peer) {
@@ -64,6 +66,7 @@ class WifiLinks(
             devices.getOrPut(peer.key) { Device(peer) }.bluetooth = session
             devices.values.filter { it.peer.key != peer.key }.mapNotNull { d -> d.wifi?.let { d.peer to it } }
         }
+        session.onRemote = { onRemote(peer, it) }
         watch(peer, session)
         // A device that was paired afresh has a new key.
         for ((other, wifi) in others) if (!isPaired(other)) wifi.close()
@@ -152,6 +155,7 @@ class WifiLinks(
     private fun entered(peer: Peer, session: LinkSession) {
         watch(peer, session)
         session.onLibraryChanged = { onLibraryChanged(peer) }
+        session.onRemote = { onRemote(peer, it) }
         val isPaired = isPaired(peer)
         var old: LinkSession? = null
         val isWanted = synchronized(lock) {

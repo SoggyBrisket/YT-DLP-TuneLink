@@ -60,7 +60,7 @@ import tunelink.update.Releases
 import tunelink.update.Updates
 
 /** The app with a made-up library, YouTube and player, for looking at the screens. */
-class Stage(folder: File) : AutoCloseable {
+class Stage(folder: File, private val pc: (address: String) -> ByteStream = { throw IOException("no PC here") }) : AutoCloseable {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store = Store(TestDatabase())
     val audio = AudioFolder(folder.resolve("audio"), store)
@@ -88,7 +88,7 @@ class Stage(folder: File) : AutoCloseable {
         val dialer = object : Dialer {
             override val radio = MutableStateFlow(Radio.READY)
             override fun known() = emptyList<Nearby>()
-            override fun dial(address: String): ByteStream = throw IOException("no PC here")
+            override fun dial(address: String) = pc(address)
         }
         app = App(
             scope, store, audio, LinkConnector(identity, store, audio, "Pixel"), dialer, settings, youtube, files, { null },

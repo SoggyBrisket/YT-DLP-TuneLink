@@ -44,6 +44,15 @@ data class Song(
     val cover: Long? = null,
 )
 
+/** Something that plays: the phone, or a PC that is linked to it. */
+data class Player(val id: String, val name: String) {
+    val isPhone: Boolean get() = id == PHONE
+
+    companion object {
+        const val PHONE = "phone"
+    }
+}
+
 /** All that the watch shows, except the lyrics. */
 data class Now(
     val song: Song? = null,
@@ -61,6 +70,14 @@ data class Now(
     val loudest: Int = 1,
     /** The id of the phone's theme. */
     val theme: String = "",
+    /** What the buttons are for. Null if there is only the phone. */
+    val player: Player? = null,
+    /** What the watch could change to. */
+    val others: List<Player> = emptyList(),
+    /** [player] can't be reached any more. */
+    val isGone: Boolean = false,
+    /** A podcast episode on a PC: it has no score or lyrics, and previous and next skip in it. */
+    val isEpisode: Boolean = false,
 ) {
     fun toBytes(): ByteArray = bytes(
         "song" to song?.let {
@@ -73,12 +90,20 @@ data class Now(
         "playing" to isPlaying, "waiting" to isWaiting, "position" to positionMs, "duration" to durationMs,
         "repeat" to repeat.name.lowercase(), "smart" to isSmart, "next" to next?.take(MAX_TEXT),
         "volume" to volume, "loudest" to loudest, "theme" to theme,
+        "player" to player?.toFields(), "others" to others.map { it.toFields() }, "gone" to isGone,
+        "kind" to if (isEpisode) EPISODE else "song",
     )
+
+    private fun Player.toFields() = mapOf("id" to id, "name" to name)
 
     companion object {
         private const val MAX_TEXT = 200
+        private const val EPISODE = "episode"
 
-        fun from(data: ByteArray): Now? = fields(data)?.let { f ->
+        fun from(data: ByteArray): Now? = fields(data)?.let(::from)
+
+        /** Also from a PC, which says it with the same names. */
+        fun from(f: Map<*, *>): Now? {
             val song = f.map("song")?.let { s ->
                 Song(
                     s.text("id") ?: return null, s.text("title").orEmpty(), s.text("artist").orEmpty(),
@@ -87,28 +112,36 @@ data class Now(
                 )
             }
             val loudest = f.number("loudest", 1).coerceIn(1, 10_000).toInt()
-            Now(
+            return Now(
                 song, f["playing"] == true, f["waiting"] == true,
                 f.number("position", 0).coerceAtLeast(0), f.number("duration", 0).coerceAtLeast(0),
                 Repeat.entries.find { it.name.lowercase() == f["repeat"] } ?: Repeat.OFF, f["smart"] == true,
                 f.text("next"), f.number("volume", 0).coerceIn(0, loudest.toLong()).toInt(), loudest,
-                f.text("theme").orEmpty(),
+                f.text("theme").orEmpty(), player(f["player"]),
+                (f["others"] as? List<*>).orEmpty().mapNotNull(::player), f["gone"] == true, f["kind"] == EPISODE,
             )
+        }
+
+        private fun player(value: Any?): Player? = (value as? Map<*, *>)?.let {
+            Player(it.text("id") ?: return null, it.text("name").orEmpty())
         }
     }
 }
 
 /** What a button on the watch does. The names go over the air, so they never change. */
-enum class Act { PLAY, PAUSE, NEXT, PREVIOUS, LIKE, DISLIKE, SAVE, SMART, REPEAT, VOLUME, SEEK }
+enum class Act { PLAY, PAUSE, NEXT, PREVIOUS, LIKE, DISLIKE, SAVE, SMART, REPEAT, VOLUME, SEEK, PLAYER }
 
-/** [songId] is the song that the watch showed, so that a late press never counts for the next one. */
-data class Press(val act: Act, val songId: String? = null, val value: Long = 0) {
-    fun toBytes(): ByteArray = bytes("act" to act.name.lowercase(), "song" to songId, "value" to value)
+/**
+ * [songId] is the song that the watch showed, and [player] the id of the device, so that a late press never
+ * counts for the next one. For [Act.PLAYER] it is the device to change to.
+ */
+data class Press(val act: Act, val songId: String? = null, val value: Long = 0, val player: String? = null) {
+    fun toBytes(): ByteArray = bytes("act" to act.name.lowercase(), "song" to songId, "value" to value, "player" to player)
 
     companion object {
         /** Null for anything that this version doesn't know. */
         fun from(data: ByteArray): Press? = fields(data)?.let { f ->
-            Act.entries.find { it.name.lowercase() == f["act"] }?.let { Press(it, f.text("song"), f.number("value", 0)) }
+            Act.entries.find { it.name.lowercase() == f["act"] }?.let { Press(it, f.text("song"), f.number("value", 0), f.text("player")) }
         }
     }
 }

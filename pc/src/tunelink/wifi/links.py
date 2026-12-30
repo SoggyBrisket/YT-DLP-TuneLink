@@ -59,6 +59,7 @@ class WifiLinks:
 
     on_change(peer_key): a Wi-Fi link opened or closed.
     on_library_changed(peer_key): the phone said so over Wi-Fi.
+    on_remote(peer_key, message): from the phone's remote control, over any link.
     """
 
     def __init__(
@@ -69,9 +70,11 @@ class WifiLinks:
         name: str,
         on_change: Callable[[bytes], None] = lambda peer_key: None,
         on_library_changed: Callable[[bytes], None] = lambda peer_key: None,
+        on_remote: Callable[[bytes, dict[str, Any]], None] = lambda peer_key, message: None,
     ):
         self._identity, self._store, self._media, self._name = identity, store, media, name
         self._on_change, self._on_library_changed = on_change, on_library_changed
+        self._on_remote = on_remote
         self._enabled = False
         self._lock = threading.Lock()  # never held while calling a session or a callback
         self._phones: dict[bytes, _Phone] = {}
@@ -117,6 +120,7 @@ class WifiLinks:
             if self._store.peer_by_key(other_key) is None:
                 wifi.close()
         session.on_wifi = lambda message: self._on_message(key, session, message)
+        session.on_remote = lambda message: self._on_remote(key, message)
         self._watch(key, session)
 
     def best(self, peer_key: bytes) -> LinkSession | None:
@@ -248,6 +252,7 @@ class WifiLinks:
     def _adopt(self, key: bytes, phone: _Phone, source: LinkSession, session: LinkSession) -> bool:
         session.on_library_changed = lambda: self._on_library_changed(key)
         session.on_wifi = lambda message: self._on_message(key, session, message)
+        session.on_remote = lambda message: self._on_remote(key, message)
         self._watch(key, session)
         paired = self._store.peer_by_key(key) is not None
         with self._lock:

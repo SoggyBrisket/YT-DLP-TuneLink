@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -119,6 +120,8 @@ fun WatchRoot(
                 val now = view.now
                 if (now == null || view.reach == Reach.NO_PHONE || view.reach == Reach.NO_ANSWER) {
                     Notice(view.reach, updates, version)
+                } else if (now.isGone) {
+                    Gone(remote, now)
                 } else {
                     val behind = view.cover?.let { backdrop(it, decode) }
                     Behind(behind, pager.currentPage)
@@ -161,18 +164,32 @@ private fun PlayerPage(remote: Remote, now: Now, second: Color) = Box(Modifier.f
         Modifier.align(Alignment.TopCenter).padding(top = 29.dp).width(156.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Words(song?.title ?: "Nothing is playing", 16, 600)
-        Words(if (song == null) "Play starts smart shuffle" else song.artist, 13, color = second)
+        if (now.isEpisode && song != null) {
+            Words(song.artist, 14, 600)
+            Words("Podcast", 13, color = second)
+        } else {
+            Words(song?.title ?: "Nothing is playing", 16, 600)
+            Words(if (song == null) "Play starts smart shuffle" else song.artist, 13, color = second)
+        }
+    }
+    val player = now.player
+    if (player != null && !player.isPhone) {
+        Words(player.name, 11, 600, look.accent, Modifier.align(Alignment.TopCenter).padding(top = 14.dp).width(96.dp))
     }
     Row(Modifier.align(Alignment.TopCenter).padding(top = 75.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
-        Press(Icons.Previous, "Previous", remote::previous, picture = 26.dp)
+        if (now.isEpisode) Press(Icons.Earlier, "10 seconds back", remote::previous, picture = 26.dp)
+        else Press(Icons.Previous, "Previous", remote::previous, picture = 26.dp)
         Press(
             if (now.isPlaying) Icons.Pause else Icons.Play, if (now.isPlaying) "Pause" else "Play", remote::toggle, 62.dp, 30.dp,
             if (now.isWaiting) look.raised else look.accent, if (now.isWaiting) look.text else look.onAccent,
         )
-        Press(Icons.Next, "Next", remote::next, picture = 26.dp)
+        if (now.isEpisode) Press(Icons.Later, "30 seconds on", remote::next, picture = 26.dp)
+        else Press(Icons.Next, "Next", remote::next, picture = 26.dp)
     }
-    if (song != null) Votes(remote, song, second, Modifier.align(Alignment.TopCenter).padding(top = 142.dp))
+    if (song == null) return@Box
+    val below = Modifier.align(Alignment.TopCenter).padding(top = 142.dp)
+    if (now.isEpisode) Words(song.title, 14, modifier = below.width(156.dp), lines = 3) // long, and it has no score
+    else Votes(remote, song, second, below)
 }
 
 @Composable
@@ -206,7 +223,8 @@ private fun LyricsPage(remote: Remote, view: RemoteView) {
     if (song == null || lyrics == null) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             Words(
-                if (song?.words != null) "Getting the lyrics" else "No lyrics for this song.", 14, color = look.muted,
+                if (view.now?.isEpisode == true) "Episodes have no lyrics."
+                else if (song?.words != null) "Getting the lyrics" else "No lyrics for this song.", 14, color = look.muted,
                 modifier = Modifier.width(150.dp), lines = 3,
             )
         }
@@ -263,12 +281,22 @@ private fun MorePage(remote: Remote, now: Now, updates: Updates?, version: Strin
     Modifier.fillMaxSize().softEdges(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 37.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    item { Line(Icons.Shuffle, "Smart shuffle", if (now.isSmart) "On" else "Off", now.isSmart, remote::toggleSmart) }
-    item {
+    now.player?.let { player ->
+        val other = now.others.firstOrNull()
+        item {
+            Line(
+                Icons.Devices, "On ${player.name}", if (other == null) "The only device now" else "Change to ${other.name}", !player.isPhone,
+                other?.let { { remote.control(it) } },
+            )
+        }
+        items(now.others.drop(1)) { Line(Icons.Devices, it.name, "Change to it", false, { remote.control(it) }) }
+    }
+    if (!now.isEpisode) item { Line(Icons.Shuffle, "Smart shuffle", if (now.isSmart) "On" else "Off", now.isSmart, remote::toggleSmart) }
+    if (!now.isEpisode) item {
         val how = when (now.repeat) { Repeat.OFF -> "Off"; Repeat.ALL -> "The queue"; Repeat.ONE -> "This song" }
         Line(Icons.Repeat, "Repeat", how, now.repeat != Repeat.OFF, remote::nextRepeat)
     }
-    item { Line(Icons.Queue, "Up next", now.next ?: "Nothing", false, if (now.next == null) null else remote::next) }
+    if (!now.isEpisode) item { Line(Icons.Queue, "Up next", now.next ?: "Nothing", false, if (now.next == null) null else remote::next) }
     item { UpdateLine(updates, version) }
 }
 
@@ -327,6 +355,20 @@ private fun Notice(reach: Reach, updates: Updates?, version: String) = LazyColum
     }
     if (help != null) item { Words(help, 13, color = look.muted, lines = 6) }
     if (reach != Reach.LOOKING) item { UpdateLine(updates, version) }
+}
+
+/** The PC that the watch was about is off, out of reach, or doesn't answer. */
+@Composable
+private fun Gone(remote: Remote, now: Now) = LazyColumn(
+    Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 26.dp, vertical = 40.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    item { Icon(Icons.Devices, null, Modifier.size(30.dp), look.accent) }
+    item { Words("${now.player?.name} can't be reached", 16, 600, lines = 3) }
+    item { Words("Your phone keeps trying.", 13, color = look.muted, lines = 3) }
+    items(now.others) { other ->
+        Line(Icons.Devices, other.name, "Change to it", false, { remote.control(other) })
+    }
 }
 
 /** Long pages go under the edge softly, so that the ring and the dots stay readable. */

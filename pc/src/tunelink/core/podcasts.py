@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 WATCHED_PART = 0.9  # of an episode; many end with minutes of advertising
 DAY_MS = 86_400_000
 REAL_DATE = 10**11  # smaller ones only keep the order in which YouTube's page had them
@@ -58,7 +58,8 @@ class Channel:
     words: str = ""  # with commas between them
     chosen: bool = False  # by the person
     new_from: int = 0  # ms; episodes from then on download by themselves
-    read_at: int = 0  # when what `kind` says was first read; 0 is not yet
+    read_at: int = 0  # when what `kind` says was last read; 0 is not yet
+    gone: str = ""  # names of its playlists that YouTube removed, until the person has seen it
 
     def has_words(self, title: str) -> bool:
         words = [r"\s+".join(map(re.escape, w.split())) for w in self.words.split(",")]
@@ -126,6 +127,9 @@ def _episode(row: sqlite3.Row) -> Episode:
     return Episode(**values | {"state": State(values["state"])})
 
 
+_SINCE_3 = ("ALTER TABLE channels ADD COLUMN gone TEXT NOT NULL DEFAULT ''",)
+
+
 def _channel(row: sqlite3.Row) -> Channel:
     values = dict(row)
     sources = tuple(Source(*s) for s in json.loads(values["sources"]))
@@ -145,8 +149,9 @@ class PodcastStore:
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version < SCHEMA_VERSION:
             self._db.execute("BEGIN")
-            for statement in (*(_SCHEMA if version == 0 else ()), *_SINCE_2):
-                self._db.execute(statement)
+            for since, statements in ((1, _SCHEMA), (2, _SINCE_2), (3, _SINCE_3)):
+                for statement in statements if version < since else ():
+                    self._db.execute(statement)
             self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             self._db.execute("COMMIT")
         elif version > SCHEMA_VERSION:
@@ -218,7 +223,9 @@ class PodcastStore:
             )
             self._set_sources(id, sources)
             if chosen:
-                self._db.execute("UPDATE channels SET new_from=? WHERE id=?", (self.now(), id))
+                self._db.execute(
+                    "UPDATE channels SET new_from=?, gone='' WHERE id=?", (self.now(), id)
+                )
 
     def _set_sources(self, id: str, sources: Iterable[Source]) -> None:
         text = json.dumps([[s.id, s.name, s.grows_at_top] for s in sources])
@@ -228,11 +235,22 @@ class PodcastStore:
         self._set_sources(id, sources)
         self._query("UPDATE channels SET read_at=? WHERE id=?", (self.now(), id))
 
+    def note_gone(self, id: str, names: Iterable[str]) -> None:
+        self._query("UPDATE channels SET gone=? WHERE id=?", (", ".join(names), id))
+
+    def forget_playlists(self, id: str) -> None:
+        """YouTube has none of them any more. What came since they were last read is still new."""
+        self._query(
+            "UPDATE channels SET kind='', sources='[]', chosen=0, read_at=0,"
+            " new_from=MAX(new_from, read_at) WHERE id=?",
+            (id,),
+        )
+
     def read_again(self, id: str) -> None:
         self._query("UPDATE channels SET read_at=0 WHERE id=?", (id,))
 
     def confirm_kind(self, id: str) -> None:
-        self._query("UPDATE channels SET chosen=1 WHERE id=?", (id,))
+        self._query("UPDATE channels SET chosen=1, gone='' WHERE id=?", (id,))
 
     # --- episodes -------------------------------------------------------------------
 

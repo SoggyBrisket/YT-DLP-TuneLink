@@ -490,6 +490,9 @@ class AppTest {
         waitFor("music") { app.player.state.value.isPlaying }
         application.watch.heard("watch", Paths.DO, Press(Act.PAUSE).toBytes())
         waitFor("silence") { !app.player.state.value.isPlaying }
+        val awake = WatchService.awake(rule.activity).apply { acquire(5_000) }
+        assertTrue(awake.isHeld)
+        awake.release()
     }
 
     @Test fun hasBluetoothOrSaysSo() {
