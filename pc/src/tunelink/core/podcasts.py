@@ -3,16 +3,19 @@ paired devices of today would refuse a sync with something they don't know."""
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 WATCHED_PART = 0.9  # of an episode; many end with minutes of advertising
 DAY_MS = 86_400_000
 REAL_DATE = 10**11  # smaller ones only keep the order in which YouTube's page had them
@@ -25,6 +28,24 @@ class State(StrEnum):
     STUCK = "stuck"  # YouTube wouldn't give it; `problem` says why
 
 
+class Kind(StrEnum):
+    """Which of a channel's videos are episodes."""
+
+    UNKNOWN = ""  # YouTube wasn't asked yet for the channel's podcasts
+    PLAYLISTS = "playlists"  # those in `sources`
+    WORDS = "words"  # those with one of `words` in the title
+    ALL = "all"
+
+
+@dataclass(frozen=True)
+class Source:
+    """A playlist of the channel."""
+
+    id: str
+    name: str
+    grows_at_top: bool = False  # so it isn't read to its end each time
+
+
 @dataclass(frozen=True)
 class Channel:
     id: str
@@ -32,6 +53,17 @@ class Channel:
     picture: str | None
     added_at: int
     listed_at: int = 0  # when its episodes were last read successfully
+    kind: Kind = Kind.UNKNOWN
+    sources: tuple[Source, ...] = ()
+    words: str = ""  # with commas between them
+    chosen: bool = False  # by the person
+    new_from: int = 0  # ms; episodes from then on download by themselves
+    read_at: int = 0  # when what `kind` says was first read; 0 is not yet
+
+    def has_words(self, title: str) -> bool:
+        words = [r"\s+".join(map(re.escape, w.split())) for w in self.words.split(",")]
+        # Where a word begins: "PKA" is in "PKA798", but "ep" isn't in "step".
+        return any(re.search(rf"(?<!\w){w}", title, re.I) for w in words if w)
 
 
 @dataclass(frozen=True)
@@ -53,6 +85,8 @@ class Episode:
     position_ms: int = 0
     watched_at: int | None = None
     keep: bool = False
+    member: bool = True  # an episode, and not another video of the channel
+    rough: bool = False  # the date is only from YouTube's "3 years ago"
 
     @property
     def watched_from(self) -> int | None:
@@ -71,15 +105,32 @@ _SCHEMA = (
     " keep INTEGER NOT NULL)",
     "CREATE INDEX episodes_channel ON episodes(channel_id)",
 )
-_CHANNEL = [f.name for f in fields(Channel)]
+_SINCE_2 = (
+    "ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE channels ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE channels ADD COLUMN words TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE channels ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE channels ADD COLUMN new_from INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE channels ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0",
+    "UPDATE channels SET new_from=added_at",
+    "ALTER TABLE episodes ADD COLUMN member INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE episodes ADD COLUMN rough INTEGER NOT NULL DEFAULT 0",
+)
 _EPISODE = [f.name for f in fields(Episode)]
 
 
 def _episode(row: sqlite3.Row) -> Episode:
     values = dict(row)
-    for name in ("needs_account", "by_hand", "keep"):
+    for name in ("needs_account", "by_hand", "keep", "member", "rough"):
         values[name] = bool(values[name])
     return Episode(**values | {"state": State(values["state"])})
+
+
+def _channel(row: sqlite3.Row) -> Channel:
+    values = dict(row)
+    sources = tuple(Source(*s) for s in json.loads(values["sources"]))
+    kinds = {"kind": Kind(values["kind"]), "chosen": bool(values["chosen"])}
+    return Channel(**values | {"sources": sources} | kinds)
 
 
 class PodcastStore:
@@ -92,13 +143,13 @@ class PodcastStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
+        if version < SCHEMA_VERSION:
             self._db.execute("BEGIN")
-            for statement in _SCHEMA:
+            for statement in (*(_SCHEMA if version == 0 else ()), *_SINCE_2):
                 self._db.execute(statement)
             self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             self._db.execute("COMMIT")
-        elif version != SCHEMA_VERSION:
+        elif version > SCHEMA_VERSION:
             raise RuntimeError(f"podcasts were saved by a different app version ({version})")
 
     def close(self) -> None:
@@ -112,22 +163,35 @@ class PodcastStore:
         with self._lock:
             return self._db.execute(sql, tuple(args)).fetchall()
 
+    @contextmanager
+    def together(self) -> Iterator[None]:
+        """Many changes at once, which would take long one by one."""
+        with self._lock:
+            self._db.execute("BEGIN")
+            try:
+                yield
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+
     # --- channels -------------------------------------------------------------------
 
     def channels(self) -> list[Channel]:
         rows = self._query("SELECT * FROM channels ORDER BY name COLLATE NOCASE, id")
-        return [Channel(**r) for r in rows]
+        return list(map(_channel, rows))
 
     def channel(self, id: str) -> Channel | None:
         rows = self._query("SELECT * FROM channels WHERE id=?", (id,))
-        return Channel(**rows[0]) if rows else None
+        return _channel(rows[0]) if rows else None
 
     def add_channel(self, id: str, name: str, picture: str | None) -> bool:
         """False if it is there already."""
         with self._lock:
             made = self._db.execute(
-                f"INSERT OR IGNORE INTO channels ({','.join(_CHANNEL)}) VALUES (?,?,?,?,0)",
-                (id, name, picture, self.now()),
+                "INSERT OR IGNORE INTO channels (id, name, picture, added_at, listed_at, new_from)"
+                " VALUES (?,?,?,?,0,?)",
+                (id, name, picture, self.now(), self.now()),
             )
             return made.rowcount == 1
 
@@ -142,13 +206,48 @@ class PodcastStore:
     def set_listed(self, id: str) -> None:
         self._query("UPDATE channels SET listed_at=? WHERE id=?", (self.now(), id))
 
+    def set_kind(
+        self, id: str, kind: Kind, sources: Iterable[Source] = (), words: str = "",
+        chosen: bool = False,
+    ) -> None:  # fmt: skip
+        """What counts as an episode. After the person's choice, only later ones are new."""
+        with self._lock:
+            self._db.execute(
+                "UPDATE channels SET kind=?, words=?, chosen=?, read_at=0 WHERE id=?",
+                (kind, words, chosen, id),
+            )
+            self._set_sources(id, sources)
+            if chosen:
+                self._db.execute("UPDATE channels SET new_from=? WHERE id=?", (self.now(), id))
+
+    def _set_sources(self, id: str, sources: Iterable[Source]) -> None:
+        text = json.dumps([[s.id, s.name, s.grows_at_top] for s in sources])
+        self._query("UPDATE channels SET sources=? WHERE id=?", (text, id))
+
+    def set_read(self, id: str, sources: Iterable[Source]) -> None:
+        self._set_sources(id, sources)
+        self._query("UPDATE channels SET read_at=? WHERE id=?", (self.now(), id))
+
+    def read_again(self, id: str) -> None:
+        self._query("UPDATE channels SET read_at=0 WHERE id=?", (id,))
+
+    def confirm_kind(self, id: str) -> None:
+        self._query("UPDATE channels SET chosen=1 WHERE id=?", (id,))
+
     # --- episodes -------------------------------------------------------------------
 
     def episodes(self) -> list[Episode]:
-        """Newest first."""
-        return list(
-            map(_episode, self._query("SELECT * FROM episodes ORDER BY published DESC, id"))
+        """Newest first, without a channel's other videos, unless the person got one of them."""
+        rows = self._query(
+            "SELECT * FROM episodes WHERE member OR state<>? ORDER BY published DESC, id",
+            (State.KNOWN,),
         )
+        return list(map(_episode, rows))
+
+    def all_of(self, channel_id: str) -> dict[str, Episode]:
+        """By id, with the channel's other videos."""
+        rows = self._query("SELECT * FROM episodes WHERE channel_id=?", (channel_id,))
+        return {r["id"]: _episode(r) for r in rows}
 
     def episode(self, id: str) -> Episode | None:
         rows = self._query("SELECT * FROM episodes WHERE id=?", (id,))
@@ -178,7 +277,8 @@ class PodcastStore:
 
     def set_missing_date(self, id: str, published: int) -> None:
         self._query(
-            "UPDATE episodes SET published=? WHERE id=? AND published<?", (published, id, REAL_DATE)
+            "UPDATE episodes SET published=?, rough=0 WHERE id=? AND (rough OR published<?)",
+            (published, id, REAL_DATE),
         )
 
     def drop(self, id: str) -> None:

@@ -365,6 +365,14 @@ class YtDlp:
     def flat_list(self, url: str, limit: int) -> list[dict[str, Any]]:
         return [e for e in self.flat_page(url, limit).get("entries") or [] if e]
 
+    def dated_list(self, url: str, limit: int) -> list[dict[str, Any]]:
+        """With a "timestamp" from YouTube's "3 years ago". Asks once for every 30 or 100 videos,
+        with a second in between."""
+        args = ["--flat-playlist", "--playlist-end", str(limit), "--sleep-requests", "1"]
+        args += ["--extractor-args", "youtubetab:approximate_date", "-J", "--", url]
+        page = json.loads(self._output(args, timeout=60 + limit / 10))
+        return [e for e in page.get("entries") or [] if e]
+
     def search(self, query: str, limit: int) -> list[Track]:
         entries = self.flat_list(f"ytsearch{limit}:{query}", limit)
         return [t for t in map(track_from_entry, entries) if t]

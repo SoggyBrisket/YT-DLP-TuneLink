@@ -10,16 +10,17 @@ from test_podcasts import make
 from test_ui import app, window  # noqa: F401
 
 from tunelink.core.model import Track
-from tunelink.core.podcasts import Episode, State
+from tunelink.core.podcasts import Episode, Kind, Source, State
 from tunelink.media import video
-from tunelink.media.channels import FoundChannel
+from tunelink.media.channels import FoundChannel, Playlist
 from tunelink.media.fetch import Resting
 from tunelink.media.podcasts import Settings
 from tunelink.media.ytdlp import YtDlpError
+from tunelink.ui import podcasts as ui_podcasts
 from tunelink.ui.background import OneInstance
 from tunelink.ui.controller import Route
 from tunelink.ui.downloads import Batch
-from tunelink.ui.podcast_desk import checked, day_text
+from tunelink.ui.podcast_desk import age_text, checked, day_text
 from tunelink.ui.podcasts import OLDER, TO_WATCH, WATCHED
 
 CHANNEL = FoundChannel("UC" + "a" * 22, "The Long Bench")
@@ -120,6 +121,52 @@ def test_a_channel_can_be_found_added_and_removed(app, window, page, monkeypatch
     assert not page.rows and page.remove.isVisible()
     page.remove.click()
     until(app, lambda: len(page.channels.things) == 1)
+
+
+def test_the_person_picks_what_counts_as_an_episode(app, window, page):  # noqa: F811
+    engine = page.desk.engine
+    show, clips = Playlist("PL" + "p" * 32, "The show"), Playlist("PL" + "c" * 32, "<b>Clips")
+    engine.lists_of = lambda id: ([], [show, clips])
+    engine.store.set_kind(CHANNEL.id, Kind.ALL)
+    page.refresh()
+    assert page.notices.count() == 1  # it was decided without the person
+    page._choose_what(CHANNEL.id)
+    what = page.what
+    until(app, lambda: what.choice.isVisible())
+    names = [what.choice.itemText(n) for n in range(what.choice.count())]
+    assert names[0] == "Playlist: The show" and what.choice.currentText() == names[-1]
+    what.choice.setCurrentIndex(0)
+    what.use.click()
+    channel = engine.store.channel(CHANNEL.id)
+    assert (channel.kind, channel.chosen) == (Kind.PLAYLISTS, True)
+    assert channel.sources == (Source(show.id, show.name),)
+    until(app, lambda: what.text.text() == "Episodes: The show")
+    assert not what.choice.isVisible() and page.notices.count() == 0
+    what.open_it()
+    until(app, lambda: what.choice.isVisible())
+    assert what.choice.currentIndex() == 0
+    what.choice.setCurrentIndex(2)
+    assert what.words.isVisible() and not what.use.isEnabled()
+    what.words.setText("episode, full")
+    what.use.click()
+    assert engine.store.channel(CHANNEL.id).words == "episode, full"
+    page._remove_channel()
+    window._run_action()
+    assert engine.store.channel(CHANNEL.id).kind is Kind.WORDS
+
+
+def test_a_long_list_has_a_way_to_the_rest_and_rough_dates(app, page, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(ui_podcasts, "MAX_ROWS", 2)
+    store = page.desk.engine.store
+    for n in range(4):
+        at = store.now() - (n + 2) * 366 * 86_400_000
+        store.add(Episode(f"old{n:08}", CHANNEL.id, f"O{n}", at, rough=True))
+    choose(page, OLDER)
+    assert len(page.rows) == 2
+    page._show_more()
+    assert list(page.rows) == [C, *(f"old{n:08}" for n in range(3))]
+    assert age_text(store.episode("old00000000").published, store.now()) == "2 years ago"
+    assert age_text(0, 1000) == "just now"
 
 
 def test_a_full_room_is_said_with_a_way_out(app, page):  # noqa: F811

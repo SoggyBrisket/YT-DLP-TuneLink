@@ -75,7 +75,7 @@ the phone.
 | Library | Play, Smart shuffle, Import music, find, sort by title, artist, album or score, all songs |
 | A playlist of ours | The same, with rename, delete and moving songs, in its own order |
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
-| Podcasts (PC) | Channels, with Look now and Add channel, then To watch, Watched and Older episodes. An episode has its picture with a line for the position, title, channel, length and day, its state, and one button: Play, Resume, Stop, Download, Try again, Sign in or Use my account |
+| Podcasts (PC) | Channels, with Look now and Add channel, then To watch, Watched and Older episodes, all newest first. With one channel chosen, a card says which of its videos are episodes, with Change: a podcast, a playlist, words in the title, or all. If TuneLink had to guess, a notice asks once. An episode has its picture with a line for the position, title, channel, length and day, its state, and one button: Play, Resume, Stop, Download, Try again, Sign in or Use my account |
 | An episode (PC) | The video with its controls, then title, Mark as watched and Keep for ever. The player bar is hidden here |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
 | Settings | Theme, YouTube account, Playback, Podcasts (looking without the window, short videos, quality, days, room), Devices (copy saved songs from the phone, on at first), Storage, About with app updates and licences |

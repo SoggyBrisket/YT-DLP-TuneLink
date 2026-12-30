@@ -123,10 +123,15 @@ class PodcastDesk(QObject):
         from tunelink.media.channels import FoundChannel
 
         self.engine.remove_channel(channel.id)
-        again = FoundChannel(channel.id, channel.name, channel.picture)
+
+        def bring_back() -> None:
+            self.engine.add_channel(FoundChannel(channel.id, channel.name, channel.picture))
+            if channel.chosen:
+                self.engine.choose(channel.id, channel.kind, channel.sources, channel.words)
+
         self._app.say(
             f"Removed {channel.name}. Its downloaded episodes stay.",
-            lambda: self.engine.add_channel(again),
+            bring_back,
         )
 
     def stop(self) -> None:
@@ -146,6 +151,15 @@ def day_text(at_ms: int, now_ms: int) -> str:
         return ("yesterday", "today", "tomorrow")[days + 1]
     near = abs(at_ms - now_ms) < 180 * DAY_MS
     return f"{then.day} {then:%B}" if near else f"{then.day} {then:%B} {then.year}"
+
+
+def age_text(at_ms: int, now_ms: int) -> str:
+    """3 years ago, for a date of which nothing better is known."""
+    days = max(0, now_ms - at_ms) / DAY_MS
+    for unit, length in (("year", 365), ("month", 30), ("week", 7), ("day", 1), ("hour", 1 / 24)):
+        if (n := int(days / length)) >= 1:
+            return f"{n} {unit}{'s' * (n > 1)} ago"
+    return "just now"
 
 
 def time_text(ms: int) -> str:

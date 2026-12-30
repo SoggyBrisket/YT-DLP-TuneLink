@@ -18,8 +18,8 @@ android {
         applicationId = "app.tunelink"
         minSdk = 30 // Wear OS 3, the first on a Pixel Watch
         targetSdk = 36
-        versionCode = 7 + (if (providers.gradleProperty("newer").isPresent) 1 else 0) // together with the phone's
-        versionName = "0.6.2"
+        versionCode = 8 + (if (providers.gradleProperty("newer").isPresent) 1 else 0) // together with the phone's
+        versionName = "0.6.3"
         // "newer" makes the app that the test of updates installs.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

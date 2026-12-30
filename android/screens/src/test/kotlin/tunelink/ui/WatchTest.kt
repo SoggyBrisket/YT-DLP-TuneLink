@@ -292,7 +292,7 @@ class WatchTest {
 
     private fun scene(page: Int, turned: Int = 0) =
         ImageComposeScene(size, size, Density(2f), screenThread) {
-            WatchRoot(remote, null, "0.6.2", rememberPagerState(page) { PAGES }, IntSize(size, size), turned) { jpeg ->
+            WatchRoot(remote, null, "0.6.3", rememberPagerState(page) { PAGES }, IntSize(size, size), turned) { jpeg ->
                 org.jetbrains.skia.Image.makeFromEncoded(jpeg).toComposeImageBitmap()
             }
         }

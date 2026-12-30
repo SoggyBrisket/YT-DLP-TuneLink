@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 from urllib.parse import quote, urlsplit
 from xml.etree import ElementTree
@@ -25,6 +26,12 @@ log = logging.getLogger(__name__)
 
 FEED = "https://www.youtube.com/feeds/videos.xml?channel_id="
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
+PLAYLIST_ID = re.compile(r"PL[A-Za-z0-9_-]{10,60}")
+NO_TAB = "does not have a"  # yt-dlp: This channel does not have a podcasts tab
+_NUMBERED = (
+    re.compile(r"^([^\W\d][^\d,|]{1,40}?)[\s#:.\-–]*(\d{1,4})(?!\d)"),
+    re.compile(r"(?<!\w)(episode|ep)\b[\s#:.\-–]*(\d{1,4})(?!\d)", re.I),
+)
 MAX_FEED_BYTES = 2_000_000
 MAX_TITLE = 300
 _HOSTS = re.compile(r"(www\.|m\.|music\.)?youtube\.com|youtu\.be")
@@ -52,6 +59,13 @@ class Upload:
     published: int | None = None  # ms
     duration_ms: int | None = None
     is_short: bool = False
+    is_rough: bool = False  # the date is only from "3 years ago"
+
+
+@dataclass(frozen=True)
+class Playlist:
+    id: str
+    name: str
 
 
 def _open(url: str) -> bytes:
@@ -102,31 +116,91 @@ def parse_feed(data: bytes) -> list[Upload]:
     return found
 
 
+def read_lists(ytdlp: YtDlp, channel_id: str, tab: str) -> list[Playlist]:
+    """What the channel shows under "podcasts" or "playlists". Empty if it has no such tab."""
+    try:
+        entries = ytdlp.flat_list(f"https://www.youtube.com/channel/{channel_id}/{tab}", 100)
+    except YtDlpError as e:
+        if NO_TAB in str(e):
+            return []
+        raise
+    found = {str(e.get("id")): _clean(str(e.get("title") or "")) for e in entries}
+    return [Playlist(id, name or id) for id, name in found.items() if PLAYLIST_ID.fullmatch(id)]
+
+
 def read_page(ytdlp: YtDlp, channel_id: str, limit: int) -> list[list[Upload]]:
-    """The channel's videos and its livestreams, each newest first and without dates."""
+    """The channel's videos and its livestreams, each newest first."""
     lists = []
     problem = None
     for tab in ("videos", "streams"):
         url = f"https://www.youtube.com/channel/{channel_id}/{tab}"
         try:
-            entries = ytdlp.flat_list(url, limit)
+            entries = ytdlp.dated_list(url, limit)
         except YtDlpError as e:
             if e.refused:
                 raise
             problem = e  # many channels have no livestreams
             continue
-        lists.append([u for u in map(_upload, entries) if u])
+        lists.append(_dated([u for u in map(_upload, entries) if u]))
     if not lists:
         raise problem
     return lists
 
 
+def read_playlist(ytdlp: YtDlp, id: str, limit: int) -> tuple[list[Upload], bool]:
+    """Newest first, whatever its own order is. And whether new ones appear at its top, so that
+    reading that is enough."""
+    entries = ytdlp.dated_list(f"https://www.youtube.com/playlist?list={quote(id)}", limit)
+    uploads = [u for u in map(_upload, entries) if u]
+    dates = [u.published for u in uploads if u.published is not None]
+    rises = sum(a < b for a, b in pairwise(dates))
+    falls = sum(a > b for a, b in pairwise(dates))
+    if rises > falls:
+        uploads.reverse()
+    return _dated(uploads), rises <= len(dates) // 50
+
+
+def numbered(uploads: list[Upload]) -> list[str]:
+    """What stands before the number in the titles, if they are counted: "PKA" for "PKA 836 W/ …"
+    after "PKA 835 …". There can be several shows. `uploads`: newest first."""
+    names: dict[str, str] = {}
+    counts: dict[str, list[int]] = {}
+    for u in uploads:
+        for pattern in _NUMBERED:
+            if found := pattern.search(u.title):
+                name = found[1].strip()
+                key = name.casefold()
+                names.setdefault(key, name)
+                counts.setdefault(key, []).append(int(found[2]))
+                break
+    return [names[key] for key, numbers in counts.items() if _counts_up(numbers)]
+
+
+def _counts_up(newest_first: list[int]) -> bool:
+    steps = [a - b for a, b in pairwise(newest_first)]
+    # Not every one: a number can be mistyped, and a rough date can swap two.
+    return len(set(newest_first)) >= 4 and sum(0 < s <= 5 for s in steps) >= 0.7 * len(steps)
+
+
+def _dated(uploads: list[Upload]) -> list[Upload]:
+    """YouTube's page only says "3 years ago", so the list's order decides between equal ones. One
+    without a date, such as a premiere, gets the date of the one below it."""
+    done, below = [], None
+    for n, u in reversed(list(enumerate(uploads))):
+        at = below if u.published is None else u.published
+        below = at
+        done.append(replace(u, published=None if at is None else at - n, is_rough=True))
+    return done[::-1]
+
+
 def _upload(entry: dict[str, Any]) -> Upload | None:
-    id, seconds = str(entry.get("id") or ""), entry.get("duration")
-    if not VIDEO_ID.fullmatch(id):
+    id, seconds, at = str(entry.get("id") or ""), entry.get("duration"), entry.get("timestamp")
+    title = _clean(str(entry.get("title") or id))
+    if not VIDEO_ID.fullmatch(id) or title in ("[Private video]", "[Deleted video]"):
         return None
     ms = int(seconds * 1000) if seconds else None
-    return Upload(id, _clean(str(entry.get("title") or id)), None, ms)
+    is_short = "/shorts/" in str(entry.get("url") or "")
+    return Upload(id, title, int(at * 1000) if at else None, ms, is_short)
 
 
 def find(ytdlp: YtDlp, text: str) -> list[FoundChannel]:

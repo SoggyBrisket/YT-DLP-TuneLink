@@ -18,16 +18,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tunelink.core.podcasts import REAL_DATE, Channel, Episode, State
-from tunelink.media.channels import FoundChannel
+from tunelink.core.podcasts import REAL_DATE, Channel, Episode, Kind, Source, State
+from tunelink.media.channels import FoundChannel, Playlist
 
 from .art import Art
 from .cards import label
 from .controller import Controller
 from .icons import IconButton
-from .pages import Button, ScrollPage, empty
+from .pages import Button, Choice, ScrollPage, empty
 from .playerbar import Elided
-from .podcast_desk import PodcastDesk, day_text, time_text
+from .podcast_desk import PodcastDesk, age_text, day_text, time_text
 from .theme import look, plain
 
 TO_WATCH, WATCHED, OLDER = "To watch", "Watched", "Older episodes"
@@ -85,7 +85,8 @@ class EpisodeRow(QWidget):
         if e.duration_ms:
             facts.append(time_text(e.duration_ms))
         if e.published >= REAL_DATE:
-            facts.append(day_text(e.published, self._desk.engine.store.now()))
+            say = age_text if e.rough else day_text
+            facts.append(say(e.published, self._desk.engine.store.now()))
         about = Elided(13, 400, muted=True)
         about.setText(" · ".join(filter(None, facts)))
         words.addStretch(1)
@@ -365,6 +366,141 @@ class AddChannel(QFrame):
         self.close_it()
 
 
+def kind_text(channel: Channel) -> str:
+    """Which of its videos are episodes."""
+    if channel.kind is Kind.UNKNOWN:
+        return "Asking YouTube which videos are podcasts"
+    if channel.kind is Kind.WORDS:
+        words = "” or “".join(w.strip() for w in channel.words.split(",") if w.strip())
+        return f"Episodes: videos with “{words}” in the title"
+    if channel.kind is Kind.ALL:
+        return "Episodes: all videos"
+    return f"Episodes: {', '.join(s.name for s in channel.sources)}"
+
+
+class WhatCounts(QFrame):
+    """Says which videos of the chosen channel are episodes, and lets the person change it."""
+
+    def __init__(self, page: PodcastsPage):
+        super().__init__()
+        self._page, self.channel = page, None
+        self._question: object = None
+        self._offers: list[tuple[str, Kind, tuple[Source, ...]]] = []
+        self.setObjectName("card")
+        self.text = label("", "strong", wrap=True)
+        self.change = Button("Change", self.open_it)
+        top = QHBoxLayout()
+        top.addWidget(self.text, 1)
+        top.addWidget(self.change)
+        self.answer = label("", "muted", wrap=True)
+        self.choice = Choice()
+        self.choice.setAccessibleName("Which videos are episodes")
+        self.choice.currentIndexChanged.connect(self._picked)
+        self.words = QLineEdit(placeholderText="Such as: podcast, episode")
+        self.words.setAccessibleName("Words in the titles of episodes, with commas between them")
+        self.words.textChanged.connect(self._picked)
+        self.words.returnPressed.connect(self._use)
+        self.use = Button("Use this", self._use, "primary")
+        self.shut = Button("Cancel", self.close_it)
+        row = QHBoxLayout()
+        row.addWidget(self.choice, 1)
+        row.addWidget(self.use)
+        row.addWidget(self.shut)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 10, 12, 10)
+        layout.setSpacing(10)
+        layout.addLayout(top)
+        layout.addWidget(self.answer)
+        layout.addLayout(row)
+        layout.addWidget(self.words)
+        self.close_it()
+
+    def show_for(self, channel: Channel | None) -> None:
+        if channel is None or self.channel is None or channel.id != self.channel.id:
+            self.close_it()
+        self.channel = channel
+        self.setVisible(channel is not None)
+        if channel:
+            self.text.setText(kind_text(channel))
+
+    def close_it(self) -> None:
+        self._question = None
+        for w in (self.answer, self.choice, self.words, self.use, self.shut):
+            w.hide()
+        self.change.show()
+
+    def open_it(self) -> None:
+        channel, engine = self.channel, self._page.desk.engine
+        self._question = question = object()
+        self.change.hide()
+        self.shut.show()
+        self.answer.setText("Asking YouTube for its playlists…")
+        self.answer.show()
+
+        def done(found: tuple[list[Playlist], list[Playlist]]) -> None:
+            if self._question is question:
+                self.answer.hide()
+                self._offer(channel, *found)
+
+        def failed(e: Exception) -> None:
+            if self._question is question:
+                self.answer.setText(f"Its playlists couldn't be read: {e}")
+                self._offer(channel, [], [])
+
+        self._page.work(lambda: engine.lists_of(channel.id), done, failed)
+
+    def _offer(self, channel: Channel, podcasts: list[Playlist], others: list[Playlist]) -> None:
+        def source(p: Playlist) -> Source:
+            return Source(p.id, p.name)
+
+        offers: list[tuple[str, tuple[Source, ...]]] = []
+        if len(podcasts) > 1:
+            offers.append(("All its podcasts", tuple(map(source, podcasts))))
+        offers += [(f"Podcast: {p.name}", (source(p),)) for p in podcasts]
+        offers += [(f"Playlist: {p.name}", (source(p),)) for p in others]
+        now = {s.id for s in channel.sources}
+        if channel.kind is Kind.PLAYLISTS and not any({s.id for s in o[1]} == now for o in offers):
+            offers.insert(0, (", ".join(s.name for s in channel.sources), channel.sources))
+        self._offers = [
+            *((name, Kind.PLAYLISTS, sources) for name, sources in offers),
+            ("Videos with words in the title", Kind.WORDS, ()),
+            ("All its videos", Kind.ALL, ()),
+        ]
+        self.choice.blockSignals(True)
+        self.choice.clear()
+        self.choice.addItems([name for name, _, _ in self._offers])
+        for n, (_, kind, sources) in enumerate(self._offers):
+            if kind is channel.kind and {s.id for s in sources} == now:
+                self.choice.setCurrentIndex(n)
+        self.choice.blockSignals(False)
+        self.words.setText(channel.words)
+        self.choice.show()
+        self.use.show()
+        self._picked()
+        self.choice.setFocus()
+
+    def _chosen(self) -> tuple[Kind, tuple[Source, ...]]:
+        _, kind, sources = self._offers[max(0, self.choice.currentIndex())]
+        return kind, sources
+
+    def _picked(self) -> None:
+        if not self._offers:
+            return
+        kind = self._chosen()[0]
+        self.words.setVisible(kind is Kind.WORDS)
+        self.use.setEnabled(kind is not Kind.WORDS or bool(self.words.text().strip(" ,")))
+
+    def _use(self) -> None:
+        if not self.use.isEnabled():
+            return
+        kind, sources = self._chosen()
+        words = " ".join(self.words.text().split()) if kind is Kind.WORDS else ""
+        channel = self.channel
+        self.close_it()
+        self._page.desk.engine.choose(channel.id, kind, sources, words)
+        self._page.app.say(f"New episodes of {channel.name} follow this from now on")
+
+
 class PodcastsPage(ScrollPage):
     def __init__(self, app: Controller):
         super().__init__(app)
@@ -372,6 +508,7 @@ class PodcastsPage(ScrollPage):
         self.only: str | None = None  # a channel's id
         self.rows: dict[str, EpisodeRow] = {}
         self._shown: Any = None
+        self._most = MAX_ROWS
         self.body.setSpacing(14)
         self.add = Button("Add channel", self._open_adding, "primary", "plus")
         self.again = Button("Look now", self._look_now)
@@ -389,7 +526,7 @@ class PodcastsPage(ScrollPage):
         chips.setContentsMargins(0, 0, 0, 0)
         chips.setSpacing(8)
         for name in (TO_WATCH, WATCHED, OLDER):
-            chip = Button(name, self.refresh, "chip")
+            chip = Button(name, self._from_the_top, "chip")
             chip.setCheckable(True)
             chip.setChecked(name == TO_WATCH)
             self.lists.addButton(chip)
@@ -397,6 +534,7 @@ class PodcastsPage(ScrollPage):
         chips.addStretch(1)
         self.remove = Button("Remove channel", self._remove_channel)
         chips.addWidget(self.remove)
+        self.what = WhatCounts(self)
         self.chips = QWidget()
         self.chips.setLayout(chips)
         self.list = QVBoxLayout()
@@ -406,6 +544,7 @@ class PodcastsPage(ScrollPage):
         self.body.addWidget(self.adding)
         self.body.addLayout(self.notices)
         self.body.addWidget(self.channels)
+        self.body.addWidget(self.what)
         self.body.addWidget(self.chips)
         self.body.addLayout(self.list)
         self.into = self.list
@@ -416,6 +555,14 @@ class PodcastsPage(ScrollPage):
     @property
     def chosen(self) -> str:
         return self.lists.checkedButton().text()
+
+    def _from_the_top(self) -> None:
+        self._most = MAX_ROWS
+        self.refresh()
+
+    def _show_more(self) -> None:
+        self._most += MAX_ROWS
+        self.refresh()
 
     def _open_adding(self) -> None:
         self.adding.open_it()
@@ -441,17 +588,20 @@ class PodcastsPage(ScrollPage):
         channels, engine = self.desk.channels(), self.desk.engine
         if self.only not in {c.id for c in channels}:
             self.only = None
+        self.what.show_for(next((c for c in channels if c.id == self.only), None))
         now = engine.store.now()
         episodes = self.desk.episodes()
-        shown = [
+        listed = [
             e for e in episodes
             if list_of(e) == self.chosen and self.only in (None, e.channel_id)
-        ][:MAX_ROWS]  # fmt: skip
+        ]  # fmt: skip
+        shown = listed[: self._most]
         self._show_facts(channels, now)
-        self._show_notices(episodes, now)
+        self._show_notices(channels, episodes, now)
         running = [e.id for e in shown if engine.is_running(e.id)]
         state = (
-            channels and [(c.id, c.name, c.picture) for c in channels], shown, running, self.only,
+            channels and [(c.id, c.name, c.picture) for c in channels], shown,
+            len(listed), running, self.only,
             self.chosen, engine.is_full, self.app.account.state, day_text(now, now),
             engine.settings.keep_days, bool(episodes),
         )  # fmt: skip
@@ -472,6 +622,9 @@ class PodcastsPage(ScrollPage):
         }
         for row in self.rows.values():
             self.list.addWidget(row)
+        if len(listed) > len(shown):
+            more = Button("Show more", self._show_more)
+            self.list.addWidget(more, 0, Qt.AlignmentFlag.AlignHCenter)
         if not shown:
             self._say_empty(bool(channels), bool(episodes))
         if focus and (row := self.rows.get(focus)):
@@ -497,7 +650,7 @@ class PodcastsPage(ScrollPage):
         self.facts.setText(" · ".join(parts))
         self.facts.setVisible(bool(channels))
 
-    def _show_notices(self, episodes: list[Episode], now: int) -> None:
+    def _show_notices(self, channels: list[Channel], episodes: list[Episode], now: int) -> None:
         empty(self.notices)
         engine = self.desk.engine
         if engine.is_full:
@@ -511,6 +664,18 @@ class PodcastsPage(ScrollPage):
         if engine.refused_until > now:
             text = "YouTube refuses downloads for now. TuneLink tries again within an hour."
             self._notice(text, [])
+        unsure = [c for c in channels if c.kind in (Kind.ALL, Kind.WORDS) and not c.chosen]
+        if unsure and self.only is None:
+            c = unsure[0]
+            which = f"those with “{c.words}” in the title" if c.words else "all its videos"
+            text = f"YouTube lists no podcast for {c.name}, so {which} count as episodes."
+            choose = Button("Choose", lambda: self._choose_what(c.id), "primary")
+            self._notice(text, [choose, Button("That's fine", lambda: engine.confirm(c.id))])
+
+    def _choose_what(self, id: str) -> None:
+        self.only = id
+        self.refresh()
+        self.what.open_it()
 
     def _notice(self, text: str, buttons: list[Button]) -> None:
         card = QFrame()
@@ -534,7 +699,7 @@ class PodcastsPage(ScrollPage):
 
     def _choose_channel(self, id: str) -> None:
         self.only = None if self.only == id else id
-        self.refresh()
+        self._from_the_top()
 
     def _remove_channel(self) -> None:
         channel = next((c for c in self.desk.channels() if c.id == self.only), None)

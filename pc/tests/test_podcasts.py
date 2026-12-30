@@ -1,15 +1,19 @@
 import functools
 import http.server
 import json
+import sqlite3
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+import yt_dlp
 
-from tunelink.core.podcasts import DAY_MS, PodcastStore, State
+from tunelink.core import podcasts as core
+from tunelink.core.podcasts import DAY_MS, Kind, PodcastStore, State
 from tunelink.media import channels, podcasts, video
-from tunelink.media.channels import FeedError, FoundChannel, Upload
+from tunelink.media.channels import FeedError, FoundChannel, Playlist, Upload
 from tunelink.media.fetch import Fetcher, Resting, most_to_keep
 from tunelink.media.podcasts import Podcasts
 from tunelink.media.video import Choice, Look, NotYet
@@ -36,6 +40,11 @@ FEED = f"""<?xml version="1.0" encoding="UTF-8"?>
 </feed>""".encode()
 
 
+@pytest.fixture(autouse=True)
+def no_rests(monkeypatch):
+    monkeypatch.setattr(podcasts, "PAUSE_BETWEEN", 0)
+
+
 class Clock:
     def __init__(self):
         self.now = 1_798_000_000.0
@@ -54,11 +63,15 @@ class World:
         self.account = SimpleNamespace(state="signed_in", lend=lambda work: work("cookies"))
         ytdlp = YtDlp()
         self.pods = Podcasts(self.store, tmp_path / "podcasts", ytdlp, Fetcher(ytdlp, self.account))
+        self.pods.choose = functools.partial(self._choose, self.pods.choose)
+        self.podcasts, self.playlists, self.videos = [], [], {}  # on the tabs, and in the lists
         self.arrived, self.told_full = [], 0
         self.pods.on_arrived = lambda e: self.arrived.append(e.id)
         self.pods.on_full = self._full
         monkeypatch.setattr(channels, "read_feed", self._feed)
         monkeypatch.setattr(channels, "read_page", self._page)
+        monkeypatch.setattr(channels, "read_lists", self._lists)
+        monkeypatch.setattr(channels, "read_playlist", self._playlist)
         monkeypatch.setattr(video, "look", self._look)
         monkeypatch.setattr(video, "download", self._download)
 
@@ -74,7 +87,19 @@ class World:
         self.asked.append("page")
         if isinstance(self.pages, Exception):
             raise self.pages
-        return self.pages
+        return self.pages or []
+
+    def _lists(self, _, channel, tab):
+        return self.podcasts if tab == "podcasts" else self.playlists
+
+    def _playlist(self, _, id, limit):
+        self.asked.append((id, limit))
+        return self.videos[id][:limit], True
+
+    def _choose(self, choose, *args):
+        choose(CHANNEL, *args)
+        self.check()
+        self.asked.clear()
 
     def _look(self, _, url, folder, height, cancel):
         id = url[-11:]
@@ -116,6 +141,7 @@ def world(tmp_path, monkeypatch):
     w.pods.add_channel(FoundChannel(CHANNEL, "A show"))
     w.feed = [w.upload(OLD, -24)]
     w.check()
+    w.asked.clear()
     w.pass_hours(1)
     yield w
     w.pods.stop()
@@ -182,9 +208,295 @@ def test_a_livestream_waits_until_it_is_over(world):
     assert world.arrived == [NEW]
 
 
+PL, OTHER = "PL" + "p" * 32, "PL" + "o" * 32
+SHOW = Playlist(PL, "The show")
+
+
+def ago(world, id, days, **more):
+    """As a page has it, whose dates are only "3 years ago"."""
+    return world.upload(id, -24 * days, is_rough=True, **more)
+
+
+@pytest.fixture
+def fresh(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch)
+    w.pods.add_channel(FoundChannel(CHANNEL, "A show"))
+    yield w
+    w.pods.stop()
+    w.store.close()
+
+
+def older(world):
+    return [e.id for e in world.store.episodes() if e.state is State.KNOWN]
+
+
+def test_only_the_channels_podcasts_are_listed_newest_first(fresh):
+    clip, ancient = "clipclipcli", "ancientanci"
+    fresh.podcasts = [SHOW]
+    fresh.videos[PL] = [ago(fresh, OLD, 40), ago(fresh, ancient, 15 * 365)]
+    fresh.feed = [fresh.upload(clip, -1), fresh.upload(OLD, -45)]
+    fresh.check()
+    assert older(fresh) == [OLD, ancient]
+    assert not fresh.store.episode(OLD).rough and fresh.store.episode(ancient).rough
+    channel = fresh.store.channel(CHANNEL)
+    assert (channel.kind, channel.sources[0].name) == (Kind.PLAYLISTS, "The show")
+    assert fresh.asked == [(PL, podcasts.PLAYLIST_LIMIT)]  # not again after it was decided
+
+
+def test_new_episodes_follow_the_playlist_also_when_they_join_it_later(fresh):
+    clip, late = "clipclipcli", "latelatelat"
+    fresh.podcasts, fresh.videos[PL] = [SHOW], [ago(fresh, OLD, 40)]
+    fresh.check()
+    fresh.pass_hours(1)
+    fresh.feed = [fresh.upload(i) for i in (NEW, clip, late)]
+    fresh.videos[PL].insert(0, ago(fresh, NEW, 0))
+    fresh.check()
+    assert [fresh.state(i) for i in (NEW, clip, late)] == [State.WANTED, State.KNOWN, State.KNOWN]
+    fresh.pass_hours(1)
+    fresh.videos[PL].insert(0, ago(fresh, late, 1 / 24))
+    fresh.asked.clear()
+    fresh.check()
+    assert not fresh.asked  # it was read an hour ago
+    fresh.pass_hours(1.1)
+    fresh.check()
+    assert fresh.asked == [(PL, podcasts.PLAYLIST_TOP)]
+    assert (fresh.state(late), fresh.state(clip)) == (State.WANTED, State.KNOWN)
+    assert older(fresh) == [OLD]
+    fresh.pods.stop_getting(late)
+    fresh.pass_hours(3)
+    fresh.check()
+    assert fresh.state(late) is State.KNOWN  # the person's word holds
+
+
+def test_a_playlist_called_podcast_is_used_only_while_it_goes_on(fresh):
+    fresh.playlists = [Playlist(OTHER, "Trailers"), Playlist(PL, "The Podcast (full)")]
+    fresh.videos[PL] = [ago(fresh, OLD, 400)]
+    fresh.check()
+    assert fresh.store.channel(CHANNEL).kind is Kind.ALL
+    fresh.pods.remove_channel(CHANNEL)
+    fresh.pods.add_channel(FoundChannel(CHANNEL, "A show"))
+    fresh.videos[PL] = [ago(fresh, OLD, 4)]
+    fresh.check()
+    assert fresh.store.channel(CHANNEL).sources[0].id == PL
+
+
+def test_the_persons_choice_sorts_what_is_known_and_downloads_nothing_from_before(world):
+    talk = "talktalktal"
+    world.feed = [world.upload(NEW), *world.feed]
+    world.check()
+    assert world.state(NEW) is State.WANTED
+    world.pass_hours(1)
+    world.pages = [[ago(world, NEW, 0), Upload(talk, "Podcast  #12", ago(world, NEW, 9).published)]]
+    world.pods.choose(Kind.WORDS, (), "episode, podcast #")
+    assert (older(world), world.state(NEW)) == ([talk], State.KNOWN)
+    world.pass_hours(1)
+    later = "laterlaterl"
+    world.feed = [replace(world.upload(later), title="PODCAST #13"), world.upload("x" * 11)]
+    world.check()
+    assert (world.state(later), world.state("x" * 11)) == (State.WANTED, State.KNOWN)
+    world.pass_hours(1)
+    world.pods.choose(Kind.ALL)
+    assert set(older(world)) == {NEW, OLD, talk, "x" * 11}
+
+
+def test_a_channel_from_the_version_before_is_sorted_without_adding_it_again(tmp_path, monkeypatch):
+    path = tmp_path / "podcasts.db"
+    db = sqlite3.connect(path)
+    for statement in core._SCHEMA:
+        db.execute(statement)
+    db.execute("INSERT INTO channels VALUES (?,'A show',NULL,1,1)", (CHANNEL,))
+    # As 0.6.2 listed pages: the first video, the first livestream, the second video.
+    for id, at, state in ((OLD, 1000, "known"), ("s" * 11, 999, "known"), (NEW, 998, "known"),
+                          ("w" * 11, 1_797_000_000_000, "wanted"),
+                          ("h" * 11, 1_796_000_000_000, "here")):  # fmt: skip
+        db.execute(
+            "INSERT INTO episodes VALUES (?,?,?,?,NULL,NULL,?,'',0,0,0,0,0,0,0,NULL,0)",
+            (id, CHANNEL, id, at, state),
+        )
+    db.execute("PRAGMA user_version=1")
+    db.commit()
+    db.close()
+    w = World(tmp_path, monkeypatch)
+    w.pods._files.path("h" * 11).write_bytes(b"film")
+    w.podcasts, w.feed = [SHOW], FeedError("404")
+    w.videos[PL] = [ago(w, NEW, 2), ago(w, OLD, 30)]
+    w.check()
+    assert older(w) == [NEW, OLD]
+    assert w.state("w" * 11) is State.KNOWN  # it waited, and isn't an episode
+    w.pods.start()  # which tidies the folder
+    assert w.pods.path("h" * 11) and w.state("h" * 11) is State.HERE  # downloaded ones stay
+    assert "h" * 11 in [e.id for e in w.store.episodes()]
+    w.pods.stop()
+    w.pods.join()
+    w.store.close()
+
+
+def test_a_rough_date_does_not_put_an_episode_above_the_ones_after_it(fresh):
+    fresh.podcasts = [SHOW]
+    fresh.feed = [fresh.upload(NEW, -24 * 10)]
+    # "1 week ago" for one of 13 days, "3 years ago" for one that can't be below by much.
+    fresh.videos[PL] = [ago(fresh, NEW, 7), ago(fresh, OLD, 7), ago(fresh, SHORT, 0.5)]
+    fresh.check()
+    assert older(fresh) == [SHORT, NEW, OLD]
+
+
+# --- what yt-dlp makes of YouTube's pages -------------------------------------------
+
+
+def lockup(id, title, when, length="1:02:03", kind="VIDEO"):
+    """The part of YouTube's page that yt-dlp reads, for a channel's tabs."""
+    parts = [{"text": {"content": t}, "accessibilityLabel": t} for t in ("2.1K views", when)]
+    badge = {"thumbnailBadgeViewModel": {"text": length, "badgeStyle": "DEFAULT"}}
+    overlay = {"thumbnailBottomOverlayViewModel": {"badges": [badge]}}
+    rows = {"metadataRows": [{"metadataParts": parts}]}
+    return {
+        "contentId": id,
+        "contentType": f"LOCKUP_CONTENT_TYPE_{kind}",
+        "contentImage": {"thumbnailViewModel": {"overlays": [overlay]}},
+        "metadata": {"lockupMetadataViewModel": {
+            "title": {"content": title}, "metadata": {"contentMetadataViewModel": rows},
+        }},
+    }  # fmt: skip
+
+
+def in_playlist(id, title, when):
+    return {
+        "videoId": id, "title": {"runs": [{"text": title}]}, "lengthSeconds": "3723",
+        "videoInfo": {"runs": [{"text": "50K views"}, {"text": " • "}, {"text": when}]},
+    }  # fmt: skip
+
+
+class RealYtDlp(YtDlp):
+    """The real arguments and the real reading of the page, without the network."""
+
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+
+    def _output(self, args, timeout=60):
+        options = yt_dlp.parse_options([*args[:-1], args[-1]])
+        page = self.pages.get(options.urls[0].split("youtube.com/")[1])
+        if page is None:
+            tab = options.urls[0].rpartition("/")[2]
+            raise YtDlpError(f"[youtube:tab] {CHANNEL}: This channel does not have a {tab} tab")
+        with yt_dlp.YoutubeDL({**options.ydl_opts, "quiet": True}) as ydl:
+            tabs = ydl.get_info_extractor("YoutubeTab")
+            read = tabs._extract_video if "playlist?" in options.urls[0] else (
+                tabs._extract_lockup_view_model
+            )  # fmt: skip
+            return json.dumps({"entries": [read(p) for p in page]})
+
+
+def test_old_livestreams_no_longer_stand_among_the_newest_videos(tmp_path, monkeypatch):
+    """What the person saw in 0.6.2: the tabs' lists were laid into each other."""
+    at = f"channel/{CHANNEL}"
+    videos = [lockup(f"video{n:06}", f"V{n}", f"{n + 1} days ago") for n in range(3)]
+    streams = [lockup(f"strea{n:06}", f"S{n}", f"Streamed {n + 13} years ago") for n in range(3)]
+    ytdlp = RealYtDlp({f"{at}/videos": videos, f"{at}/streams": streams})
+    monkeypatch.setattr(channels, "read_feed", lambda _: [])
+    store = PodcastStore(tmp_path / "p.db")
+    pods = Podcasts(store, tmp_path / "p", ytdlp, Fetcher(ytdlp, None))
+    pods.add_channel(FoundChannel(CHANNEL, "A show"))
+    pods.check(CHANNEL)
+    assert [e.title for e in store.episodes()] == ["V0", "V1", "V2", "S0", "S1", "S2"]
+    assert store.episodes()[0].duration_ms == 3_723_000
+    store.close()
+
+
+# Real titles and dates of WoodysGamertag's videos, from a site that lists them. The lengths, the
+# two without a number and the short ones of 2026 are made up.
+WOODY = [
+    ("PKA 836 W/ F1nn5ter & Harley: BRAND New H3 Revelations", "4 days ago", "4:10:02"),
+    ("Flying my paramotor again", "9 days ago", "14:02"),
+    ("PKA 835 W/ Christopher Michaels: Its Twins", "13 days ago", "4:02:11"),
+    ("PKA 834 W/ OVERT & Sabrina Banks: Taylor's Baby Reveal", "2 weeks ago", "4:12:45"),
+    ("PKA 833 Goblin Smells Death on OnlyUseMeBlade", "3 weeks ago", "4:18:00"),
+    ("PKA clip of the week", "3 weeks ago", "3:10"),
+    ("PKA 832: The Thanksgiving Episode Extravaganza", "1 month ago", "4:06:20"),
+    ("PKA798 W/ Wolf: Trashy Hook Up Stories", "8 months ago", "4:00:00"),
+    ("Hope's Prom, Lighting Lessons, Tractors, and more", "10 years ago", "16:40"),
+    ("PKA 118 Coming Soon", "14 years ago", "1:31"),
+    ("MW3: Calling Hookers, PC Build, Next Game", "14 years ago", "12:09"),
+]
+
+
+def test_a_personal_channel_with_a_podcast_shows_the_counted_episodes(tmp_path, monkeypatch):
+    at = f"channel/{CHANNEL}"
+    videos = [lockup(f"video{n:06}", *video) for n, video in enumerate(WOODY)]
+    stream = lockup("s" * 11, "MW3 live with subscribers", "Streamed 15 years ago")
+    pages = {f"{at}/videos": videos, f"{at}/streams": [stream]}
+    pages[f"{at}/playlists"] = [lockup(PL, "Old podcast", "", "90 videos", "PLAYLIST")]
+    pages[f"playlist?list={PL}"] = [in_playlist("o" * 11, "PKA 90", "14 years ago")]
+    ytdlp = RealYtDlp(pages)
+    store = PodcastStore(tmp_path / "p.db")
+    pods = Podcasts(store, tmp_path / "p", ytdlp, Fetcher(ytdlp, None))
+    now = store.now()
+    feed = [Upload("video000000", WOODY[0][0], now - 4 * DAY_MS)]
+    monkeypatch.setattr(channels, "read_feed", lambda _: feed)
+    pods.add_channel(FoundChannel(CHANNEL, "WoodysGamertag"))
+    pods.check(CHANNEL)
+    channel = store.channel(CHANNEL)
+    assert (channel.kind, channel.words, channel.chosen) == (Kind.WORDS, "PKA", False)
+    assert [e.title.split()[0] + e.title.split()[1][:4] for e in store.episodes()] == [
+        "PKA836", "PKA835", "PKA834", "PKA833", "PKA832:", "PKA798W/",
+    ]  # fmt: skip
+    # New ones, which the feed gives without their length.
+    at = store.now() + 1000
+    feed[:0] = [Upload("n" * 11, "PKA 837 W/ Wings: Back", at), Upload("t" * 11, "Trees", at)]
+    pods.check(CHANNEL)
+    assert store.episode("n" * 11).state is State.WANTED
+    assert store.episode("t" * 11).state is State.KNOWN and len(store.episodes()) == 7
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "titles, shows",
+    [
+        (["PKA 9: x", "PKN 5", "PKA 8 y", "PKN 4", "PKA 7", "PKN 3", "PKA6", "PKN 2"],
+         ["PKA", "PKN"]),
+        ([f"Joe Rogan Experience #{2400 - n} - Somebody" for n in range(5)],
+         ["Joe Rogan Experience"]),
+        ([f"What we learned about {w} | Ep. {90 - n}" for n, w in enumerate("abcde")], ["Ep"]),
+        ([f"Top {n} cars of 2026" for n in (10, 5, 10, 7, 10)], []),
+        ([f"Black Ops 2 map {n}" for n in "abcde"], []),
+        (["A walk", "2026 in review", "7 things"], []),
+    ],
+)  # fmt: skip
+def test_counted_titles_are_recognised(titles, shows):
+    uploads = [Upload(str(n), t) for n, t in enumerate(titles)]
+    assert channels.numbered(uploads) == shows
+
+
+def test_words_count_only_where_a_word_begins():
+    channel = core.Channel("c", "n", None, 0, words=" ep , full  episode,")
+    titles = ["EP 4", "Step 4", "The Full Episode", "keep", "Ep4"]
+    assert [channel.has_words(t) for t in titles] == [True, False, True, False, True]
+
+
+def test_a_playlist_that_runs_oldest_first_is_turned_around():
+    page = [
+        in_playlist(f"video{n:06}", f"E{n}", when)
+        for n, when in enumerate(["15 years ago", "2 years ago", "2 years ago", "3 days ago"])
+    ]
+    page.insert(1, in_playlist("p" * 11, "[Private video]", ""))
+    url = f"playlist?list={PL}"
+    uploads, at_top = channels.read_playlist(RealYtDlp({url: page}), PL, 100)
+    assert [u.title for u in uploads] == ["E3", "E2", "E1", "E0"] and not at_top
+    assert sorted((u.published for u in uploads), reverse=True) == [u.published for u in uploads]
+    assert channels.read_playlist(RealYtDlp({url: page[::-1]}), PL, 100)[1]
+
+
+def test_the_podcasts_tab_is_read_and_may_be_missing():
+    show = lockup(PL, "The show", "Updated today", "120 episodes", "PODCAST")
+    ytdlp = RealYtDlp({f"channel/{CHANNEL}/podcasts": [show]})
+    assert channels.read_lists(ytdlp, CHANNEL, "podcasts") == [SHOW]
+    assert channels.read_lists(ytdlp, CHANNEL, "playlists") == []
+
+
 def test_the_page_stands_in_for_a_feed_that_stays_broken(world):
     world.feed = FeedError("404")
-    world.pages = [[world.upload(NEW), world.upload(OLD)], [world.upload("streamstrea")]]
+    pages = [[world.upload(NEW), world.upload(OLD)], [world.upload("streamstrea")]]
+    world.pages = [[replace(u, published=None) for u in page] for page in pages]
     world.check()
     assert not world.asked  # it was read an hour ago
     world.pass_hours(3)
@@ -192,7 +504,7 @@ def test_the_page_stands_in_for_a_feed_that_stays_broken(world):
     world.check()
     assert world.asked == ["page"]
     assert world.state(NEW) is State.WANTED
-    assert world.store.episode("streamstrea") is None  # nothing says whether it is new
+    assert world.state("streamstrea") is State.KNOWN  # nothing says whether it is new
 
 
 def test_the_page_is_read_when_more_came_than_the_feed_holds(world):

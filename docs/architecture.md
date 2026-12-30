@@ -58,6 +58,16 @@ sync, and TuneLink before 0.7 refuses a sync with a kind of record it doesn't kn
 - **Looking.** About every 30 minutes, each channel's feed (`feeds/videos.xml`): one small request, without
   yt-dlp. It holds the 15 newest and fails for hours on some days. So the channel's pages stand in when it has
   failed for 3 hours, at most every 6 hours, and when more came than the feed holds.
+- **What is an episode** (`Kind`). Many channels have more than their podcast. In this order: what stands under the
+  channel's Podcasts tab, its one playlist with "podcast" in the name, videos whose titles are counted ("PKA 836", then
+  "PKA 835"), and else all its videos. A playlist without anything new for 120 days doesn't win over counted titles. The
+  person can choose another playlist, words, or everything, and new episodes follow that. Other videos of the
+  channel are remembered with `member` off, and not shown.
+- **Playlists** are read to their end once, and later only their first 100 if new ones appear at the top. A new video in the feed
+  is looked up there at once, and every 2 hours for 3 days, since some channels add it later.
+- **Dates.** The feed has exact ones. YouTube's pages only say "3 years ago" (`rough`; yt-dlp's `approximate_date`), so
+  within that the page's order counts. Before 0.6.3 pages had no dates, and a channel's videos and livestreams were
+  laid into each other, which put 15-year-old streams among the newest videos.
 - **What is downloaded** is what appeared after the channel was added. Everything else is listed under Older
   episodes. Shorts and videos under 10 minutes are left out, unless Settings says otherwise.
 - **Downloading.** One at a time, as a guest. `yt-dlp -J` looks, `video.choose` picks the sharpest picture up to the

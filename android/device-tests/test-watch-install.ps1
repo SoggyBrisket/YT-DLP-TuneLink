@@ -5,7 +5,7 @@ $root = Resolve-Path "$PSScriptRoot\..\.."
 $here = Join-Path $env:RUNNER_TEMP "it's a folder"
 New-Item -ItemType Directory -Force $here | Out-Null
 Copy-Item "$root\watch-install.bat" $here
-Set-Content "$here\TuneLink-watch-0.6.2.apk" 'app'
+Set-Content "$here\TuneLink-watch-0.6.3.apk" 'app'
 $log = Join-Path $here 'log.txt'
 $env:FAKE = $here
 $A = [Windows.Automation.AutomationElement]
@@ -72,11 +72,11 @@ Wait-For 'the end' { (Says 'Status') -match 'is on your watch' } | Out-Null
 Save-Picture 'done'
 Get-Content $log | Write-Host
 $last = Get-Content $log | Where-Object { $_ -match ' install ' }
-if ($last -notmatch '^-s "10\.0\.0\.5:2222" install -r ".*TuneLink-watch-0\.6\.2\.apk"') { throw "installed on: $last" }
+if ($last -notmatch '^-s "10\.0\.0\.5:2222" install -r ".*TuneLink-watch-0\.6\.3\.apk"') { throw "installed on: $last" }
 Close-It
 
 # For real: Google's adb and GitHub's releases.
-Remove-Item Env:TUNELINK_ADB, "$here\TuneLink-watch-0.6.2.apk"
+Remove-Item Env:TUNELINK_ADB, "$here\TuneLink-watch-0.6.3.apk"
 Open-It
 Wait-For 'the downloads' { Write-Host (Says 'Status'); (Says 'Status') -match '^Ready' } 240 | Out-Null
 if (-not (Test-Path "$env:TEMP\TuneLink-watch\platform-tools\adb.exe")) { throw 'no adb' }
