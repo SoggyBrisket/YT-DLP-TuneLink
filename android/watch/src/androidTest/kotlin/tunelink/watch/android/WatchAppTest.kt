@@ -1,6 +1,10 @@
 package tunelink.watch.android
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -13,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
@@ -26,7 +31,9 @@ import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import tunelink.core.Lyrics
 import tunelink.watch.Act
+import tunelink.watch.Cover
 import tunelink.watch.Line
+import tunelink.watch.Node
 import tunelink.watch.Now
 import tunelink.watch.Paths
 import tunelink.watch.Press
@@ -46,11 +53,16 @@ class WatchAppTest {
         val presses = CopyOnWriteArrayList<Press>()
         @Volatile var now = Now()
 
-        override suspend fun nodes() = listOf("phone")
+        /** What the phone says then goes through this watch's real Play services, which can also send to itself. */
+        @Volatile var real: Pair<PlayLine, String>? = null
+
+        override suspend fun nodes() = listOf(Node(real?.second ?: "phone", "Pixel"))
         override suspend fun send(node: String, path: String, data: ByteArray): Boolean {
+            real?.let { (line, self) -> return path != Paths.HELLO || line.send(self, Paths.NOW, now.toBytes()) }
             when (path) {
                 Paths.HELLO -> tell()
                 Paths.DO -> presses += Press.from(data)!!
+                Paths.PICTURE -> application.remote.heard("phone", Paths.COVER, Cover(7, COVER).toBytes())
                 Paths.WORDS -> application.remote.heard("phone", Paths.LYRICS, Words(SONG.id, LYRICS).toBytes())
             }
             return true
@@ -91,6 +103,8 @@ class WatchAppTest {
 
     @Test fun everyButtonReachesThePhone() {
         waitForText("Paper Lanterns")
+        waitFor("the cover") { application.remote.state.value.cover != null }
+        Thread.sleep(1_000)
         picture("player")
         for ((name, act) in listOf("Next" to Act.NEXT, "Previous" to Act.PREVIOUS, "Like" to Act.LIKE, "Dislike" to Act.DISLIKE, "Pause" to Act.PAUSE)) {
             Phone.presses.clear()
@@ -156,6 +170,20 @@ class WatchAppTest {
         assertTrue("there is no such phone", !line.send("nobody", Paths.HELLO, ByteArray(0)))
     }
 
+    @Test fun hearsThePhoneThroughPlayServices() {
+        waitForText("Paper Lanterns")
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        val line = PlayLine(application)
+        Phone.now = Phone.now.copy(song = SONG.copy(title = "Copper Wires"))
+        Phone.real = line to runBlocking { line.self()!! }
+        try {
+            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+            waitForText("Copper Wires")
+        } finally {
+            Phone.real = null
+        }
+    }
+
     @Test fun hearsWhyTheWatchRefusesAnUpdate() {
         val file = File(application.cacheDir, "broken.apk").apply { writeText("not an app") }
         val answer = AtomicReference<String?>()
@@ -164,7 +192,15 @@ class WatchAppTest {
     }
 
     private companion object {
-        val SONG = Song("yt:aaaaaaaaaaa", "Paper Lanterns", "Mira Vale", 80, isUnsaved = false, words = 1)
+        val SONG = Song("yt:aaaaaaaaaaa", "Paper Lanterns", "Mira Vale", 80, isUnsaved = false, words = 1, cover = 7)
+        val COVER: ByteArray = ByteArrayOutputStream().also { out ->
+            val picture = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888)
+            Canvas(picture).apply {
+                drawPaint(Paint().apply { shader = LinearGradient(0f, 0f, 0f, 320f, 0xFFF2A65A.toInt(), 0xFF3B1F5B.toInt(), Shader.TileMode.CLAMP) })
+                drawCircle(160f, 110f, 50f, Paint().apply { color = 0xFFFFE9A8.toInt() })
+            }
+            picture.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        }.toByteArray()
         val LYRICS = Lyrics(
             "[00:05.00]We left the harbour late\n[00:10.00]with paper in our hands\n[00:15.00]and every light we lit\n" +
                 "[00:20.00]was floating out to land\n[01:28.00]\n[01:35.00]Oh, carry me home",

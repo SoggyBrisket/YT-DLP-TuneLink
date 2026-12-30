@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -24,13 +25,17 @@ import tunelink.link.LinkConnector
 import tunelink.media.AccountInfo
 import tunelink.media.Downloads
 import tunelink.media.Extras
+import tunelink.media.Imports
+import tunelink.media.SongFiles
 import tunelink.media.YouTube
 import tunelink.play.Dealer
+import tunelink.play.Meanwhile
 import tunelink.play.Place
 import tunelink.play.PlayedSongs
 import tunelink.play.Player
 import tunelink.play.Songs
 import tunelink.update.Updates
+import tunelink.watch.WatchDesk
 
 /** All parts of the app, once per process. [scope] lives as long as the process does. */
 class App(
@@ -41,6 +46,9 @@ class App(
     dialer: Dialer,
     val settings: Settings,
     val youtube: YouTube,
+    songFiles: SongFiles,
+    /** Makes a cover from a music file small enough to keep. */
+    shrink: (ByteArray) -> ByteArray?,
     /** In sight, or playing. */
     isActive: StateFlow<Boolean>,
     /** Null in builds that aren't released. */
@@ -54,8 +62,8 @@ class App(
     }
 
     /** Songs that were played without being saved. */
-    val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played")) { track, folder, onProgress ->
-        youtube.fetchToPlay(track, folder, settings.accountLimit, onProgress)
+    val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played")) { track, folder, arrival ->
+        youtube.fetchToPlay(track, folder, settings.accountLimit, arrival)
     }
     private val toSave = ConcurrentHashMap.newKeySet<String>()
     val downloads = Downloads(
@@ -71,6 +79,13 @@ class App(
     }
     val devices: Devices =
         Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive)
+    /** For TuneLink on a watch. Null where there is no way to reach one. */
+    var watch: WatchDesk? = null
+    val imports = Imports(scope, store, audio, songFiles, shrink) {
+        extras.refresh()
+        library.edit { } // shows them, and tells the PC
+        devices.extrasFound()
+    }
     val songs = Songs(audio, downloads, played, devices::remoteSong)
     val dealer = Dealer(SmartShuffle(store), ::playable)
     val player: Player = makePlayer(this)
@@ -117,7 +132,8 @@ class App(
                 }
         }
         scope.launch {
-            player.state.map { it.track?.id }.distinctUntilChanged().filterNotNull().collect { id ->
+            // A song that only fills in wasn't chosen.
+            player.state.map { s -> s.track?.id.takeIf { s.coming?.meanwhile != Meanwhile.SAVED_SONG } }.distinctUntilChanged().filterNotNull().collect { id ->
                 recentNow.update { (listOf(id) + (it - id)).take(MAX_RECENT) }
                 settings.recent.set(recentNow.value.joinToString("\n"))
             }
@@ -125,7 +141,11 @@ class App(
         scope.launch { player.state.map { it.track }.distinctUntilChanged().filterNotNull().collect(extras::ask) }
         scope.launch { library.view.collect { extras.lookAgain() } }
         scope.launch {
+            downloads.batch.distinctUntilChangedBy { it?.pausedUntil }.collect { if (it?.pausedUntil != null) say(it.text) }
+        }
+        scope.launch {
             downloads.cleanUp()
+            imports.cleanUp()
             library.reload()
             extras.start()
             devices.start()
@@ -207,19 +227,30 @@ class App(
 
     fun moveItem(itemId: String, newIndex: Int) = act { library.edit { moveItem(itemId, newIndex) } }
 
-    /** Downloads to keep, so the song joins the library too. More than a few go one after the other. */
+    /** Downloads to keep, so the song joins the library too. A few go before the rest of a long list. */
     fun download(tracks: List<Track>) = act {
         if (tracks.size > FEW_DOWNLOADS) return@act queue(tracks)
         library.edit { tracks.forEach(::addTrack) }
-        tracks.filter { it.videoId != null && it.id !in library.view.value.here }.forEach(downloads::start)
+        downloads.startAll(tracks, first = true)
     }
 
     /** Downloads them one after the other. Each joins the library when its turn comes. */
     fun downloadInTurn(tracks: List<Track>) = act { queue(tracks) }
 
-    private fun queue(tracks: List<Track>) {
+    private suspend fun queue(tracks: List<Track>) {
         val n = downloads.startAll(tracks)
-        if (n > 0) say("Downloading ${if (n == 1) "1 song" else "$n songs, one after the other"}")
+        if (n == 0) return
+        val account = accountNow.value ?: youtube.account().also { accountNow.value = it }
+        say(
+            listOfNotNull("Downloading ${if (n == 1) "1 song" else "$n songs, one after the other"}", mayUse(account, settings.accountLimit))
+                .joinToString(". "),
+        )
+    }
+
+    /** What to tell before many songs are downloaded, if they may use the account. */
+    fun mayUse(account: AccountInfo?, limit: Int): String? {
+        if (account?.state != AccountInfo.State.SIGNED_IN || limit == 0) return null
+        return "If YouTube wants a sign-in for a song, your account is used for it, for at most ${mostToKeep(limit)} songs an hour."
     }
 
     /** Finds out whether anyone is signed in. Doesn't ask YouTube. */
@@ -257,6 +288,16 @@ class App(
     fun isReady(trackId: String) =
         trackId in library.view.value.here || played.isHere(trackId) || devices.remoteSong(trackId) != null
 
+    /** Plays at once: it is here, or enough of it. */
+    fun canStart(trackId: String) = isReady(trackId) || played.canStart(trackId)
+
+    /** A saved song for the silence until that one starts, or null. May read the disk. */
+    fun filler(before: Track): Track? {
+        if (!settings.fillWaits.state.value) return null
+        val view = library.view.value
+        return dealer.any(view.tracks.filter { it.id in view.here && it.id != before.id })
+    }
+
     /** The size of all audio on this phone, and of what was played but is not in the library. */
     fun storage(): Storage {
         val kept = library.view.value.trackIds
@@ -277,10 +318,13 @@ class App(
         say("Deleted the songs that aren't in your library")
     }
 
-    private companion object {
-        const val FEW_DOWNLOADS = 3
-        const val MAX_SEARCHES = 8
-        const val MAX_RECENT = 30
+    companion object {
+        /** How many of an hour's songs with the account downloads may use, as in tunelink/media/fetch.py. */
+        fun mostToKeep(most: Int): Int = most - minOf(20, most / 3)
+
+        private const val FEW_DOWNLOADS = 3
+        private const val MAX_SEARCHES = 8
+        private const val MAX_RECENT = 30
     }
 }
 

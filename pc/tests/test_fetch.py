@@ -8,7 +8,7 @@ import pytest
 
 from tunelink.media import account as account_module
 from tunelink.media.account import SIGNED_IN, SIGNED_OUT, Account, SignIn, SignInExpired
-from tunelink.media.fetch import MOST, Fetcher, checked_most, risk_text
+from tunelink.media.fetch import MOST, Fetcher, Resting, checked_most, most_to_keep, risk_text
 from tunelink.media.ytdlp import Cancelled, SignInEnded, SignInNeeded, YtDlp, YtDlpError, _error
 
 BOT = "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser"
@@ -85,11 +85,10 @@ def test_other_refusals_are_not_moved_to_the_account(tmp_path, why):
     assert ytdlp.asked == [None]
 
 
-def test_not_for_many_songs_nor_when_switched_off_nor_signed_out(tmp_path):
+def test_not_when_switched_off_nor_signed_out(tmp_path):
     out = FakeAccount()
     out.state = SIGNED_OUT
     for account, how, says, sign_in in (
-        (None, {"many": True}, "many songs at once", False),
         (None, {"allowed": False}, "switched off", False),
         (out, {}, "sign in under Settings", True),
     ):
@@ -120,6 +119,34 @@ def test_the_account_is_used_for_so_many_songs_in_an_hour(tmp_path):
     now[0] = 3600
     fetch()
     assert ytdlp.asked.count("cookies") == MOST + 1
+
+
+def test_downloads_leave_some_of_the_hour_to_playing(tmp_path):
+    now = [0.0]
+    ytdlp = FakeYtDlp(guest=BOT)
+    fetcher = Fetcher(ytdlp, FakeAccount(), clock=lambda: now[0])
+
+    def fetch(**how):
+        for left in tmp_path.iterdir():
+            left.unlink()
+        fetcher.download_audio(URL, tmp_path, **how)
+
+    for minute in range(20):
+        now[0] = minute * 60
+        fetch(to_keep=True)
+    with pytest.raises(Resting) as e:
+        fetch(to_keep=True)
+    assert e.value.seconds == 3600 - 19 * 60
+    for _ in range(10):
+        fetch()
+    with pytest.raises(Resting):
+        fetch()
+    now[0] = 3600 + 10 * 60  # 11 of the 20 are over, and the 10 that were played still count
+    fetch(to_keep=True)
+    with pytest.raises(Resting) as e:
+        fetch(to_keep=True)
+    assert e.value.seconds == 60
+    assert [most_to_keep(n) for n in (10, 30, 60, 100)] == [7, 20, 40, 80]
 
 
 def test_the_person_chooses_how_many(tmp_path):

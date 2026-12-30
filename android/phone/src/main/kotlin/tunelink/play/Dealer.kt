@@ -30,13 +30,17 @@ class Dealer(
         place = null
     }
 
-    fun next(): Track? = place?.let(::draw)
+    /** The song that follows [after]. */
+    fun next(after: String? = null): Track? = place?.let { draw(it, after) }
+
+    /** Any of these, whatever plays. */
+    fun any(songs: List<Track>): Track? = songs.associateBy { it.id }.let { all -> shuffle.next(all.keys)?.let(all::get) }
 
     /** Tell it about every song that starts, however it was chosen. */
     fun played(trackId: String) = shuffle.played(trackId)
 
-    private fun draw(from: Place): Track? {
+    private fun draw(from: Place, after: String? = null): Track? {
         val songs = playable(from).associateBy { it.id }
-        return shuffle.next(songs.keys)?.let(songs::get)
+        return shuffle.next(songs.keys, after)?.let(songs::get)
     }
 }

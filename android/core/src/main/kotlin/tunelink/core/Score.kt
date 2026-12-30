@@ -47,11 +47,13 @@ class SmartShuffle(private val store: Store, private val random: Random = Random
 
     /**
      * Draws the next song from [playable]: the track ids in the chosen library or playlist that can be
-     * played right now. Null if there are none, or if all of them are at the lowest score.
+     * played right now. Null if there are none, or if all of them are at the lowest score. [after] is the song that
+     * plays before it, in case played() hasn't been told yet.
      */
     @Synchronized
-    fun next(playable: Collection<String>): String? {
+    fun next(playable: Collection<String>, after: String? = null): String? {
         val scores = store.scores()
-        return Score.pick(playable.associateWith { scores[it] ?: 0 }, recent, random.nextDouble())
+        val lately = if (after == null || after == recent.lastOrNull()) recent else recent + after
+        return Score.pick(playable.associateWith { scores[it] ?: 0 }, lately, random.nextDouble())
     }
 }

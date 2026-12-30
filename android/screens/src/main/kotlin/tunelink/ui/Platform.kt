@@ -6,6 +6,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
+import tunelink.media.Chosen
 
 /** What the screens need from Android. Drawings on a computer use a stand-in. */
 interface Platform {
@@ -34,6 +35,9 @@ interface Platform {
 
     /** Shows Android's question, or the app's settings if Android won't ask again. */
     @Composable fun rememberPermission(which: Permission, onAnswer: (Boolean) -> Unit): () -> Unit
+
+    /** Shows Android's own page to choose music files, or with [folder] a folder. */
+    @Composable fun rememberMusicPicker(folder: Boolean, onChosen: (Chosen) -> Unit): () -> Unit
 
     /** Shows Android's own question to switch Bluetooth on. */
     fun switchBluetoothOn()

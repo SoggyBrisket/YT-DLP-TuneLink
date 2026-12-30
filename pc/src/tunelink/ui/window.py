@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
@@ -35,22 +35,29 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tunelink.core.podcasts import PodcastStore
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
 from tunelink.media.pages import Catalog
+from tunelink.media.podcasts import Podcasts
 from tunelink.media.service import MediaFolder, MediaService, Source
+from tunelink.media.ytdlp import YtDlp
 from tunelink.releases import Releases
 
+from .background import Background
 from .cards import label
 from .controller import Controller, Route
 from .devices import DevicesPage
 from .icons import IconButton, draw
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
+from .podcasts import PodcastsPage
 from .settings import SettingsPage
 from .songlist import SongListPage
 from .theme import look, plain
 from .updates import UpdateBar, Updates
+from .waiting import WaitingBar
+from .watch import WatchPage
 
 SIDEBAR_WIDTH = 232
 ROOM_FOR_QUEUE = 1080
@@ -59,7 +66,9 @@ MAX_PAGES = 14  # pages kept as they were, so that Back is instant
 WASH_HEIGHT = 380
 TOAST_MS, TOAST_ACTION_MS = 5000, 12_000
 ICON = Path(__file__).with_name("tunelink.ico")  # also on the shortcuts
-_FIXED = {"home", "devices", "settings", "playing", "account", "library"}
+_FIXED = {
+    "home", "devices", "settings", "playing", "account", "library", "podcasts", "watch",
+}  # fmt: skip
 
 
 class _PlaceDelegate(QStyledItemDelegate):
@@ -103,12 +112,29 @@ class _PlaceDelegate(QStyledItemDelegate):
         p.setFont(font)
         p.setPen(QColor(t.text) if chosen else colour)
         room = box.adjusted(44, 0, -8, 0)
+        if count := index.data(Qt.ItemDataRole.UserRole + 2):
+            small = QFont(font)
+            small.setPixelSize(12)
+            small.setWeight(QFont.Weight.DemiBold)
+            wide = max(20, QFontMetrics(small).horizontalAdvance(count) + 12)
+            pill = QRectF(room.right() - wide, box.center().y() - 9, wide, 18)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(t.accent))
+            p.drawRoundedRect(pill, 9, 9)
+            p.setPen(QColor(t.on_accent))
+            p.setFont(small)
+            p.drawText(pill, Qt.AlignmentFlag.AlignCenter, count)
+            p.setFont(font)
+            p.setPen(QColor(t.text) if chosen else colour)
+            room.setRight(pill.left() - 6)
         text = QFontMetrics(font).elidedText(text, Qt.TextElideMode.ElideRight, int(room.width()))
         p.drawText(room, Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine, text)
         p.restore()
 
 
 class MainWindow(QMainWindow):
+    closed = Signal()  # for good, not only out of sight
+
     def __init__(
         self,
         store: Store,
@@ -118,6 +144,7 @@ class MainWindow(QMainWindow):
         catalog: Catalog | None = None,
         account: Any = None,
         releases: Releases | None = None,
+        podcasts: Podcasts | None = None,
     ):
         super().__init__()
         look.start(QApplication.instance(), store.setting("theme"))
@@ -125,7 +152,15 @@ class MainWindow(QMainWindow):
             from tunelink.media.account import Account
 
             account = Account(media.root.parent / "account.bin")
-        self.app = Controller(self, store, media, service, manager, catalog or Catalog(), account)
+        if podcasts is None:
+            root = media.root.parent
+            podcasts = Podcasts(
+                PodcastStore(root / "podcasts.db"), root / "podcasts", YtDlp(), service.fetcher
+            )
+        self.app = Controller(
+            self, store, media, service, manager, catalog or Catalog(), account, podcasts
+        )
+        self._quitting = False
         self.updates = Updates(self.app, releases)
         self.setWindowTitle("TuneLink")
         self.setMinimumSize(780, 560)
@@ -142,6 +177,8 @@ class MainWindow(QMainWindow):
         self.app.library_changed.connect(self._on_library_changed)
         look.changed.connect(self.places.viewport().update)
         self.setWindowIcon(QIcon(str(ICON)))
+        self.background = self.app.background = Background(self, self.app)
+        self.app.podcasts.changed.connect(self._refresh_places)
         self.open(Route("home"))
         self.search_box.setFocus()
         manager.start()
@@ -227,6 +264,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addLayout(upper, 1)
+        layout.addWidget(WaitingBar(self.app))
         layout.addWidget(self.player_bar)
         self.setCentralWidget(whole)
         self.queue.setParent(whole)
@@ -251,14 +289,21 @@ class MainWindow(QMainWindow):
             (("Alt+Left", QKeySequence.StandardKey.Back), lambda: self._step(-1)),
             (("Alt+Right", QKeySequence.StandardKey.Forward), lambda: self._step(1)),
             (("Ctrl+F", "Ctrl+L", "Ctrl+K"), self._focus_search),
-            (("Ctrl+P", "Media Play", "Media Pause", "Toggle Media Play/Pause"), player.toggle),
-            (("Ctrl+Right", "Media Next"), player.next),
-            (("Ctrl+Left", "Media Previous"), player.previous),
+            (
+                ("Ctrl+P", "Media Play", "Media Pause", "Toggle Media Play/Pause"),
+                lambda: self._playing_part(player).toggle(),
+            ),
+            (("Ctrl+Right", "Media Next"), lambda: self._playing_part(player).next()),
+            (("Ctrl+Left", "Media Previous"), lambda: self._playing_part(player).previous()),
         ):
             a = QAction(self)
             a.setShortcuts([QKeySequence(k) for k in keys])
             a.triggered.connect(lambda _=False, action=action: action())
             self.addAction(a)
+
+    def _playing_part(self, player: Any) -> Any:
+        """What the keys for playing are about: the open episode, or the music."""
+        return self.page if isinstance(self.page, WatchPage) else player
 
     # --- pages ----------------------------------------------------------------------
 
@@ -276,6 +321,9 @@ class MainWindow(QMainWindow):
                 self.page.search()
             elif route.page == "playing" and route.value:
                 self.page.show_side(route.value)
+            elif route.page == "watch":
+                self._history[self._at] = route
+                self.page.show_episode(route.value)
             return
         self._history = [*self._history[: self._at + 1], route][-MAX_HISTORY:]
         self._at = len(self._history) - 1
@@ -300,6 +348,10 @@ class MainWindow(QMainWindow):
             page.refresh()  # it may have changed while it was out of sight
         elif route.page == "playing" and route.value:
             page.show_side(route.value)
+        elif route.page == "watch":
+            page.show_episode(route.value)
+        self.player_bar.setVisible(route.page != "watch")
+        self._show_queue(self.player_bar.queue.isChecked())
         self.middle.update()
         self._forget_old_pages()
         self.search_box.setText((route.value or "") if route.page == "search" else "")
@@ -320,6 +372,8 @@ class MainWindow(QMainWindow):
             "account": lambda: AccountPage(app, value),
             "settings": lambda: SettingsPage(app, self.updates),
             "playing": lambda: PlayingPage(app),
+            "podcasts": lambda: PodcastsPage(app),
+            "watch": lambda: WatchPage(app),
         }[route.page]()
 
     def _forget_old_pages(self) -> None:
@@ -361,6 +415,7 @@ class MainWindow(QMainWindow):
             ("Home", "home", Route("home")),
             ("Search", "search", Route("search")),
             ("Library", "library", Route("library")),
+            ("Podcasts", "podcast", Route("podcasts")),
             ("From your account", "", None),
             ("YouTube Music", "music", Route("account", Source.YOUTUBE_MUSIC)),
             ("YouTube", "video", Route("account", Source.YOUTUBE)),
@@ -371,6 +426,8 @@ class MainWindow(QMainWindow):
             *((p.name, "playlist", Route("playlist", p.id)) for p in lists),
         ]
         here = "search:" if self.route.page == "search" else self.route.key
+        here = "podcasts:" if self.route.page == "watch" else here
+        unwatched = self.app.podcasts.unwatched()
         scrolled = self.places.verticalScrollBar().value()
         self.places.blockSignals(True)
         self.places.clear()
@@ -382,6 +439,10 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.ItemDataRole.UserRole, route)
                 item.setData(Qt.ItemDataRole.UserRole + 1, glyph)
                 item.setToolTip(plain(text))
+                if route.page == "podcasts" and unwatched:
+                    item.setData(Qt.ItemDataRole.UserRole + 2, str(unwatched))
+                    words = f"{text}, {unwatched} to watch"
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, words)
             self.places.addItem(item)
             if route and route.key == here:
                 self.places.setCurrentItem(item)
@@ -451,7 +512,7 @@ class MainWindow(QMainWindow):
         self.toast.move(x, corner.y() - self.toast.height() - 14)
 
     def _show_queue(self, on: bool) -> None:
-        self.queue.setVisible(on)
+        self.queue.setVisible(on and self.route.page != "watch")
         self._place_queue()
 
     def _place_queue(self) -> None:
@@ -494,14 +555,37 @@ class MainWindow(QMainWindow):
             self.devices.hide_code()
         super().changeEvent(event)
 
+    def bring_up(self) -> None:
+        self.showNormal() if self.isMinimized() else self.show()
+        self.raise_()
+        self.activateWindow()
+        if self.route.page == "watch" and self.page.episode is None:
+            self.page.show_episode(self.route.value, play=False)  # closing had ended it
+
+    def quit(self) -> None:
+        self._quitting = True
+        self.close()
+
     def closeEvent(self, event) -> None:
         self.hide()
         app = self.app
+        if not self._quitting and self.background.stays:
+            event.ignore()
+            self.devices.hide_code()
+            if app.player.playing:
+                app.player.toggle()
+            self.background.explain()
+            return
+        self.background.stop()
+        if watch := self._pages.get("watch:"):
+            watch.stop()
+        app.podcasts.stop()
         self.updates.stop()
         app.player.stop()
         app.extras.stop()
         app.manager.stop()
         app.downloads.cancel_all()
+        app.imports.stop()
         app.service.stop()
         app.catalog.stop()
         app.account.stop()
@@ -509,7 +593,9 @@ class MainWindow(QMainWindow):
         app.tasks.wait()
         app.downloads.wait()
         app.extras.join()
+        app.podcasts.join()
         super().closeEvent(event)
+        self.closed.emit()
 
 
 class _Middle(QWidget):

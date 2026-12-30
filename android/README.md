@@ -20,7 +20,7 @@ parts are all on Maven Central.
 
 Java 17 or newer, and Python 3.11+ with the packages the PC's code needs for these tests:
 
-    pip install noiseprotocol==0.3.1 "cryptography>=43" ytmusicapi
+    pip install noiseprotocol==0.3.1 "cryptography>=43" ytmusicapi mutagen
     cd android && ./gradlew build        # Windows: gradlew build
 
 Set `TUNELINK_PYTHON` if `python3` isn't the right program. The build also fails on any call that
@@ -110,6 +110,8 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
 - The queue holds songs that aren't here yet. `SongDataSource` finds each one when the player opens it: on
   this phone, on a connected PC, or on YouTube. From there it plays while
   it arrives, into `PlayedSongs`, which keeps the last 15 and gives `Downloads` its copy when one is saved.
+- `Imports` copies chosen files into the library. `ChosenMusic.kt` reads them through Android's own file picker, so the app
+  needs no permission for storage.
 - `Updates` asks GitHub for the releases at most every 6 hours, and takes the highest finished version with a
   file `TuneLink-<version>.apk`. Android then checks that it is this app, newer and signed with the same key.
   From Android 12 on it installs without another question, once the person allowed TuneLink to install apps.

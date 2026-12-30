@@ -20,9 +20,12 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
+from tunelink.core.podcasts import State
 from tunelink.media.account import AccountError, SignInCancelled, firefox_available
-from tunelink.media.fetch import LEAST_CHOICE, MOST_CHOICE, STEP, risk_text
+from tunelink.media.fetch import LEAST_CHOICE, MOST_CHOICE, STEP, most_to_keep, risk_text
 from tunelink.media.played import KEEP
+from tunelink.media.podcasts import KEEP_DAYS
+from tunelink.media.video import HEIGHTS
 
 from .art import DISK_BYTES, NO_LIMIT
 from .cards import Switch, label
@@ -45,6 +48,7 @@ PICTURE_SPACE = (
     ("5 GB", 5 * 10**9),
     ("No limit", NO_LIMIT),
 )
+ROOMS = (10, 25, 50, 75, 100, 150, 200, 300, 500, 1000)  # GB
 LICENCES = Path(sys.prefix).parent / "licences"  # put there by packaging/build_windows.py
 
 
@@ -139,6 +143,7 @@ class SettingsPage(ScrollPage):
         self._themes()
         self._account_part()
         self._playback()
+        self._podcasts()
         self._devices()
         self._storage()
         about = self._part("About")
@@ -270,8 +275,8 @@ class SettingsPage(ScrollPage):
         self._account.addWidget(self.for_songs)
         text = (
             "YouTube refuses some songs without a sign-in. TuneLink then asks once more with your"
-            " account, for that song only, and never for many songs at once. When it's off, those"
-            " songs can't be played or downloaded."
+            " account, for that song only. The same goes for each song of an album or playlist."
+            " When it's off, those songs can't be played or downloaded."
         )
         self._account.addWidget(label(text, "muted", wrap=True))
         self._account.addWidget(label(RISK, "strong", wrap=True))
@@ -292,7 +297,8 @@ class SettingsPage(ScrollPage):
     def _show_most(self) -> None:
         most = self.app.service.fetcher.most
         self.most_text.setText(f"At most {most} songs an hour with your account")
-        self.most_risk.setText(risk_text(most))
+        keep = f"Downloads use at most {most_to_keep(most)} of them, so that songs still play."
+        self.most_risk.setText(f"{risk_text(most)} {keep}")
 
     def _set_most(self, value: int) -> None:
         most = round(value / STEP) * STEP
@@ -307,8 +313,9 @@ class SettingsPage(ScrollPage):
         self._account.addWidget(label("Better: gather music from public playlists", "strong"))
         text = (
             "Search for a playlist, or paste its link into the search box, then press Download all."
-            " TuneLink reads public playlists without your account, and never uses it for many"
-            " songs at once. Your own playlist works too once it is public or unlisted on YouTube."
+            " TuneLink reads public playlists without your account, and uses it only for the songs"
+            " that YouTube wants a sign-in for. Your own playlist works too once it is public or"
+            " unlisted on YouTube."
         )
         self._account.addWidget(label(text, "muted", wrap=True))
         find = Button("Find a public playlist", lambda: self.app.open("search"))
@@ -392,6 +399,18 @@ class SettingsPage(ScrollPage):
         )
         part.addWidget(label(text, "muted", wrap=True))
 
+        self.fills = Switch("Play a saved song while the first one loads")
+        self.fills.setChecked(self.app.player.fills)
+        self.fills.toggled.connect(self._set_fills)
+        part.addSpacing(6)
+        part.addWidget(self.fills)
+        text = (
+            "A song from YouTube can take up to 40 seconds to start. If nothing plays meanwhile,"
+            " a song you saved does, more likely one with a high score. A song that already plays"
+            " always goes on until the one you picked can start."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+
         self.lrclib = Switch("Also look for lyrics on LRCLIB")
         self.lrclib.setChecked(self.app.extras.uses_lrclib)
         self.lrclib.toggled.connect(self.app.extras.set_lrclib)
@@ -408,6 +427,88 @@ class SettingsPage(ScrollPage):
         self.app.player.fetches = on
         self.app.store.set_setting("fetch", on)
         self.app.player.queue_changed.emit()
+
+    def _podcasts(self) -> None:
+        part = self._part("Podcasts")
+        desk, now = self.app.podcasts, self.app.podcasts.engine.settings
+        background = self.app.background
+        self.background = Switch("Keep looking when the window is closed")
+        self.background.setChecked(background.wanted)
+        self.background.toggled.connect(background.set_wanted)
+        part.addWidget(self.background)
+        text = (
+            "While you follow channels, TuneLink then starts with Windows and stays beside the"
+            " clock. It looks for new episodes about every 30 minutes."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+        self.leave_out = Switch("Leave out Shorts and videos under 10 minutes")
+        self.leave_out.setChecked(now.leave_out_short)
+        self.leave_out.toggled.connect(lambda on: desk.set(leave_out_short=on))
+        part.addWidget(self.leave_out)
+
+        row = QHBoxLayout()
+        self.quality = Choice()
+        for height in HEIGHTS:
+            self.quality.addItem(f"{height}p", height)
+        self.quality.setCurrentIndex(self.quality.findData(now.height))
+        self.quality.setAccessibleName("Quality of episodes")
+        self.quality.currentIndexChanged.connect(
+            lambda: desk.set(height=self.quality.currentData())
+        )
+        row.addWidget(label("Quality, if the episode has it"), 1)
+        row.addWidget(self.quality)
+        part.addLayout(row)
+
+        self.keep_text = label("", wrap=True)
+        self.keep_days = _Slider("Days that watched episodes stay")
+        self.keep_days.setRange(*KEEP_DAYS)
+        self.keep_days.setValue(now.keep_days)
+        self.keep_days.valueChanged.connect(self._set_keep_days)
+        self.room_text = label("", wrap=True)
+        self.room = _Slider("Room for episodes in gigabytes")
+        self.room.setRange(0, len(ROOMS) - 1)
+        self.room.setValue(min(range(len(ROOMS)), key=lambda n: abs(ROOMS[n] - now.room_gb)))
+        self.room.valueChanged.connect(self._set_room)
+        for slider in (self.keep_days, self.room):
+            slider.setPageStep(1)
+            slider.setMaximumWidth(420)
+        part.addWidget(self.keep_text)
+        part.addWidget(self.keep_days)
+        text = "An episode counts as watched at 90%. What you haven't watched is never deleted."
+        part.addWidget(label(text, "muted", wrap=True))
+        part.addWidget(self.room_text)
+        part.addWidget(self.room)
+        text = (
+            "When it is full, TuneLink stops downloading and tells you. Episodes never use your"
+            " YouTube account by themselves."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+        self._episodes = self._line(part, Button("Open folder", self._open_episodes))
+        self._show_podcasts()
+
+    def _set_keep_days(self, days: int) -> None:
+        self.app.podcasts.set(keep_days=days)
+        self._show_podcasts()
+
+    def _set_room(self, n: int) -> None:
+        self.app.podcasts.set(room_gb=ROOMS[n])
+        self._show_podcasts()
+
+    def _show_podcasts(self) -> None:
+        engine = self.app.podcasts.engine
+        self.keep_text.setText(f"Watched episodes stay for {engine.settings.keep_days} days")
+        self.room_text.setText(f"Episodes may take {engine.settings.room_gb} GB")
+        here = sum(e.state is State.HERE for e in engine.store.episodes())
+        many = "1 episode" if here == 1 else f"{here} episodes"
+        self._episodes.setText(f"{many} downloaded, {size_text(engine.store.used())}")
+
+    def _open_episodes(self) -> None:
+        folder = self.app.podcasts.engine.folder
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def _set_fills(self, on: bool) -> None:
+        self.app.player.fills = on
+        self.app.store.set_setting("fill_waits", on)
 
     def _devices(self) -> None:
         part = self._part("Devices")
@@ -470,6 +571,7 @@ class SettingsPage(ScrollPage):
         return text
 
     def _show_sizes(self) -> None:
+        self._show_podcasts()
         files = self.app.store.files()
         total = size_text(sum(f.size for f in files))
         self._music.setText(f"{songs(len(files))} downloaded, {total}")

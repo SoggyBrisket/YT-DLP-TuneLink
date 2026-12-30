@@ -1,7 +1,11 @@
 package tunelink.ui.watch
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -13,7 +17,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,20 +33,30 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -56,7 +69,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import tunelink.play.Repeat
 import tunelink.ui.Icons
 import tunelink.ui.LOOKS
@@ -82,10 +97,16 @@ const val LYRICS = 1
 const val MORE = 2
 const val PAGES = 3
 
-/** The whole watch app. [size] is the screen in pixels, [turned] counts up with every turn of the crown. */
+/**
+ * The whole watch app. [size] is the screen in pixels, [turned] counts up with every turn of the crown, and
+ * [decode] opens a JPEG.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun WatchRoot(remote: Remote, updates: Updates?, version: String, pager: PagerState, size: IntSize, turned: Int) {
+fun WatchRoot(
+    remote: Remote, updates: Updates?, version: String, pager: PagerState, size: IntSize, turned: Int,
+    decode: (ByteArray) -> ImageBitmap?,
+) {
     val view by remote.state.collectAsState()
     // A watch is always dark. A light theme on the phone is Midnight here.
     val look = LOOKS.find { it.id == view.now?.theme && it.isDark } ?: LOOKS.first()
@@ -99,14 +120,15 @@ fun WatchRoot(remote: Remote, updates: Updates?, version: String, pager: PagerSt
                 if (now == null || view.reach == Reach.NO_PHONE || view.reach == Reach.NO_ANSWER) {
                     Notice(view.reach, updates, version)
                 } else {
+                    val behind = view.cover?.let { backdrop(it, decode) }
+                    Behind(behind, pager.currentPage)
                     HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
                         when (page) {
-                            PLAYER -> PlayerPage(remote, now)
+                            PLAYER -> PlayerPage(remote, now, if (behind == null) look.muted else lerp(look.muted, look.text, 0.85f))
                             LYRICS -> LyricsPage(remote, view)
                             else -> MorePage(remote, now, updates, version)
                         }
                     }
-                    if (pager.currentPage != PLAYER) Fades(top)
                     if (pager.currentPage != MORE) Ring(remote, now)
                     Dots(pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = 9.dp))
                     Volume(now, turned)
@@ -133,14 +155,14 @@ private fun Press(
 ) { Icon(icon, null, Modifier.size(picture), front) }
 
 @Composable
-private fun PlayerPage(remote: Remote, now: Now) = Box(Modifier.fillMaxSize()) {
+private fun PlayerPage(remote: Remote, now: Now, second: Color) = Box(Modifier.fillMaxSize()) {
     val song = now.song
     Column(
         Modifier.align(Alignment.TopCenter).padding(top = 29.dp).width(156.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Words(song?.title ?: "Nothing is playing", 16, 600)
-        Words(if (song == null) "Play starts smart shuffle" else song.artist, 13, color = look.muted)
+        Words(if (song == null) "Play starts smart shuffle" else song.artist, 13, color = second)
     }
     Row(Modifier.align(Alignment.TopCenter).padding(top = 75.dp), Arrangement.spacedBy(13.dp), Alignment.CenterVertically) {
         Press(Icons.Previous, "Previous", remote::previous, picture = 26.dp)
@@ -150,11 +172,11 @@ private fun PlayerPage(remote: Remote, now: Now) = Box(Modifier.fillMaxSize()) {
         )
         Press(Icons.Next, "Next", remote::next, picture = 26.dp)
     }
-    if (song != null) Votes(remote, song, Modifier.align(Alignment.TopCenter).padding(top = 142.dp))
+    if (song != null) Votes(remote, song, second, Modifier.align(Alignment.TopCenter).padding(top = 142.dp))
 }
 
 @Composable
-private fun Votes(remote: Remote, song: Song, modifier: Modifier) =
+private fun Votes(remote: Remote, song: Song, second: Color, modifier: Modifier) =
     Row(modifier.width(156.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         if (song.isUnsaved) {
             Row(
@@ -169,7 +191,7 @@ private fun Votes(remote: Remote, song: Song, modifier: Modifier) =
             Press(Icons.Dislike, "Dislike", remote::dislike, picture = 22.dp, back = look.raised)
             Words(
                 signed(song.score), 18, 700,
-                if (song.score > 0) look.accent else if (song.score == 0) look.muted else look.text,
+                if (song.score > 0) look.accent else if (song.score == 0) second else look.text,
             )
         }
         Press(Icons.Like, "Like", remote::like, picture = 22.dp, back = look.raised)
@@ -202,7 +224,7 @@ private fun LyricsPage(remote: Remote, view: RemoteView) {
         }
     }
     Follow(list, sung)
-    LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(horizontal = 26.dp, vertical = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    LazyColumn(Modifier.fillMaxSize().softEdges(), list, PaddingValues(horizontal = 26.dp, vertical = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         itemsIndexed(lines) { i, line ->
             val start = line.startMs
             val isSung = i == sung
@@ -238,7 +260,7 @@ private fun Follow(list: LazyListState, sung: Int) {
 
 @Composable
 private fun MorePage(remote: Remote, now: Now, updates: Updates?, version: String) = LazyColumn(
-    Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 37.dp),
+    Modifier.fillMaxSize().softEdges(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 37.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
     item { Line(Icons.Shuffle, "Smart shuffle", if (now.isSmart) "On" else "Off", now.isSmart, remote::toggleSmart) }
@@ -298,15 +320,66 @@ private fun Notice(reach: Reach, updates: Updates?, version: String) = LazyColum
             16, 600, lines = 3,
         )
     }
-    if (reach == Reach.NO_ANSWER) item { Words("Open or update it there. This goes on by itself.", 13, color = look.muted, lines = 4) }
+    val help = when (reach) {
+        Reach.NO_PHONE -> "Switch Bluetooth on there and keep it close."
+        Reach.NO_ANSWER -> "The phone is connected. Open TuneLink there, then Devices: it says what it hears from this watch."
+        else -> null
+    }
+    if (help != null) item { Words(help, 13, color = look.muted, lines = 6) }
     if (reach != Reach.LOOKING) item { UpdateLine(updates, version) }
 }
 
 /** Long pages go under the edge softly, so that the ring and the dots stay readable. */
+private fun Modifier.softEdges() = graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
+    drawContent()
+    drawRect(
+        Brush.verticalGradient(
+            0f to Color.Transparent, 34.dp.toPx() / size.height to Color.Black,
+            1 - 44.dp.toPx() / size.height to Color.Black, 1 - 18.dp.toPx() / size.height to Color.Transparent,
+        ),
+        blendMode = BlendMode.DstIn,
+    )
+}
+
+/** A cover, and how light its lightest part is, from 0 to 1. */
+private class Backdrop(val picture: ImageBitmap, val lightest: Float)
+
 @Composable
-private fun Fades(top: Color) = Column(Modifier.fillMaxSize(), Arrangement.SpaceBetween) {
-    Box(Modifier.fillMaxWidth().height(34.dp).background(Brush.verticalGradient(listOf(top, top.copy(alpha = 0f)))))
-    Box(Modifier.fillMaxWidth().height(44.dp).background(Brush.verticalGradient(0f to look.background.copy(alpha = 0f), 0.6f to look.background)))
+private fun backdrop(jpeg: ByteArray, decode: (ByteArray) -> ImageBitmap?): Backdrop? = key(jpeg) {
+    produceState<Backdrop?>(null) {
+        value = withContext(Dispatchers.Default) { decode(jpeg)?.let { Backdrop(it, lightest(it)) } }
+    }.value
+}
+
+/** Of the averages of 12 by 12 fields: a few light dots don't make text unreadable. */
+private fun lightest(picture: ImageBitmap): Float {
+    val pixels = picture.toPixelMap()
+    val (sums, counts) = FloatArray(144) to IntArray(144)
+    for (y in 0 until pixels.height step 3) for (x in 0 until pixels.width step 3) {
+        val field = y * 12 / pixels.height * 12 + x * 12 / pixels.width
+        sums[field] += lightness(pixels[x, y])
+        counts[field]++
+    }
+    return sums.indices.maxOf { if (counts[it] == 0) 0f else sums[it] / counts[it] }
+}
+
+private fun lightness(color: Color) = 0.21f * color.red + 0.72f * color.green + 0.07f * color.blue
+
+/** Black over a cover, so much that nothing under the text is lighter than [most]. */
+private fun veil(lightest: Float, most: Float) = Color.Black.copy(alpha = (1 - most / lightest.coerceAtLeast(0.01f)).coerceIn(0.2f, 1f))
+
+/** The song's cover, darker where the score is and on the pages with more to read. */
+@Composable
+private fun Behind(cover: Backdrop?, page: Int) {
+    val most by animateFloatAsState(if (page == PLAYER) 0.38f else 0.17f)
+    val low by animateFloatAsState(if (page == PLAYER) 0.22f else 0.17f)
+    Crossfade(cover, animationSpec = tween(400)) {
+        if (it == null) return@Crossfade
+        Image(it.picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(Brush.verticalGradient(0.45f to veil(it.lightest, most), 0.65f to veil(it.lightest, low)))
+        }
+    }
 }
 
 @Composable

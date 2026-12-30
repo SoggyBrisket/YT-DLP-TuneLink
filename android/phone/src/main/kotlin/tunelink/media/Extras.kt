@@ -182,7 +182,7 @@ class Extras(
         val haveLyrics = store.songsWithLyrics()
         val here = store.files().mapTo(HashSet()) { it.trackId }
         val now = System.nanoTime()
-        val wanted = (only ?: store.tracks().filter { (failed[it.id] ?: now) <= now }).filter { it.videoId != null }.map { t ->
+        val wanted = (only ?: store.tracks().filter { (failed[it.id] ?: now) <= now }).filter(::canLookUp).map { t ->
             val what = buildSet {
                 if (t.album == null || t.year == null) add(DETAILS)
                 if (t.id !in haveCover) add(COVER)
@@ -192,6 +192,9 @@ class Extras(
         }
         ArrayDeque(wanted.filter { it.what.isNotEmpty() }.sortedBy { it.track.id !in here })
     }
+
+    /** A file without an artist could be anything. */
+    private fun canLookUp(track: Track) = track.videoId != null || track.artists.isNotEmpty()
 
     /** False: try again some time. */
     private suspend fun fetch(wanted: Wanted): Boolean {

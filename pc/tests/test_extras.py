@@ -441,3 +441,50 @@ def test_0_1_0_is_never_asked(pair):
     phone.session._send = sent.append
     assert phone.session.sync_extras() == (0, False)
     assert sent == []
+
+
+# --- songs that came from files -----------------------------------------------------
+
+FILE = Track("file:" + "0" * 64, "Song", ("Ann",), None, 60_000)
+
+
+class Searching(Music):
+    results = [
+        {"videoId": "liveliveliv", "title": "Song", "artists": [{"name": "Ann"}],
+         "duration_seconds": 200},
+        {"videoId": SONG.video_id, "title": "Song", "artists": [{"name": "Ann"}],
+         "duration_seconds": 61},
+    ]  # fmt: skip
+
+    def search(self, words, filter, limit):
+        self.words = words
+        if isinstance(self.results, Exception):
+            raise self.results
+        return self.results
+
+
+def test_a_file_is_looked_up_by_its_title_and_artist():
+    music = Searching()
+    found = Finder(music, Web({BIG_ART: Answer(200, JPEG)})).find(FILE, {DETAILS, COVER})
+    assert music.words == "Song Ann"
+    assert (found.track.id, found.track.album, found.track.year) == (FILE.id, "LP", 1999)
+    assert found.cover == JPEG and found.looked == {DETAILS, COVER}
+
+
+def test_a_file_that_youtube_music_lacks_still_gets_lyrics():
+    music = Searching()
+    music.results = music.results[:1]  # only a live version
+    web = lrclib(syncedLyrics=None, plainLyrics="La")
+    found = Finder(music, web).find(FILE)
+    assert (found.cover, found.lyrics.text, found.looked) == (None, "La", ALL)
+    assert [url for url, _ in web.asked] == ["https://lrclib.net/api/get"]
+    music.results = ConnectionError()
+    assert COVER not in Finder(music, Web()).find(FILE).looked  # tried again later
+
+
+def test_a_file_without_an_artist_is_not_looked_up(tmp_path):
+    store = Store(tmp_path / "library.db")
+    extras = Extras(store, CoverFolder(tmp_path / "covers", store), Finder(Music(), Web()))
+    assert extras.needs(Track(FILE.id, "Track 1")) == set()
+    assert extras.needs(FILE) == ALL
+    store.close()

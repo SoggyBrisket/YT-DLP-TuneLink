@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
@@ -23,20 +24,27 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import tunelink.App
 import tunelink.core.Track
 import tunelink.media.MediaFailed
 import tunelink.media.Refused
+import tunelink.play.Deck
+import tunelink.play.Entry
+import tunelink.play.Origin
 import tunelink.play.Place
+import tunelink.play.Plan
 import tunelink.play.Player
 import tunelink.play.PlayerState
 import tunelink.play.Repeat
+import tunelink.play.Waiting
 
 /** Plays through ExoPlayer. [PlaybackService] shows the same player to the rest of Android. */
 @OptIn(UnstableApi::class)
@@ -48,6 +56,10 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
 
     private var service: ListenableFuture<MediaController>? = null
     private var drawing: Job? = null
+
+    /** Gets the second song ready while the first one plays. */
+    private var ahead: Job? = null
+    private var aheadFor: Pair<Entry, Entry>? = null
 
     /** How many songs in a row the queue had to pass. */
     private var failures = 0
@@ -76,68 +88,68 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
 
     override val positionMs: Long get() = exo.currentPosition
 
+    /** What the session shows to Android. Next and Previous of headphones and the notification wait as in the app. */
+    val forAndroid: MediaPlayer by lazy {
+        object : ForwardingPlayer(exo) {
+            override fun seekToNext() = this@AndroidPlayer.next()
+            override fun seekToNextMediaItem() = this@AndroidPlayer.next()
+            override fun seekToPrevious() = this@AndroidPlayer.previous()
+            override fun seekToPreviousMediaItem() = this@AndroidPlayer.previous()
+        }
+    }
+
     override fun play(tracks: List<Track>, index: Int, place: Place) {
         val chosen = tracks.getOrNull(index) ?: return
-        endSmart()
+        drawing?.cancel()
         val inTurn = app.settings.downloadInTurn.state.value
         val list = tracks.filterIndexed { i, t -> i == index || inTurn && t.videoId != null || app.isReady(t.id) }
-        now.update { it.copy(place = place) }
-        begin(list, list.indexOfFirst { it === chosen })
+        waiting.pick(Plan(list.map { Entry(it) }, list.indexOfFirst { it === chosen }, place, isChosen = true))
     }
 
     override fun playSmart(place: Place) {
-        endSmart()
+        drawing?.cancel()
         drawing = scope.launch(Dispatchers.Main) {
             val first = withContext(Dispatchers.IO) { app.dealer.start(place) }
-            if (first == null) {
-                app.say("Nothing in ${place.name} can be played right now.")
-            } else {
-                now.update { it.copy(place = place, isSmart = true) }
-                begin(listOf(first), 0)
-            }
+            if (first == null) app.say("Nothing in ${place.name} can be played right now.")
+            else waiting.pick(Plan(listOf(Entry(first)), 0, place, isSmart = true))
         }
     }
 
     override fun toggleSmart() {
-        if (now.value.isSmart) return endSmart()
-        app.dealer.goOn(now.value.place)
-        now.update { it.copy(isSmart = true) }
+        val isSmart = !now.value.isSmart
+        now.update { it.copy(isSmart = isSmart) }
+        waiting.setSmart(isSmart)
+        aimDealer()
+        if (!isSmart) return drawing?.cancel() ?: Unit
+        if (waiting.isFilling) return
         // What the person queued by hand still comes first.
-        val from = exo.currentMediaItemIndex + 1 + queuedAfterThis()
+        val from = exo.currentMediaItemIndex + 1 +
+            deck.entries.drop(exo.currentMediaItemIndex + 1).takeWhile { it.origin == Origin.QUEUED }.size
         if (from < exo.mediaItemCount) exo.removeMediaItems(from, exo.mediaItemCount)
         drawNext()
     }
 
-    private fun begin(tracks: List<Track>, index: Int) {
-        if (tracks.isEmpty()) return
-        failures = 0
-        chosen = if (now.value.isSmart) null else tracks[index].id
-        now.update { it.copy(problem = null) }
-        connectService()
-        exo.setMediaItems(tracks.map { item(it) }, index, 0)
-        exo.prepare()
-        exo.play()
-    }
-
-    private fun endSmart() {
-        drawing?.cancel()
-        app.dealer.stop()
-        now.update { it.copy(isSmart = false) }
+    /** Smart shuffle draws for the queue that comes, or else for the one that plays. */
+    private fun aimDealer() {
+        val coming = waiting.plan
+        if (coming?.isSmart ?: now.value.isSmart) app.dealer.goOn(coming?.place ?: now.value.place) else app.dealer.stop()
     }
 
     /** Keeps one drawn song after the playing one, so that there is no gap. */
     private fun drawNext(again: Boolean = false) {
-        if (!now.value.isSmart) return
+        if (!now.value.isSmart || waiting.isOn) return
         drawing?.cancel()
         drawing = scope.launch(Dispatchers.Main) {
             val hasNext = exo.currentMediaItemIndex < exo.mediaItemCount - 1
             if (hasNext && !again) return@launch
-            val next = withContext(Dispatchers.IO) { app.dealer.next() }
+            val playing = exo.currentMediaItem?.mediaId
+            val next = withContext(Dispatchers.IO) { app.dealer.next(after = playing) }
+            if (waiting.isOn) return@launch
             val last = exo.mediaItemCount - 1
             // Only the drawn song is replaced, not what the person queued before it.
-            if (again && exo.currentMediaItemIndex < last && exo.getMediaItemAt(last).origin == Origin.DRAWN) exo.removeMediaItem(last)
+            if (again && exo.currentMediaItemIndex < last && exo.getMediaItemAt(last).entry.origin == Origin.DRAWN) exo.removeMediaItem(last)
             if (next != null && exo.currentMediaItemIndex == exo.mediaItemCount - 1) {
-                exo.addMediaItem(item(next, Origin.DRAWN))
+                exo.addMediaItem(item(Entry(next, Origin.DRAWN)))
                 if (exo.playbackState == MediaPlayer.STATE_ENDED) exo.seekToNextMediaItem()
             }
         }
@@ -147,28 +159,19 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         scope.launch(Dispatchers.Main) { drawNext(again = true) }
     }
 
-    override fun playNext(track: Track) = insert(track, exo.currentMediaItemIndex + 1)
+    override fun playNext(track: Track) = insert(track, last = false)
 
-    override fun addToQueue(track: Track) = insert(track, exo.currentMediaItemIndex + 1 + queuedAfterThis())
+    override fun addToQueue(track: Track) = insert(track, last = true)
 
-    private fun insert(track: Track, at: Int) {
-        if (exo.mediaItemCount == 0) return play(listOf(track), 0, Place.LIBRARY)
-        exo.addMediaItem(at, item(track, Origin.QUEUED))
+    private fun insert(track: Track, last: Boolean) {
+        if (exo.mediaItemCount == 0) play(listOf(track), 0, Place.LIBRARY) else waiting.add(track, last)
     }
 
-    /** Songs added by hand go first, then the list goes on where it was. */
-    private fun queuedAfterThis() = (exo.currentMediaItemIndex + 1 until exo.mediaItemCount)
-        .takeWhile { exo.getMediaItemAt(it).origin == Origin.QUEUED }.size
+    override fun jumpTo(index: Int) = waiting.jumpTo(index)
 
-    override fun jumpTo(index: Int) {
-        failures = 0
-        chosen = exo.getMediaItemAt(index).mediaId
-        exo.seekToDefaultPosition(index)
-        exo.prepare()
-        exo.play()
-    }
+    override fun removeAt(index: Int) = waiting.removeAt(index)
 
-    override fun removeAt(index: Int) = exo.removeMediaItem(index)
+    override fun stopWaiting() = waiting.cancel()
 
     override fun toggle() {
         if (exo.playWhenReady && exo.playbackState != MediaPlayer.STATE_ENDED) return exo.pause()
@@ -178,9 +181,16 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         exo.play()
     }
 
-    override fun next() = exo.seekToNextMediaItem()
+    override fun next() = waiting.next(repeats = exo.repeatMode == MediaPlayer.REPEAT_MODE_ALL)
 
-    override fun previous() = exo.seekToPrevious()
+    override fun previous() {
+        val before = exo.previousMediaItemIndex
+        when {
+            waiting.isOn -> waiting.previous()
+            before == C.INDEX_UNSET || exo.currentPosition > exo.maxSeekToPreviousPosition -> exo.seekToPrevious()
+            else -> waiting.jumpTo(before, play = exo.playWhenReady)
+        }
+    }
 
     override fun seekTo(positionMs: Long) = exo.seekTo(positionMs)
 
@@ -207,7 +217,8 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
 
     fun trackOf(item: MediaItem?): Track? = item?.mediaId?.let(tracks::get)
 
-    private fun item(track: Track, origin: Origin = Origin.LIST): MediaItem {
+    private fun item(entry: Entry): MediaItem {
+        val track = entry.track
         tracks[track.id] = track
         val about = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -219,7 +230,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         return MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(Uri.Builder().scheme("tunelink").authority("song").appendPath(track.id).build())
-            .setTag(origin)
+            .setTag(entry)
             .setMediaMetadata(about)
             .build()
     }
@@ -230,9 +241,104 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
             if (loadErrorInfo.exception is MediaFailed) C.TIME_UNSET else super.getRetryDelayMsFor(loadErrorInfo)
     }
 
-    private enum class Origin { LIST, QUEUED, DRAWN }
+    private val MediaItem.entry: Entry get() = localConfiguration!!.tag as Entry
 
-    private val MediaItem.origin: Origin? get() = localConfiguration?.tag as? Origin
+    private val deck = object : Deck {
+        override val entries get() = List(exo.mediaItemCount) { exo.getMediaItemAt(it).entry }
+        override val index get() = exo.currentMediaItemIndex
+        override val current get() = exo.currentMediaItem?.entry
+        override val isSounding get() = exo.isPlaying
+        override val isOn get() = exo.playWhenReady
+        override var stopsAfterThis
+            get() = exo.pauseAtEndOfMediaItems
+            set(value) {
+                exo.pauseAtEndOfMediaItems = value
+            }
+
+        override fun start(plan: Plan, play: Boolean) {
+            connectService()
+            exo.setMediaItems(plan.entries.map(::item), plan.index, 0)
+            exo.prepare()
+            exo.playWhenReady = play
+        }
+
+        override fun jump(index: Int, play: Boolean) {
+            connectService()
+            exo.seekToDefaultPosition(index)
+            exo.prepare()
+            exo.playWhenReady = play
+        }
+
+        override fun follow(entries: List<Entry>) {
+            exo.removeMediaItems(index + 1, exo.mediaItemCount)
+            exo.addMediaItems(entries.map(::item))
+        }
+
+        override fun add(index: Int, entry: Entry) = exo.addMediaItem(index, item(entry))
+        override fun remove(index: Int) = exo.removeMediaItem(index)
+
+        override fun rest() {
+            exo.pause()
+            exo.stop()
+        }
+    }
+
+    private val waiting: Waiting = Waiting(CoroutineScope(scope.coroutineContext + Dispatchers.Main), deck, object : Waiting.Outside {
+        override fun canStart(track: Track) = app.canStart(track.id)
+        override suspend fun prepare(track: Track) = runInterruptible(Dispatchers.IO) { app.songs.prepare(track) }
+        override fun goesFirst(track: Track?) = tellWhatIsWanted()
+        override fun heldSeconds(track: Track) = app.played.heldSeconds(track.id)
+        override suspend fun filler(before: Track) = withContext(Dispatchers.IO) { app.filler(before) }
+        override suspend fun draw() = withContext(Dispatchers.IO) { app.dealer.next() }
+        override fun say(text: String) = app.say(text)
+
+        override fun current() = deck.entries.let { all ->
+            Plan(all, deck.index, now.value.place, now.value.isSmart, all.isNotEmpty() && all[deck.index].track.id == chosen)
+        }
+
+        override fun enters(plan: Plan) {
+            drawing?.cancel()
+            failures = 0
+            chosen = if (plan.isChosen) plan.track.id else null
+            now.update { it.copy(place = plan.place, isSmart = plan.isSmart, problem = null) }
+        }
+
+        override fun changed() {
+            now.update { it.copy(coming = waiting.coming) }
+            aimDealer()
+            drawNext()
+            getNextReady()
+        }
+    })
+
+    /** Whatever else is still on its way for playing is stopped. */
+    private fun tellWhatIsWanted() {
+        val coming = waiting.plan?.track?.id
+        val next = exo.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let(exo::getMediaItemAt)?.mediaId
+        app.played.only(setOfNotNull(exo.currentMediaItem?.mediaId, coming ?: next), first = coming)
+    }
+
+    /**
+     * Gets the next song once this one is all here. ExoPlayer itself would do so only near its end. After a song
+     * from a search it waits until this one has played for a while.
+     */
+    private fun getNextReady() {
+        val item = exo.currentMediaItem?.takeIf { now.value.coming == null && exo.repeatMode != MediaPlayer.REPEAT_MODE_ONE }
+        val next = item?.let { exo.nextMediaItemIndex }?.takeIf { it != C.INDEX_UNSET }?.let { exo.getMediaItemAt(it).entry }
+        val pair = if (item != null && next != null) item.entry to next else null
+        if (pair == aheadFor) return
+        aheadFor = pair
+        ahead?.cancel()
+        val (current, following) = pair ?: return
+        if (following.track.videoId == null) return
+        ahead = scope.launch(Dispatchers.Main) {
+            while (!exo.isPlaying || !app.isReady(current.track.id) || now.value.place.isSearch && !hasPlayedAWhile()) delay(500)
+            if (!app.canStart(following.track.id)) app.played.get(following.track)
+        }
+    }
+
+    private fun hasPlayedAWhile() =
+        exo.currentPosition >= if (exo.duration == C.TIME_UNSET) AHEAD_AFTER else minOf(AHEAD_AFTER, exo.duration / 2)
 
     private inner class Listener : MediaPlayer.Listener {
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
@@ -241,15 +347,33 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
             // Repeating one song is not a new choice, and neither is a change of the list around it.
             if (reason == MediaPlayer.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
             scope.launch(Dispatchers.Main) {
-                withContext(Dispatchers.IO) { app.dealer.played(id) }
+                if (item.entry.origin != Origin.FILLER) withContext(Dispatchers.IO) { app.dealer.played(id) }
                 drawNext()
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (reason != MediaPlayer.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                waiting.turned(playWhenReady, reason == MediaPlayer.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            } else if (waiting.isOn) {
+                waiting.ended()
+            } else {
+                exo.play() // the wait ended just before the song did
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == MediaPlayer.STATE_ENDED) waiting.ended()
         }
 
         override fun onPlayerError(error: PlaybackException) {
             val reason = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<MediaFailed>().firstOrNull()
             val title = trackOf(exo.currentMediaItem)?.title.orEmpty()
             val why = reason?.message ?: "it couldn't be played."
+            if (waiting.isOn) {
+                app.say("Couldn't play “$title”: $why")
+                return waiting.ended()
+            }
             now.update { it.copy(problem = why) }
             if (reason is Refused || exo.currentMediaItem?.mediaId == chosen) { // the next would be refused too
                 app.say("Couldn't get “$title”: $why")
@@ -268,9 +392,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         override fun onEvents(player: MediaPlayer, events: MediaPlayer.Events) {
             if (player.isPlaying) failures = 0
             if (player.mediaItemCount == 0 && now.value.queue.isEmpty()) return
-            // Whatever else is still on its way for playing is stopped.
-            val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let(player::getMediaItemAt)
-            app.played.only(setOfNotNull(player.currentMediaItem?.mediaId, next?.mediaId))
+            tellWhatIsWanted()
             val changed = events.contains(MediaPlayer.EVENT_TIMELINE_CHANGED)
             now.update { old ->
                 old.copy(
@@ -293,10 +415,13 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
                     problem = if (player.isPlaying) null else old.problem,
                 )
             }
+            waiting.loads(now.value.isWaiting)
+            getNextReady()
         }
     }
 
     private companion object {
         const val MAX_FAILURES = 3
+        const val AHEAD_AFTER = 20_000L
     }
 }

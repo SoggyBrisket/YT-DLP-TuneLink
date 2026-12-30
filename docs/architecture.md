@@ -22,7 +22,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
 
     core/   model.py  shared types        store.py  library, playlists, merging
             score.py  song scores, smart shuffle
-            secrets.py  encrypted files
+            secrets.py  encrypted files          podcasts.py  channels and episodes, in their own file
     media/  service.py  search, download  ytdlp.py  runs yt-dlp
             pages.py  albums, artists, playlists
             account.py  the person's own pages     feed.py  lists with their sign-in
@@ -31,7 +31,10 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             saved_pages.py  the last account pages
             finder.py  looks up covers, details, lyrics    extras.py  does so for the whole library
             played.py  songs that play while they arrive, and the last 15
+            incoming.py  music files that the person already has
             covers.py  saved pictures               tags.py  writes them into new m4a files
+            channels.py  what a channel has published    video.py  gets one episode
+            podcasts.py  looks, downloads, and clears what was watched
     link/   stream.py  what Bluetooth must provide   secure.py  encrypted channel
             pairing.py  QR code                      session.py  sync, copy, stream
             keys.py  this device's key               manager.py  links to all paired devices
@@ -41,9 +44,36 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
     ui/     window.py  sidebar, history, messages    controller.py  what a person can do with songs
             pages.py, settings.py, devices.py        player.py  queue, shuffle, repeat
             theme.py, icons.py, art.py  the look     devices_stream.py  plays from a device
+            podcasts.py, watch.py, podcast_desk.py  episodes    background.py  without the window
+            playerbar.py  the player at the bottom   waiting.py  the line about the song that comes
 
 `link/stream.py` defines `ByteStream`: read exactly n bytes, write, set a timeout, close.
 Everything above it is finished and does not know what carries the bytes.
+
+## Podcasts
+
+Only on the PC so far. Channels and episodes are in `podcasts.db`, beside the library and not in it: they don't
+sync, and TuneLink before 0.7 refuses a sync with a kind of record it doesn't know. The videos are in `podcasts`.
+
+- **Looking.** About every 30 minutes, each channel's feed (`feeds/videos.xml`): one small request, without
+  yt-dlp. It holds the 15 newest and fails for hours on some days. So the channel's pages stand in when it has
+  failed for 3 hours, at most every 6 hours, and when more came than the feed holds.
+- **What is downloaded** is what appeared after the channel was added. Everything else is listed under Older
+  episodes. Shorts and videos under 10 minutes are left out, unless Settings says otherwise.
+- **Downloading.** One at a time, as a guest. `yt-dlp -J` looks, `video.choose` picks the sharpest picture up to the
+  chosen height (H.264 first, which most PCs decode in hardware) and the original language, and yt-dlp downloads
+  with `--load-info-json`, so YouTube is asked once. PyAV puts picture and sound into one MP4 without
+  re-encoding. A refusal stops all of it for an hour, also one that a song got.
+- **Together with songs.** New episodes don't start while the song queue asks YouTube for one song after the
+  other; they do while it is paused. An episode that the person asked for doesn't wait, and one that is
+  already coming goes on, since YouTube counts the questions and not the bytes.
+- **The account** is used for one episode, when its button is pressed. Never by itself.
+- **Clearing.** Only an episode that counts as watched (90%, or marked by hand), isn't kept, and isn't open is
+  deleted, after the chosen days. When the room is used up, downloads wait and a message says so. Nothing
+  unwatched is deleted to make room. After the number of days was changed, nothing is deleted for a day.
+- **Without the window.** With at least one channel, closing the window leaves an icon beside the clock, and an
+  installed TuneLink starts with Windows (`--hidden`; the entry in the Run key is removed by uninstalling).
+  Settings can switch that off. `OneInstance` makes a second start show the first.
 
 ## The Windows package
 
@@ -83,7 +113,10 @@ done to look like another program.
 
 YouTube refuses a song's sound until the ads before it would be over or could be skipped: about 5 seconds for one,
 up to 40 for two in a row. yt-dlp reads that time from YouTube's answer and waits. Getting around it would mean
-posing as a client without ads, which TuneLink doesn't do. So the next song is got ready early, and the time shows.
+posing as a client without ads, which TuneLink doesn't do. So the next song is got ready early, the time shows, and something else plays meanwhile: on the PC `ui/player.py`
+puts the coming queue aside (`_coming`), on the phone `play/Waiting.kt` does, with ExoPlayer behind its `Deck`. On
+the phone, `PlayedSongs` lets the picked song go first, and ExoPlayer's own look ahead waits. Android's media keys
+reach the same code through `AndroidPlayer.forAndroid`.
 
 The rest is kept short on the PC. `media/guest.py` is a yt-dlp that keeps running, so a song doesn't wait for it to
 start and load YouTube's player code. It never gets the sign-in. After a failure or a skipped song a new one takes
@@ -121,6 +154,26 @@ phone does so only while the app is open or playing. Having no lyrics is normal 
 
 A cover is about 50 KB, so Bluetooth carries one in under half a second, and those of 1,000 albums in a few
 minutes. The figure is an estimate.
+
+## Importing music files
+
+`media/incoming.py` on the PC and `Imports.kt` on the phone turn files that the person already has into songs of the
+library. The phone's helper runs the PC's `read_song` and `SongIndex`, so both read tags and recognise songs alike.
+
+- **The files are only read.** The library gets a copy, in the music folder like any download. So it goes on working when
+  the originals move, at the price of the room. An import stops when less than 300 MB would stay free.
+- The id is `file:` and the SHA-256 of the file, so the same file imported on both devices is one song.
+- **Types**: MP3, M4A, Ogg, Opus, FLAC, WAV, and WebM without a picture. WMA, AAC without a container, AIFF and others are
+  refused by name, because the protocol has no type for them or Android can't play them. Apple Lossless is taken on the PC
+  only: Android's list of formats (looked up in December 2026) doesn't have it. Copy-protected files are refused.
+- **Tags** give title, artists, album, year, lyrics and the cover. Without a title the file's name is used: "01 - Artist -
+  Title". A cover over 512 KB or of another type is made smaller. On the PC, `cover`, `folder`, `front` or `album` as .jpg or
+  .png beside the songs counts too.
+- **Already there**: a song with the same title and artist and within 3 seconds in length isn't imported again, also when it
+  came from YouTube. Two files from different albums both stay. If that song's sound isn't on this device, it gets
+  the file's.
+- What is still missing is looked up as for other songs, if the file names an artist: YouTube Music is searched for title and
+  artist, and only a song that is the same by the rule above counts. LRCLIB is asked by the same switch as always.
 
 ## What Bluetooth can carry
 

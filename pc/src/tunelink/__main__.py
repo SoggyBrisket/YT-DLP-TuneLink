@@ -8,6 +8,8 @@ from pathlib import Path
 
 from tunelink.media.updater import Updater, run_module_args
 
+HIDDEN = "--hidden"  # given when Windows starts it, see ui/background.py
+
 
 def data_folder() -> Path:
     if override := os.environ.get("TUNELINK_DATA"):
@@ -56,6 +58,7 @@ def join_windows() -> None:
 
 
 def run(root: Path) -> int:
+    hidden = HIDDEN in sys.argv
     join_windows()
     updater = Updater(root / "components")
     updater.activate()
@@ -64,6 +67,7 @@ def run(root: Path) -> int:
     from PySide6.QtWidgets import QApplication
 
     from tunelink.bluetooth import BluetoothListener
+    from tunelink.core.podcasts import PodcastStore
     from tunelink.core.store import Store
     from tunelink.link.manager import LinkManager
     from tunelink.media.account import Account
@@ -71,13 +75,20 @@ def run(root: Path) -> int:
     from tunelink.media.fetch import Fetcher
     from tunelink.media.finder import Finder
     from tunelink.media.pages import Catalog
+    from tunelink.media.podcasts import Podcasts
     from tunelink.media.service import MediaFolder, MediaService
     from tunelink.media.ytdlp import YtDlp, guest_args, signed_in_args
     from tunelink.releases import Releases, start_installer
+    from tunelink.ui.background import OneInstance
     from tunelink.ui.window import MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName("TuneLink")
+    # It can go on without a window, so the end is said in MainWindow.
+    app.setQuitOnLastWindowClosed(False)
+    instance = OneInstance(root)
+    if instance.is_second(show=not hidden):
+        return 0
     store = Store(root / "library.db")
     media = MediaFolder(root / "music", store)
     ytdlp = YtDlp(
@@ -90,16 +101,25 @@ def run(root: Path) -> int:
     account = Account(root / "account.bin", updater.folder)
     extras = Extras(store, media.covers, Finder())
     service = MediaService(media, ytdlp, extras=extras, fetcher=Fetcher(ytdlp, account))
+    episodes = PodcastStore(root / "podcasts.db")
+    podcasts = Podcasts(episodes, root / "podcasts", ytdlp, service.fetcher)
     releases = Releases(root / "update")
-    window = MainWindow(store, media, service, manager, Catalog(ytdlp), account, releases)
+    window = MainWindow(store, media, service, manager, Catalog(ytdlp), account, releases, podcasts)
     installers: list[Path] = []
-    window.updates.ready.connect(lambda path: (installers.append(path), window.close()))
-    window.show()
+    window.updates.ready.connect(lambda path: (installers.append(path), window.quit()))
+    window.closed.connect(instance.close)
+    window.closed.connect(lambda: app.exit(0))
+    app.commitDataRequest.connect(lambda _: window.quit())  # Windows or setup ends the app
+    instance.wanted.connect(window.bring_up)
+    if not (hidden and window.background.stays):
+        window.show()
     updater.check_in_background()
     threading.Thread(target=ytdlp.warm_up, name="warm up", daemon=True).start()
     extras.start()
+    podcasts.start()
     code = app.exec()
     store.close()
+    episodes.close()
     if installers:
         start_installer(installers[0])
     return code

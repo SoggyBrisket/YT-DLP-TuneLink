@@ -24,14 +24,16 @@ class FakeYtDlp(YtDlp):
             os._exit(1)
         return [{"id": "abcdefghijk", "title": f"Vidéo for {url}", "channel": "Chan", "duration": 61.5}]
 
-    def download_audio(self, url, folder, on_progress=None, cancel=None, *, cookies=None, live=False):
+    def download_audio(self, url, folder, on_progress=None, cancel=None, *, cookies=None, live=False, on_wait=None):
         print("a stray print")
         if url.endswith("failsfailsf"):
             raise YtDlpError("Video unavailable")
         if url.endswith("refusedrefu"):
             raise YtDlpError("Too many.", refused=True)
-        if url.endswith("wantssignin") and "__Secure-3PAPISID" not in (cookies or ""):
+        if "wants" in url and "__Secure-3PAPISID" not in (cookies or ""):
             raise SignInNeeded("YouTube asks for a sign-in.", refused=True)
+        if on_wait:
+            on_wait(5.5)
         on_progress(1, None)
         if url.endswith("slowslowslo"):
             while not cancel.is_set():

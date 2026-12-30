@@ -154,6 +154,11 @@ songs played stays on the device. Both platforms must pass `protocol/score-vecto
 Text compared by character code, using `0-9A-Za-z`, never ending in `0`. A new rank goes between its
 neighbours. Two devices can pick the same rank; order those by item id. See `core/rank.py`.
 
+## Songs from files
+
+`file:<sha256>` is the SHA-256 of the file as it was imported, 64 lowercase hex digits. Copies have the same bytes. A song that
+came from YouTube keeps its `yt:` id, also if its audio on one device comes from the person's own file.
+
 ## Kept on one device only
 
 Songs that were only played, up to 15 (`docs/design.md`): they have no record at all until they are saved.

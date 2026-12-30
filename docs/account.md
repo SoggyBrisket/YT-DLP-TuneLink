@@ -39,9 +39,8 @@ seconds.
   The risk isn't zero, and every song that is fetched with the account adds a little. A second Google account
   avoids it, but has its own mixes. Settings says this before signing in, and beside the switch for songs.
 - The safest way to gather music is from public playlists: search for one, or paste its link into the search, and
-  press **Download all** (on the phone, in its menu). TuneLink reads it and downloads its songs without the account. A playlist of your own
-  works like this too once it is public or unlisted. Playing one of its songs is like playing any other song, so that
-  may use the account if YouTube asks for a sign-in.
+  press **Download all** (on the phone, in its menu). TuneLink reads it without the account, and uses the account only for the
+  songs that YouTube wants a sign-in for. A playlist of your own works like this too once it is public or unlisted.
 - YouTube can end the sign-in at any time. TuneLink then says so, and you sign in again. How long
   the window's sign-in lasts isn't known yet: YouTube renews part of it in a browser every few minutes, and
   TuneLink doesn't. If it keeps ending, use Firefox.
@@ -54,7 +53,8 @@ seconds.
 |---|---|
 | Start TuneLink, search, sync | Never |
 | Play or download a song | YouTube is always asked without it first. Only if it answers that it wants a sign-in for that song, it is asked once more with it |
-| Download many songs together | Never. If YouTube wants a sign-in, the message says so, and the song can still be played or downloaded by itself |
+| New podcast episodes | Never by themselves. If YouTube wants a sign-in for one, it has the button **Use my account**, which uses it for that episode once |
+| Download an album, a playlist or an artist | One song at a time, each by the same rule as a single song. The list says so before it starts |
 | Sign in | Once, to check it and get your name |
 | Open your YouTube Music or YouTube page | Only if the copy on this PC is over a day old, or missing |
 | Press Refresh there | Yes |
@@ -65,7 +65,13 @@ seconds.
 - Nothing happens at start or in the background.
 - If YouTube can't be reached or asks to slow down, TuneLink does not try again with the sign-in.
 - Songs use the sign-in one at a time, and at most 30 times in an hour unless another number is
-  chosen. After that they wait, and the message says for how long. The count starts again with the app.
+  chosen. The count starts again with the app. After that a song that is played says how long to wait.
+- Downloads leave a third of that number, at most 20, for songs that are played: with 30 they use 20. Then
+  the list pauses, says when it goes on, and does so by itself while the app is open. It also goes on when a higher
+  number is chosen.
+- If YouTube says that there were too many requests, a long download stops, and the account isn't tried.
+- Without a sign-in, a download stops at once if YouTube wants one for every song, and says so with a **Sign in**
+  button. If it wants one only for some songs, those are named at the end.
 - A slider in Settings changes that number, from 10 to 100, and says what it means for the account. yt-dlp's wiki
   puts YouTube's limits at about 300 songs an hour for guests and 2,000 for accounts, but advises to download
   little with an account. So 100 is a third of what stops a guest. Listening takes some 20 songs an hour.

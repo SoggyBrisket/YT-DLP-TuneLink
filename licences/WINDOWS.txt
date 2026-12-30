@@ -7,7 +7,13 @@ Qt itself contains parts by others under permissive licences, listed at https://
 
 Mutagen, by Joe Wreschnig, Michael Urman, Lukáš Lalinský, Christoph Reiter, Ben Ochmann and others. Its licence is version 2 or later. Source: https://github.com/quodlibet/mutagen
 
+x264, copyright the x264 project, and x265, copyright MulticoreWare, Inc. Their licence is version 2 or later. They come with PyAV. Source: https://code.videolan.org/videolan/x264 and https://bitbucket.org/multicoreware/x265_git
+
+FFmpeg, copyright the FFmpeg developers, in the form that comes with PyAV. Source: https://ffmpeg.org and https://github.com/PyAV-Org/pyav-ffmpeg
+
 # Under the GNU Lesser General Public License, version 2.1 or later
+
+FriBidi, copyright Behdad Esfahbod, Dov Grobgeld, Roozbeh Pournader and others, and libiconv, copyright the Free Software Foundation. They come with PyAV. Source: https://github.com/fribidi/fribidi and https://www.gnu.org/software/libiconv
 
 FFmpeg, copyright the FFmpeg developers, in the form that comes with Qt. TuneLink passes it on under the GNU General Public License, version 3, as section 3 of its licence allows. Source: https://ffmpeg.org and https://download.qt.io/official_releases/qt/
 
@@ -28,6 +34,8 @@ cryptography, copyright its individual contributors; also available under the BS
 
 Deno, copyright the Deno authors, with the V8 engine, copyright the V8 project authors, and Rust libraries by many authors. Source: https://github.com/denoland/deno
 WebView2Loader, copyright Microsoft Corporation. Source: https://www.nuget.org/packages/Microsoft.Web.WebView2
+PyAV, copyright its original committers. Source: https://github.com/PyAV-Org/PyAV
+Libraries that come with PyAV: dav1d, copyright VideoLAN and dav1d authors; Opus, copyright Xiph.Org, Skype Limited and others; libvpx and libwebp, copyright Google Inc.; SVT-AV1, copyright the Alliance for Open Media; VMAF, copyright Netflix, Inc.; oneVPL, copyright Intel Corporation; HarfBuzz, copyright its authors; FreeType, copyright The FreeType Project; libunibreak, copyright Wu Yongwei; zlib, copyright Jean-loup Gailly and Mark Adler; the runtime libraries of GCC and mingw-w64. Source: https://github.com/PyAV-Org/pyav-ffmpeg, which names each part's own source
 ytmusicapi, by sigma67. Source: https://github.com/sigma67/ytmusicapi
 noiseprotocol, by Piotr Lizończyk. Source: https://github.com/plizonczyk/noiseprotocol
 segno, by Lars Heuer. Source: https://github.com/heuer/segno

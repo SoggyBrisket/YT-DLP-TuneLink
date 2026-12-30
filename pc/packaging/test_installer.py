@@ -31,6 +31,7 @@ TARGET = Path(os.environ["LOCALAPPDATA"]) / "Test folder" / "TuneLink"
 DATA = Path(os.environ["LOCALAPPDATA"]) / "TuneLink"
 MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/TuneLink.lnk"
 UNINSTALL = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 ENTRY = "{7E0E6B3C-3B0B-4E57-9A5C-6D2C0B8C51F4}_is1"  # AppId in windows.iss
 
 # Runs in the installed app's own Python: the real app, with a pretend GitHub, and a click.
@@ -104,6 +105,12 @@ def listed_version() -> str | None:
         return None
 
 
+def starts_with_windows() -> bool:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as key:
+        names = [winreg.EnumValue(key, n)[0] for n in range(winreg.QueryInfoKey(key)[1])]
+    return "TuneLink" in names
+
+
 def app_runs() -> bool:
     import ctypes
 
@@ -157,6 +164,11 @@ def main() -> None:
     expect(installed_version() == __version__, "installed in the chosen folder")
     expect(MENU.exists(), "there is a Start menu shortcut")
     expect(listed_version() == __version__, "Windows lists it among the installed apps")
+    parts = (
+        "import av; from PySide6 import QtMultimediaWidgets, QtNetwork; import tunelink.media.video"
+    )
+    run(TARGET / "app/python/python.exe", "-I", "-c", parts)
+    say("ok: the parts for episodes load")
     leftover = TARGET / "app/python/from-the-old-version.txt"
     leftover.write_text("x")
 
@@ -187,9 +199,12 @@ def main() -> None:
     library.close()
     expect(kept, "the playlist made before the update is still there")
 
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:  # as the app does with channels
+        winreg.SetValueEx(key, "TuneLink", 0, winreg.REG_SZ, "test")
     run(TARGET / "unins000.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES")
     expect(wait(lambda: not TARGET.exists(), 60), "uninstalling removes the program")
     expect(not MENU.exists() and not listed_version(), "and its shortcut and entry")
+    expect(not starts_with_windows(), "and it no longer starts with Windows")
     expect((DATA / "library.db").exists(), "but not the library")
 
 

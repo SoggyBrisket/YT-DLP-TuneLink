@@ -1,5 +1,6 @@
 package tunelink.watch.android
 
+import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
@@ -15,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
 import tunelink.ui.watch.LYRICS
@@ -41,7 +43,9 @@ class WatchActivity : ComponentActivity() {
                 if (stayOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-            WatchRoot(watch.remote, remember { watch.updates }, BuildConfig.VERSION_NAME, pager, IntSize(screen.width(), screen.height()), turned)
+            WatchRoot(
+                watch.remote, remember { watch.updates }, BuildConfig.VERSION_NAME, pager, IntSize(screen.width(), screen.height()), turned,
+            ) { jpeg -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap() }
         }
     }
 

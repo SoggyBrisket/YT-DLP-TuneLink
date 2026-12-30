@@ -4,6 +4,7 @@ import java.io.File
 import java.util.Base64
 import tunelink.core.Lyrics
 import tunelink.core.Track
+import tunelink.play.PlayedSongs
 
 enum class Source(val label: String) { YOUTUBE_MUSIC("YouTube Music"), YOUTUBE("YouTube") }
 
@@ -81,12 +82,13 @@ interface YouTube {
     /**
      * Downloads into [folder], and looks for the song's cover, details and lyrics meanwhile. An m4a file has
      * them inside. [lrclib]: whether that site may be asked too. YouTube is asked as a guest first. Only if it
-     * wants a sign-in for the song and [account], how many songs an hour may use it, allows one more, the sign-in is used for it, and never for one of
-     * [many] songs. Throws [Refused] if there is no point in asking for the next song. [have] is the song's
-     * sound in that folder, if it was just played. Then YouTube isn't asked for it again.
+     * wants a sign-in for the song, the sign-in is used for it. [account] is how many songs an hour may use it,
+     * and downloads leave some of those for playing: [Resting] tells when there is room again. Throws [Refused]
+     * if there is no point in asking for the next song. [have] is the song's sound in that folder, if it was
+     * just played. Then YouTube isn't asked for it again.
      */
     suspend fun download(
-        track: Track, folder: File, lrclib: Boolean, account: Int, many: Boolean, have: File? = null,
+        track: Track, folder: File, lrclib: Boolean, account: Int, have: File? = null,
         onProgress: (Long, Long?) -> Unit,
     ): Downloaded
 
@@ -94,7 +96,7 @@ interface YouTube {
      * Only the sound, for playing. The file in [folder] can be read while it grows, and its full size is only
      * told if YouTube said it. By the same rules as [download].
      */
-    suspend fun fetchToPlay(track: Track, folder: File, account: Int, onProgress: (Long, Long?) -> Unit): File
+    suspend fun fetchToPlay(track: Track, folder: File, account: Int, arrival: PlayedSongs.Arrival): File
 
     /** Looks for what the song lacks: names from [Extras]. Never uses the sign-in. */
     suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found
@@ -116,7 +118,7 @@ interface YouTube {
 
 class HelperYouTube(private val helper: Helper) : YouTube {
     override suspend fun search(query: String, source: Source) =
-        helper.ask("search", "query" to query, "source" to source.name).list(::track)
+        helper.ask("search", "query" to query, "source" to source.name).list(::trackOf)
 
     override suspend fun shelves(query: String) = helper.ask("shelves", "query" to query).list(::shelf)
 
@@ -129,7 +131,7 @@ class HelperYouTube(private val helper: Helper) : YouTube {
     override suspend fun allSongs(card: Card, onProgress: (Long, Long?) -> Unit): SongList {
         val r = helper.ask("songs", "card" to fields(card), onProgress = onProgress).asObject()!!
         return SongList(
-            r["songs"].list { s -> Listed(track(s["track"].asObject()!!), (s["others"] as List<*>).map { it as String }) },
+            r["songs"].list { s -> Listed(trackOf(s["track"].asObject()!!), (s["others"] as List<*>).map { it as String }) },
             (r["unread"] as List<*>).map { it as String },
         )
     }
@@ -154,37 +156,32 @@ class HelperYouTube(private val helper: Helper) : YouTube {
         val p = value.asObject()!!
         return Page(
             p["title"] as String, p["subtitle"] as String, p["thumbnail_url"] as String?,
-            p["tracks"].list(::track), p["shelves"].list(::shelf),
+            p["tracks"].list(::trackOf), p["shelves"].list(::shelf),
         )
     }
 
     override suspend fun download(
-        track: Track, folder: File, lrclib: Boolean, account: Int, many: Boolean, have: File?,
+        track: Track, folder: File, lrclib: Boolean, account: Int, have: File?,
         onProgress: (Long, Long?) -> Unit,
     ): Downloaded {
         val args = arrayOf(
-            "track" to fields(track), "folder" to folder.path, "lrclib" to lrclib, "account" to account, "many" to many,
+            "track" to fieldsOf(track), "folder" to folder.path, "lrclib" to lrclib, "account" to account,
             "have" to have?.path,
         )
         val r = helper.ask("download", *args, settle = true, onProgress = onProgress).asObject()!!
         return Downloaded(File(r["path"] as String), r["mime"] as String, r["extras"].asObject()?.let(::found))
     }
 
-    override suspend fun fetchToPlay(track: Track, folder: File, account: Int, onProgress: (Long, Long?) -> Unit): File {
-        val args = arrayOf("track" to fields(track), "folder" to folder.path, "account" to account)
-        return File(helper.ask("play", *args, settle = true, onProgress = onProgress).asObject()!!["path"] as String)
+    override suspend fun fetchToPlay(track: Track, folder: File, account: Int, arrival: PlayedSongs.Arrival): File {
+        val args = arrayOf("track" to fieldsOf(track), "folder" to folder.path, "account" to account)
+        return File(helper.ask("play", *args, settle = true, onWait = arrival::held, onProgress = arrival).asObject()!!["path"] as String)
     }
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
-        found(helper.ask("extras", "track" to fields(track), "need" to need.toList(), "lrclib" to lrclib).asObject()!!)
-
-    private fun fields(t: Track) = mapOf(
-        "id" to t.id, "title" to t.title, "artists" to t.artists, "album" to t.album,
-        "duration_ms" to t.durationMs, "thumbnail_url" to t.thumbnailUrl, "year" to t.year,
-    )
+        found(helper.ask("extras", "track" to fieldsOf(track), "need" to need.toList(), "lrclib" to lrclib).asObject()!!)
 
     private fun found(f: Map<String, Any?>) = Found(
-        track(f["track"].asObject()!!),
+        trackOf(f["track"].asObject()!!),
         (f["cover"] as String?)?.let(Base64.getDecoder()::decode),
         f["lyrics"].asObject()?.let { Lyrics(it["text"] as String, it["timed"] as Boolean, it["source"] as String) },
         (f["looked"] as List<*>).mapTo(HashSet()) { it as String },
@@ -201,17 +198,23 @@ class HelperYouTube(private val helper: Helper) : YouTube {
         return AccountInfo(AccountInfo.State.valueOf((a["state"] as String).uppercase()), a["name"] as String?)
     }
 
-    private fun track(t: Map<String, Any?>) = Track(
-        t["id"] as String, t["title"] as String, (t["artists"] as List<*>).map { it as String },
-        t["album"] as String?, t["duration_ms"] as Long?, t["thumbnail_url"] as String?,
-        (t["year"] as Long?)?.toInt(),
-    )
-
     private fun card(c: Map<String, Any?>) = Card(
         Kind.valueOf(c["kind"] as String), c["id"] as String, c["title"] as String, c["subtitle"] as String,
         c["thumbnail_url"] as String?, Source.valueOf(c["source"] as String),
     )
 
     private fun shelf(s: Map<String, Any?>) =
-        Shelf(s["title"] as String, s["cards"].list(::card), s["tracks"].list(::track))
+        Shelf(s["title"] as String, s["cards"].list(::card), s["tracks"].list(::trackOf))
 }
+
+/** A song as the helper knows it. */
+internal fun fieldsOf(t: Track) = mapOf(
+    "id" to t.id, "title" to t.title, "artists" to t.artists, "album" to t.album,
+    "duration_ms" to t.durationMs, "thumbnail_url" to t.thumbnailUrl, "year" to t.year,
+)
+
+internal fun trackOf(t: Map<String, Any?>) = Track(
+    t["id"] as String, t["title"] as String, (t["artists"] as List<*>).map { it as String },
+    t["album"] as String?, t["duration_ms"] as Long?, t["thumbnail_url"] as String?,
+    (t["year"] as Long?)?.toInt(),
+)

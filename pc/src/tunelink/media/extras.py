@@ -12,7 +12,7 @@ from tunelink.core.model import Track
 from tunelink.core.store import Store
 
 from .covers import CoverFolder
-from .finder import ALL, COVER, DETAILS, LYRICS, Finder, Found
+from .finder import ALL, COVER, DETAILS, LYRICS, Finder, Found, can_look_up
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ class Extras:
 
     def needs(self, track: Track, looked: set[tuple[str, str]] | None = None) -> set[str]:
         """What it lacks and is worth looking for."""
-        if self._finder is None or track.video_id is None:
+        if self._finder is None or not can_look_up(track):
             return set()
         if looked is None:
             looked = self._store.looked(LOOK_AGAIN_MS)

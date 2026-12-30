@@ -60,15 +60,15 @@ private enum class Tab(val label: String) {
 fun LibraryPage(app: App, nav: Nav) {
     var tab by rememberSaveable { mutableStateOf(Tab.SONGS) }
     Column {
-        Text(
-            "Library", Modifier.padding(start = room.margin, top = 16.dp, bottom = 6.dp),
-            style = MaterialTheme.typography.headlineMedium, color = look.text,
-        )
+        Row(Modifier.padding(start = room.margin, end = room.margin, top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Library", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, color = look.text)
+            ImportButton(app)
+        }
         LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(Tab.entries) { Chip(it.label, tab == it) { tab = it } }
         }
         when (tab) {
-            Tab.SONGS -> AllSongs(app)
+            Tab.SONGS -> AllSongs(app, nav)
             Tab.PLAYLISTS -> Playlists(app, nav)
             Tab.MUSIC -> AccountShelves(app, nav, Source.YOUTUBE_MUSIC)
             Tab.YOUTUBE -> AccountShelves(app, nav, Source.YOUTUBE)
@@ -77,7 +77,7 @@ fun LibraryPage(app: App, nav: Nav) {
 }
 
 @Composable
-private fun AllSongs(app: App) {
+private fun AllSongs(app: App, nav: Nav) {
     val facts = rememberFacts(app)
     val library = facts.library
     var words by rememberSaveable { mutableStateOf("") }
@@ -94,12 +94,13 @@ private fun AllSongs(app: App) {
         }
     }
     LazyColumn {
+        item { ImportLine(app) }
         if (library.tracks.isEmpty()) {
-            if (library.isLoaded) item { Message("No songs yet", "Songs that you add, download or sync from your PC appear here.") }
+            if (library.isLoaded) item { Message("No songs yet", "Songs that you add, download, import or sync from your PC appear here.") }
             return@LazyColumn
         }
         item { PlayButtons(app, songs, Place.LIBRARY) }
-        item { BatchLine(app) }
+        item { BatchLine(app, nav) }
         item { SearchField(words, { words = it }, "Find in ${songsText(library.tracks.size)}") {} }
         item {
             Row(Modifier.padding(horizontal = room.margin), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -189,7 +190,7 @@ fun PlaylistPage(app: App, nav: Nav, id: String) {
             }
             val place = Place(id, playlist.name)
             item { PlayButtons(app, songs, place) }
-            item { BatchLine(app) }
+            item { BatchLine(app, nav) }
             if (items.isEmpty()) item { Message("Nothing in here yet", "Use “Add to playlist” in a song's menu.") }
             itemsIndexed(items, { _, item -> item.id }) { i, item ->
                 val index by rememberUpdatedState(i)

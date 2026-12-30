@@ -11,6 +11,7 @@ import tunelink.core.AudioFolder
 import tunelink.core.Track
 import tunelink.media.Downloads
 import tunelink.media.MediaFailed
+import tunelink.media.Resting
 
 /** An open song, for the player's data source. */
 interface SongReader : Closeable {
@@ -43,13 +44,26 @@ class Songs(
         audio.find(track.id)?.let { return LocalReader(it) }
         remote(track.id)?.let { return RemoteReader(it) }
         if (track.videoId == null) throw MediaFailed("This song is on the PC, which isn't connected.")
-        val download = downloads.running(track.id) ?: return played.open(played.get(track))
+        val download = downloads.running(track.id) ?: return played.open(played.getInTurn(track))
         val file = try {
             runBlocking { download.await() }
         } catch (_: InterruptedException) {
             throw InterruptedIOException()
+        } catch (_: Resting) {
+            return played.open(played.getInTurn(track)) // downloads pause sooner than playing does
         }
         return LocalReader(file)
+    }
+
+    /** Gets a song until it can start. Blocks like [open]. */
+    fun prepare(track: Track) = open(track).use { reader ->
+        val piece = ByteArray(16 * 1024)
+        var at = 0L
+        while (at < PlayedSongs.START) {
+            val n = reader.read(at, piece, 0, piece.size)
+            if (n < 0) break
+            at += n
+        }
     }
 
     private class LocalReader(file: File) : SongReader {

@@ -10,6 +10,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -47,8 +48,14 @@ class PlayedSongs(
      * Writes one file into the empty folder, from its start to its end, and returns it. Tells its full size
      * only if that is certain.
      */
-    private val fetch: suspend (Track, File, (Long, Long?) -> Unit) -> File,
+    private val fetch: suspend (Track, File, Arrival) -> File,
 ) {
+    /** What is told about a song on its way: how much of it is here, and its size. */
+    interface Arrival : (Long, Long?) -> Unit {
+        /** YouTube holds it back for so long, because of the ads before it. */
+        fun held(millis: Long)
+    }
+
     /** One song: on its way, here, or failed. Change it only with [change]. */
     class Copy internal constructor(val track: Track, internal val folder: File, file: File? = null) {
         private val lock = ReentrantLock()
@@ -57,6 +64,9 @@ class PlayedSongs(
         @Volatile internal var arrived = 0L
         @Volatile internal var size: Long? = file?.length()
         @Volatile internal var isDone = file != null
+
+        /** On System.nanoTime's clock. */
+        @Volatile internal var heldUntil: Long? = null
         @Volatile internal var problem: IOException? = null
 
         /** How many wait for it to save it, so it isn't stopped or thrown away. */
@@ -79,6 +89,7 @@ class PlayedSongs(
     private val copies = LinkedHashMap<String, Copy>() // the one played last at the end
     private val ending = HashSet<Copy>() // stopped, but not over yet. Nobody gets these any more
     private var wanted = emptySet<String>() // what plays now, and what comes next
+    private var first: String? = null // goes before all others, which aren't asked for meanwhile
     private var lastAsked = 0L
     private val now = MutableStateFlow<Map<String, Track>>(emptyMap())
 
@@ -91,6 +102,16 @@ class PlayedSongs(
 
     /** All of it is here. */
     fun isHere(trackId: String): Boolean = find(trackId)?.isDone == true
+
+    /** Enough of it is here to play at once. */
+    fun canStart(trackId: String): Boolean =
+        find(trackId)?.let { it.isDone || it.isArriving && it.size != null && it.file != null && it.arrived >= START } == true
+
+    /** For how many seconds YouTube still holds it back, or 0. */
+    fun heldSeconds(trackId: String): Int {
+        val until = find(trackId)?.takeIf { it.isArriving && it.arrived == 0L }?.heldUntil ?: return 0
+        return ceil((until - System.nanoTime()) / 1e9).toInt().coerceAtLeast(0)
+    }
 
     fun find(trackId: String): Copy? = synchronized(lock) { copies[trackId] }
 
@@ -109,8 +130,18 @@ class PlayedSongs(
         copy
     }
 
-    /** What plays now and next. Anything else that is on its way is stopped. */
-    fun only(ids: Set<String>): Unit = synchronized(lock) {
+    /** Like [get], but blocks while another song goes first. Stop it by interrupting the thread. */
+    fun getInTurn(track: Track): Copy = waiting {
+        while (true) {
+            synchronized(lock) { if (first == null || first == track.id || track.id in copies) return get(track) }
+            Thread.sleep(LOOK_MILLIS)
+        }
+        @Suppress("UNREACHABLE_CODE") error("")
+    }
+
+    /** What plays now and next. Anything else that is on its way is stopped. One can go [first]. */
+    fun only(ids: Set<String>, first: String? = null): Unit = synchronized(lock) {
+        this.first = first
         wanted = ids
         val unwanted = copies.values.filter { it.isArriving && it.track.id !in ids && it.savers == 0 }
         if (unwanted.isEmpty()) return
@@ -158,7 +189,7 @@ class PlayedSongs(
         } finally {
             synchronized(lock) {
                 copy.savers--
-                only(wanted)
+                only(wanted, first)
                 trim()
             }
         }
@@ -179,14 +210,20 @@ class PlayedSongs(
             if (isQuick) delay(settleMillis)
             while (!isTurnOf(copy)) delay(LOOK_MILLIS)
             if (!copy.folder.mkdirs()) throw MediaFailed("There is no room for this song.")
-            val file = fetch(copy.track, copy.folder) { done, total ->
-                val growing = copy.folder.listFiles()?.firstOrNull()
-                copy.change {
-                    arrived = done
-                    size = total
-                    this.file = growing
+            val file = fetch(copy.track, copy.folder, object : Arrival {
+                override fun invoke(done: Long, total: Long?) {
+                    val growing = copy.folder.listFiles()?.firstOrNull()
+                    copy.change {
+                        arrived = done
+                        size = total
+                        this.file = growing
+                    }
                 }
-            }
+
+                override fun held(millis: Long) {
+                    copy.heldUntil = System.nanoTime() + millis * 1_000_000
+                }
+            })
             synchronized(lock) {
                 ending -= copy
                 if (copies.getOrPut(copy.track.id) { copy } !== copy) {
@@ -306,6 +343,9 @@ class PlayedSongs(
 
     companion object {
         const val KEEP = 15
+
+        /** So many bytes sound for some 10 seconds, and arrive faster than that. */
+        const val START = 192 * 1024L
         private const val LOOK_MILLIS = 100L
 
         private inline fun <T> waiting(work: () -> T): T = try {

@@ -29,6 +29,8 @@ data class RemoteView(
     val now: Now? = null,
     /** Of the song in [now], once they are here. */
     val words: Words? = null,
+    /** The small picture of the song in [now], once it is here. */
+    val cover: ByteArray? = null,
 )
 
 /** The watch's side: what it shows, and its buttons. */
@@ -49,6 +51,13 @@ class Remote(
     /** What the person just changed here. The phone's word on it counts again a moment later. */
     private val held = ConcurrentHashMap<Act, Long>()
 
+    /** The last few, by number, so that going back or on in an album asks for nothing. Empty: the phone has none. */
+    private val covers = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>) = size > COVERS
+    }
+
+    private fun coverOf(song: Song?): ByteArray? = synchronized(covers) { song?.cover?.let(covers::get) }
+
     private val volumes = Channel<Int>(Channel.CONFLATED)
 
     /** One after the other, so that they arrive in the order they were pressed. */
@@ -66,6 +75,7 @@ class Remote(
                 for (press in presses) send(press)
             }
             launch { fetchWords() }
+            launch { fetchCovers() }
             keepInTouch()
         }
     }
@@ -80,7 +90,7 @@ class Remote(
 
     private suspend fun keepInTouch() {
         while (true) {
-            val node = line.nodes().firstOrNull()
+            val node = line.nodes()?.firstOrNull()?.id
             phone = node
             val asked = clock()
             if (node == null || !line.send(node, Paths.HELLO, ByteArray(0))) {
@@ -113,11 +123,42 @@ class Remote(
                         volume = if (isHeld(Act.VOLUME)) mine!!.volume else new.volume,
                         isPlaying = if (isHeld(Act.PLAY)) mine!!.isPlaying else new.isPlaying,
                     )
-                    RemoteView(Reach.CONNECTED, now, old.words?.takeIf { it.songId == new.song?.id && new.song.words != null })
+                    RemoteView(
+                        Reach.CONNECTED, now, old.words?.takeIf { it.songId == new.song?.id && new.song.words != null },
+                        coverOf(new.song)?.takeIf { it.isNotEmpty() },
+                    )
                 }
             }
             Paths.LYRICS -> Words.from(data)?.let { words ->
                 view.update { if (it.now?.song?.id == words.songId) it.copy(words = words) else it }
+            }
+            Paths.COVER -> Cover.from(data)?.let { cover ->
+                synchronized(covers) { covers[cover.number] = cover.jpeg }
+                if (cover.jpeg.isNotEmpty()) {
+                    view.update { if (it.now?.song?.cover == cover.number) it.copy(cover = cover.jpeg) else it }
+                }
+            }
+        }
+    }
+
+    /** Asks for each cover that isn't here yet. The phone may have to load it first, or never get it. */
+    private suspend fun fetchCovers() {
+        synchronized(covers) { covers.values.removeAll { it.isEmpty() } } // perhaps it can by now
+        var last: Long? = null
+        var tries = 0
+        while (true) {
+            val song = view.value.now?.song
+            if (song?.cover != last) {
+                last = song?.cover
+                tries = 0
+            }
+            val node = phone
+            if (song?.cover != null && node != null && coverOf(song) == null && tries < 3) {
+                tries++
+                line.send(node, Paths.PICTURE, song.id.toByteArray())
+                withTimeoutOrNull(COVER_ANSWER) { while (coverOf(song) == null && view.value.now?.song?.cover == last) delay(50) }
+            } else {
+                delay(200)
             }
         }
     }
@@ -204,6 +245,8 @@ class Remote(
         const val HELLO_EVERY = 10_000L
         const val ANSWER = 4_000L
         const val AGAIN = 2_000L
+        const val COVER_ANSWER = 15_000L
+        const val COVERS = 8
         const val HOLD = 1_200L
         const val VOLUME_EVERY = 80L
     }

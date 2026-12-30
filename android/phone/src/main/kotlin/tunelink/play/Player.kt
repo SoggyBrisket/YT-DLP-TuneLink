@@ -3,14 +3,23 @@ package tunelink.play
 import kotlinx.coroutines.flow.StateFlow
 import tunelink.core.Track
 
-/** Where songs come from: a playlist of ours, the library if both are null, or [tracks] from a page on the web. */
-data class Place(val playlistId: String?, val name: String, val tracks: List<Track>? = null) {
+/**
+ * Where songs come from: a playlist of ours, the library if both are null, or [tracks] from a page on the web.
+ * People try out several songs of a search, and play other lists through.
+ */
+data class Place(val playlistId: String?, val name: String, val tracks: List<Track>? = null, val isSearch: Boolean = false) {
     companion object {
         val LIBRARY = Place(null, "Library")
     }
 }
 
 enum class Repeat { OFF, ALL, ONE }
+
+/** What is heard until a song starts. */
+enum class Meanwhile { NOTHING, THIS_SONG, SAVED_SONG }
+
+/** A song that starts as soon as it can. */
+data class Coming(val track: Track, val meanwhile: Meanwhile)
 
 data class PlayerState(
     val queue: List<Track> = emptyList(),
@@ -26,6 +35,8 @@ data class PlayerState(
     val isSmart: Boolean = false,
     /** Why the last song could not be played, for the person. */
     val problem: String? = null,
+    /** A song that is on its way, and not the one that plays, unless there is silence. */
+    val coming: Coming? = null,
 ) {
     val track: Track? get() = queue.getOrNull(index)
 }
@@ -56,5 +67,8 @@ interface Player {
     fun next()
     fun previous()
     fun seekTo(positionMs: Long)
+
+    /** Doesn't wait for [PlayerState.coming] any more. */
+    fun stopWaiting()
     fun setRepeat(repeat: Repeat)
 }

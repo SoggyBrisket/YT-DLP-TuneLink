@@ -28,9 +28,11 @@ import tunelink.core.AudioFolder
 import tunelink.core.Store
 import tunelink.link.IdentityFile
 import tunelink.link.LinkConnector
+import tunelink.media.HelperSongFiles
 import tunelink.media.HelperYouTube
 import tunelink.phone.BluetoothDialer
 import tunelink.phone.PreferenceValues
+import tunelink.phone.shrinkCover
 import tunelink.ui.Nav
 import tunelink.update.Releases
 import tunelink.update.Updates
@@ -57,7 +59,7 @@ class TuneLinkApplication : Application() {
     }
 
     /** For TuneLink on a watch. Ask only once [app] is there. */
-    val watch by lazy { WatchDesk(app.value!!, PlayLine(this), PhoneLoudness(this), Dispatchers.Main) }
+    val watch: WatchDesk get() = app.value!!.watch!!
 
     /** Here, so that it outlives the activity when Android makes that anew. */
     val nav by lazy { Nav() }
@@ -88,6 +90,8 @@ class TuneLinkApplication : Application() {
                 dialer = dialer,
                 settings = settings,
                 youtube = HelperYouTube(runtime.helper),
+                songFiles = HelperSongFiles(runtime.helper),
+                shrink = ::shrinkCover,
                 isActive = combine(isOnScreen, player.state) { seen, p -> seen || p.isPlaying }
                     .stateIn(scope, SharingStarted.Eagerly, false),
                 // The debug version is another app to Android, so a release can't replace it.
@@ -96,11 +100,12 @@ class TuneLinkApplication : Application() {
                 ),
                 makePlayer = { player.also { p -> p.use(it) } },
             )
+            app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main)
             app.start()
             built.value = app
             launch { runtime.keepCurrent() }
             launch {
-                app.downloads.batch.map { it != null && it.end == null }.distinctUntilChanged()
+                combine(app.downloads.batch, app.imports.state) { b, i -> DownloadService.isNeeded(b, i) }.distinctUntilChanged()
                     .collect { if (it) DownloadService.start(this@TuneLinkApplication) }
             }
             app.devices.view.map { all -> all.any { it.isConnected } }.distinctUntilChanged()

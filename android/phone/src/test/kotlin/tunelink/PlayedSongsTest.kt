@@ -14,6 +14,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
@@ -173,6 +174,45 @@ class PlayedSongsTest {
         withTimeout(5000) { slow.state.first { it.keys == setOf("yt:1", "yt:5") || it.keys == setOf("yt:5") } }
         until { slow.isHere("yt:5") }
         assertTrue(asked - "yt:1" == listOf("yt:5"), asked.toString())
+    }
+
+    @Test fun `a song that goes first isn't held up by others`() = runBlocking {
+        hold(2)
+        played.open(played.get(track(2))).close() // got ready to follow
+        played.only(setOf("yt:1", "yt:3"), first = "yt:3")
+        until { stopped == listOf("yt:2") }
+        val other = async(Dispatchers.IO) { runInterruptible { played.getInTurn(track(2)) } } // the player tries again
+        played.getInTurn(track(3))
+        until { played.isHere("yt:3") }
+        assertFalse(other.isCompleted)
+        rest.clear()
+        played.only(setOf("yt:3", "yt:2"))
+        other.await()
+        until { played.isHere("yt:2") }
+        assertEquals(listOf("yt:2", "yt:3", "yt:2"), asked)
+    }
+
+    @Test fun `says for how long YouTube holds a song back, and when it can start`() {
+        val sound = CompletableDeferred<Unit>()
+        val end = CompletableDeferred<Unit>()
+        val songs = PlayedSongs(scope, root, settleMillis = 0) { _, folder, arrival ->
+            arrival.held(12_000)
+            sound.await()
+            val file = File(folder, "a.m4a").apply { writeBytes(ByteArray(200_000)) }
+            arrival(200_000, 300_000)
+            end.await()
+            file.apply { appendBytes(ByteArray(100_000)) }
+        }
+        assertEquals(0, songs.heldSeconds("yt:1"))
+        songs.get(track(1))
+        until { songs.heldSeconds("yt:1") == 12 }
+        assertFalse(songs.canStart("yt:1"))
+        sound.complete(Unit)
+        until { songs.canStart("yt:1") }
+        assertEquals(0, songs.heldSeconds("yt:1"))
+        assertFalse(songs.isHere("yt:1"))
+        end.complete(Unit)
+        until { songs.isHere("yt:1") }
     }
 
     @Test fun `one that broke off can be fetched again`() {

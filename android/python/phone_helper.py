@@ -6,7 +6,8 @@ stdin and stdout. The first line holds the settings. After that:
     app:    {"id": 1, "op": "search", "args": {...}}      {"id": 1, "op": "cancel"}
     helper: {"id": 1, "progress": [done, total]}, then {"id": 1, "result": ...}
             or {"id": 1, "error": "text for the person", "kind": "failed", "cancelled",
-             "expired" or "refused"}; refused: YouTube would refuse the next song too
+             "expired", "refused" or "resting"}; refused: YouTube would refuse the next song too;
+             resting: the account may be used again in "seconds". "sign_in": signing in would help
             {"keep": "sign_in", "value": "<base64>" or null}: keep it encrypted, or forget it.
             The same for "pages", the last pages of the account.
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import sys
 import threading
 from collections.abc import Callable
@@ -26,10 +28,12 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from tunelink.core import secrets
+from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Track
 from tunelink.media.account import Account, AccountError, SignInExpired, feed_in_process
-from tunelink.media.fetch import Fetcher, checked_most
+from tunelink.media.fetch import Fetcher, Resting, checked_most
 from tunelink.media.finder import Finder, Found
+from tunelink.media.incoming import CantImport, read_song
 from tunelink.media.pages import Card, Catalog, Kind, Page, Shelf
 from tunelink.media.saved_pages import Saved
 from tunelink.media.service import (
@@ -39,7 +43,7 @@ from tunelink.media.service import (
     download_with,
     watch_url,
 )
-from tunelink.media.songlist import SongListError, all_songs
+from tunelink.media.songlist import SongIndex, SongListError, all_songs
 from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
 
 
@@ -109,9 +113,13 @@ class Helper:
             answer = {"id": id, "error": "Cancelled", "kind": "cancelled"}
         except SignInExpired as e:
             answer = {"id": id, "error": str(e), "kind": "expired"}
-        except (AccountError, SongListError, YtDlpError) as e:
+        except (AccountError, CantImport, SongListError, YtDlpError) as e:
             kind = "refused" if getattr(e, "refused", False) else "failed"
             answer = {"id": id, "error": str(e), "kind": kind}
+            if getattr(e, "sign_in", False):
+                answer["sign_in"] = True
+            if isinstance(e, Resting):
+                answer |= {"kind": "resting", "seconds": math.ceil(e.seconds)}
         except Exception as e:  # noqa: BLE001 - its text could hold an answer from the account, so leave it out
             text = f"Something went wrong ({type(e).__name__}). Please try again."
             answer = {"id": id, "error": text, "kind": "failed"}
@@ -167,8 +175,13 @@ class Helper:
         def progress(done: int, total: int | None) -> None:
             self._send({"id": id, "progress": [done, total]})
 
+        def wait(seconds: float) -> None:
+            self._send({"id": id, "wait": round(seconds * 1000)})
+
         url = watch_url(_to_track(track).video_id)
-        path = self._fetcher.download_audio(url, Path(folder), progress, cancel, live=True)
+        path = self._fetcher.download_audio(
+            url, Path(folder), progress, cancel, live=True, on_wait=wait
+        )
         return {"path": str(path)}
 
     def _do_download(
@@ -179,10 +192,9 @@ class Helper:
         folder: str,
         lrclib: bool,
         account: int,
-        many: bool,
         have: str | None = None,
     ) -> Any:
-        """`account`: how many songs an hour may use it. See tunelink/media/fetch.py for `many`.
+        """`account`: how many songs an hour may use it. Some of them are left for playing.
         `have`: its sound, if it was just played. Then YouTube isn't asked for it again."""
         song = _to_track(track)
         self._allow(account)
@@ -194,7 +206,7 @@ class Helper:
             lambda: Path(have)
             if have
             else self._fetcher.download_audio(
-                watch_url(song.video_id), Path(folder), progress, cancel, many=many
+                watch_url(song.video_id), Path(folder), progress, cancel, to_keep=True
             ),
             lambda: self._finder.find(song, lrclib=lrclib),
         )
@@ -205,6 +217,27 @@ class Helper:
 
     def _do_extras(self, _id, _cancel, track: dict[str, Any], need: list[str], lrclib: bool) -> Any:
         return _found(self._finder.find(_to_track(track), need, lrclib))
+
+    def _do_read_file(self, _id, _cancel, path: str, name: str) -> Any:
+        """A music file that the person already has. Its cover is put beside it."""
+        file = Path(path)
+        song = read_song(file, name)
+        cover = file.with_name("cover") if song.cover else None
+        if cover:
+            cover.write_bytes(song.cover)
+        return {
+            "track": _track(song.track),
+            "mime": song.mime,
+            "cover": cover and str(cover),
+            "lyrics": _lyrics(song.lyrics),
+            "apple_lossless": song.apple_lossless,
+        }
+
+    def _do_same_song(
+        self, _id, _cancel, track: dict[str, Any], candidates: list[dict[str, Any]]
+    ) -> Any:
+        same = SongIndex(map(_to_track, candidates)).find(_to_track(track))
+        return same and same.id
 
     def _do_version(self, _id, _cancel) -> Any:
         return self._ytdlp.version()
@@ -259,10 +292,13 @@ def _found(f: Found) -> dict[str, Any]:
     return {
         "track": _track(f.track),
         "cover": base64.b64encode(f.cover).decode() if f.cover else None,
-        "lyrics": f.lyrics
-        and {"text": f.lyrics.text, "timed": f.lyrics.timed, "source": f.lyrics.source},
+        "lyrics": _lyrics(f.lyrics),
         "looked": sorted(f.looked),
     }
+
+
+def _lyrics(found: Lyrics | None) -> dict[str, Any] | None:
+    return found and {"text": found.text, "timed": found.timed, "source": found.source}
 
 
 def _card(c: Card) -> dict[str, Any]:

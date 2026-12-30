@@ -36,6 +36,7 @@ import tunelink.link.IdentityFile
 import tunelink.link.LinkConnector
 import tunelink.media.AccountInfo
 import tunelink.media.Card
+import tunelink.media.Chosen
 import tunelink.media.Dated
 import tunelink.media.Downloaded
 import tunelink.media.Found
@@ -44,10 +45,13 @@ import tunelink.media.Listed
 import tunelink.media.MediaFailed
 import tunelink.media.Page
 import tunelink.media.Shelf
+import tunelink.media.SongFile
+import tunelink.media.SongFiles
 import tunelink.media.SongList
 import tunelink.media.Source
 import tunelink.media.YouTube
 import tunelink.play.Place
+import tunelink.play.PlayedSongs
 import tunelink.play.Player
 import tunelink.play.PlayerState
 import tunelink.play.Repeat
@@ -63,6 +67,7 @@ class Stage(folder: File) : AutoCloseable {
     val player = FakePlayer()
     val youtube = FakeYouTube()
     val platform = FakePlatform()
+    val files = FakeSongFiles()
     val app: App
     private val installer = object : Installer {
         override val isAllowed = false
@@ -86,7 +91,7 @@ class Stage(folder: File) : AutoCloseable {
             override fun dial(address: String): ByteStream = throw IOException("no PC here")
         }
         app = App(
-            scope, store, audio, LinkConnector(identity, store, audio, "Pixel"), dialer, settings, youtube,
+            scope, store, audio, LinkConnector(identity, store, audio, "Pixel"), dialer, settings, youtube, files, { null },
             MutableStateFlow(true),
             Updates(scope, settings, "0.1.0", Releases("http://127.0.0.1:1/"), installer, folder.resolve("update")),
         ) { player }
@@ -145,6 +150,7 @@ class FakePlayer : Player {
     override fun next() = jumpTo(state.value.index + 1)
     override fun previous() = jumpTo(state.value.index - 1)
     override fun seekTo(positionMs: Long) { this.positionMs = positionMs }
+    override fun stopWaiting() = state.update { it.copy(coming = null) }
     override fun setRepeat(repeat: Repeat) = state.update { it.copy(repeat = repeat) }
 }
 
@@ -201,11 +207,11 @@ class FakeYouTube : YouTube {
     override suspend fun savedHome(source: Source): Dated<List<Shelf>>? = null
 
     override suspend fun download(
-        track: Track, folder: File, lrclib: Boolean, account: Int, many: Boolean, have: File?,
+        track: Track, folder: File, lrclib: Boolean, account: Int, have: File?,
         onProgress: (Long, Long?) -> Unit,
     ): Downloaded = throw MediaFailed("No downloads here.")
 
-    override suspend fun fetchToPlay(track: Track, folder: File, account: Int, onProgress: (Long, Long?) -> Unit): File =
+    override suspend fun fetchToPlay(track: Track, folder: File, account: Int, arrival: PlayedSongs.Arrival): File =
         folder.resolve("audio.m4a").apply { writeText("sound") }
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
@@ -217,6 +223,16 @@ class FakeYouTube : YouTube {
     private companion object {
         const val AT = 1_798_500_000_000L
     }
+}
+
+/** Every file is a song named like it, except those that begin with "bad". */
+class FakeSongFiles : SongFiles {
+    override suspend fun read(file: File, name: String): SongFile {
+        if (name.startsWith("bad")) throw MediaFailed("it is damaged, or no music")
+        return SongFile(Track("", name.substringBeforeLast('.'), listOf("Mira Vale"), null, 200_000), "audio/mpeg", null, null, false)
+    }
+
+    override suspend fun same(track: Track, candidates: List<Track>): String? = null
 }
 
 class FakePlatform : Platform {
@@ -238,5 +254,6 @@ class FakePlatform : Platform {
     @Composable override fun SystemBars(isDark: Boolean) = Unit
     @Composable override fun OnBack(isEnabled: Boolean, back: () -> Unit) { if (isEnabled) goBack = back }
     @Composable override fun rememberPermission(which: Permission, onAnswer: (Boolean) -> Unit): () -> Unit = { onAnswer(true) }
+    @Composable override fun rememberMusicPicker(folder: Boolean, onChosen: (Chosen) -> Unit): () -> Unit = {}
     override fun switchBluetoothOn() = Unit
 }

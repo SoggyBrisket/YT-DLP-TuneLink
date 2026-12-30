@@ -47,6 +47,10 @@ Source: "{#Source}\app\*"; DestDir: "{app}\app"; Flags: recursesubdirs ignorever
 Name: "{autoprograms}\TuneLink"; Filename: "{app}\app\python\pythonw.exe"; Parameters: "-I -m tunelink"; WorkingDir: "{app}"; IconFilename: "{app}\app\tunelink.ico"; AppUserModelID: "SoggyBrisket.TuneLink"
 Name: "{autodesktop}\TuneLink"; Filename: "{app}\app\python\pythonw.exe"; Parameters: "-I -m tunelink"; WorkingDir: "{app}"; IconFilename: "{app}\app\tunelink.ico"; AppUserModelID: "SoggyBrisket.TuneLink"; Tasks: desktopicon
 
+[Registry]
+; The app makes this entry while podcasts are watched for (ui/background.py). It goes with the app.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "TuneLink"; Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 Filename: "{app}\app\python\pythonw.exe"; Parameters: "-I -m tunelink"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,TuneLink}"; Flags: postinstall nowait skipifsilent
 Filename: "{app}\app\python\pythonw.exe"; Parameters: "-I -m tunelink"; WorkingDir: "{app}"; Flags: nowait; Check: IsUpdate

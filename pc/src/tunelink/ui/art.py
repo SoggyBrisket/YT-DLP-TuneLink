@@ -38,6 +38,7 @@ from PySide6.QtNetwork import (
 )
 
 from tunelink.core.model import Track
+from tunelink.media.covers import MAX_COVER, picture_type
 
 from .icons import draw
 
@@ -48,17 +49,24 @@ NO_LIMIT = 0
 MEMORY_BYTES = 64 * 1024 * 1024
 MAX_PICTURE_BYTES = 4 * 1024 * 1024
 MAX_SIDE = 640
+COVER_SIDE, MAX_COVER_SIDE = 1000, 1600  # of covers from music files: made this, if over that
 SMALL_SIDE = 240
 # A paired phone can send any address with a song, so only YouTube's picture servers are asked.
 _HOSTS = re.compile(r"(.+\.)?(ytimg\.com|ggpht\.com|googleusercontent\.com)")
+SAVED = "saved:"  # begins the name of a picture that isn't on the web
 _SIZE_IN_URL = re.compile(r"=w\d+-h\d+")
 
 
 def track_picture(track: Track) -> str | None:
+    """Where it is on the web. For a file: a name under which only a saved picture is found."""
     if track.thumbnail_url:
         return track.thumbnail_url
     # yt-dlp's search of YouTube Music gives no pictures, but every video has this one.
-    return f"https://i.ytimg.com/vi/{track.video_id}/mqdefault.jpg" if track.video_id else None
+    return (
+        f"https://i.ytimg.com/vi/{track.video_id}/mqdefault.jpg"
+        if track.video_id
+        else SAVED + track.id
+    )
 
 
 def is_allowed(url: str) -> bool:
@@ -246,6 +254,33 @@ class Art(QObject):
             reply.abort()
 
 
+def fit_cover(data: bytes) -> bytes | None:
+    """A cover from a music file, in a size that devices keep and send. Files hold some of many
+    megabytes. None if it isn't a picture."""
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    size = QImageReader(buffer).size()
+    fits = 0 < max(size.width(), size.height()) <= MAX_COVER_SIDE
+    if fits and len(data) <= MAX_COVER and picture_type(data):
+        return data
+    picture = decode(QByteArray(data), COVER_SIDE)
+    if picture is None:
+        return None
+    # JPEG has no transparency, and would show it as black.
+    whole = QImage(picture.size(), QImage.Format.Format_RGB32)
+    whole.fill(QColor("white"))
+    painter = QPainter(whole)
+    painter.drawImage(0, 0, picture)
+    painter.end()
+    for quality in (90, 75, 50):
+        out = QBuffer()
+        out.open(QBuffer.OpenModeFlag.WriteOnly)
+        whole.save(out, "JPEG", quality)
+        if 0 < out.size() <= MAX_COVER:
+            return bytes(out.data())
+    return None
+
+
 def decode(data: QByteArray, side: int = MAX_SIDE) -> QImage | None:
     buffer = QBuffer(data)
     buffer.open(QBuffer.OpenModeFlag.ReadOnly)
@@ -271,4 +306,6 @@ def _bytes_of(p: QPixmap) -> int:
 
 
 def first_picture(tracks: Iterable[Track]) -> str | None:
-    return next((u for t in tracks if (u := track_picture(t))), None)
+    """From the web if there is one: a file may have no picture at all."""
+    found = [u for t in tracks if (u := track_picture(t))]
+    return next((u for u in found if not u.startswith(SAVED)), found[0] if found else None)

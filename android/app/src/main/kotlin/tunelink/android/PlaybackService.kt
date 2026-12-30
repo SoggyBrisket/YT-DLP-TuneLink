@@ -24,7 +24,7 @@ class PlaybackService : MediaSessionService() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        session = MediaSession.Builder(this, player.exo)
+        session = MediaSession.Builder(this, player.forAndroid)
             .setSessionActivity(open)
             .setCallback(Callback())
             .setMediaButtonPreferences(

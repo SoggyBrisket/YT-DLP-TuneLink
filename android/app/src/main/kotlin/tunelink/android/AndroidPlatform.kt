@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -51,6 +52,9 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import java.util.concurrent.Executors
+import tunelink.media.Chosen
+import tunelink.phone.ChosenFiles
+import tunelink.phone.ChosenFolder
 import tunelink.scan.CodeReader
 import tunelink.ui.Fold
 import tunelink.ui.Permission
@@ -116,6 +120,25 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
         return {
             if (name == null || activity.checkSelfPermission(name) == PackageManager.PERMISSION_GRANTED) onAnswer(true)
             else launcher.launch(name)
+        }
+    }
+
+    @Composable
+    override fun rememberMusicPicker(folder: Boolean, onChosen: (Chosen) -> Unit): () -> Unit {
+        val resolver = activity.applicationContext.contentResolver
+        val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { chosen ->
+            if (chosen.isNotEmpty()) onChosen(ChosenFiles(resolver, chosen))
+        }
+        val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { chosen ->
+            if (chosen != null) onChosen(ChosenFolder(resolver, chosen))
+        }
+        return {
+            try {
+                // Some places call Ogg files "application/ogg".
+                if (folder) tree.launch(MUSIC_FOLDER) else files.launch(arrayOf("audio/*", "application/ogg"))
+            } catch (_: ActivityNotFoundException) {
+                // A device without Android's file picker.
+            }
         }
     }
 
@@ -223,5 +246,8 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
             "https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3D" +
             "https%253A%252F%252Fmusic.youtube.com%252F"
         val SITES = listOf("google.com", "youtube.com")
+
+        /** Where the picker starts: Android doesn't let anyone choose the whole storage or Download. */
+        val MUSIC_FOLDER: Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Music")
     }
 }

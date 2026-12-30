@@ -1,13 +1,20 @@
-"""Plays songs: the queue, smart shuffle, repeat, and songs that are still on their way here."""
+"""Plays songs: the queue, smart shuffle, repeat, and songs that are still on their way here.
+
+A song that someone picks can take a while to come. Until then the one that plays goes on, with its
+queue, and the pick waits with a queue of its own (`_coming`), which takes over once it can start.
+If nothing plays, a saved song fills the silence (`filling`).
+"""
 
 from __future__ import annotations
 
 import logging
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -25,10 +32,14 @@ log = logging.getLogger(__name__)
 
 RESTART_AFTER_MS = 3000  # "previous" starts the song again once it has played this long
 MAX_HISTORY = 200
-# When a song has played this long, or half of it, the next one is got ready. YouTube can hold a
-# song back for 40 seconds, and who listens this long mostly goes on listening.
+# In a playlist or album the next song is got ready as soon as this one is all here. After a song
+# from a search it waits until this one has played so long, or half of it: people try out several.
 AHEAD_AFTER_MS = 20_000
+NOT_CONNECTED = "it isn't on this PC, and the device that has it isn't connected"
 MAX_FAILED = 3  # after as many failures in a row the queue stops: probably the internet is gone
+
+FILL_AFTER_MS = 2000  # a song that comes sooner needs nothing to fill the silence
+FILL_AT_LEAST = 4  # seconds. Nor one that YouTube gives so soon
 
 _State = QMediaPlayer.PlaybackState
 _Status = QMediaPlayer.MediaStatus
@@ -48,6 +59,19 @@ class Origin:
     place: str = ""  # the page's key, to show which page is playing
     songs: Callable[[], list[Track]] = list  # asked for every shuffle draw, so edits count
     online: bool = False  # songs needn't be downloaded to be drawn
+
+    @property
+    def is_list(self) -> bool:
+        """A playlist, an album or the like, which people play through."""
+        return bool(self.place) and not self.place.startswith("search:")
+
+
+# What makes up a place in a queue. `_Place` is one that isn't used at the moment.
+_FIELDS = (
+    "track", "origin", "shuffling", "loading",
+    "_songs", "_at", "_extra", "_history", "_drawn", "_chosen", "_asked_at",
+)  # fmt: skip
+_Place = dict[str, Any]
 
 
 class Player(QObject):
@@ -84,6 +108,15 @@ class Player(QObject):
         self._asked_at: float | None = None  # when this song was asked for, until it sounds
         self._chosen = False  # the person picked this song, so the queue doesn't leave it
         self._failed: list[str] = []  # songs the queue passed since one last played
+        self._coming: _Place | None = None  # where to go on once its song can start
+        self.filling = False  # a saved song plays only until the coming one starts
+        self.fills = True  # the person's switch for that
+        self._picking = False  # a person is choosing, so what plays may go on meanwhile
+        self._outcome = ""  # of that: "started", "waits", "refused" or nothing happened
+        self._fill_timer = QTimer(self)
+        self._fill_timer.setSingleShot(True)
+        self._fill_timer.setInterval(FILL_AFTER_MS)
+        self._fill_timer.timeout.connect(self._fill)
 
         self.queue_changed.connect(self._look_again)
         self._audio = QAudioOutput(self)
@@ -116,30 +149,124 @@ class Player(QObject):
 
     @property
     def wants(self) -> set[str]:
-        """Ids of the song that plays and of the one that is got ready to follow it."""
-        return {id for id in (self.track and self.track.id, self._asked_ahead) if id}
+        """Ids of the song that plays, the one waited for, and the one got ready to follow."""
+        songs = {t.id for t in (self.track, self.awaited) if t}
+        return songs | {self._asked_ahead} if self._asked_ahead else songs
+
+    @property
+    def awaited(self) -> Track | None:
+        """The song that starts as soon as it can."""
+        if self._coming:
+            return self._coming["track"]
+        return self.track if self.loading else None
+
+    # --- picking a song while another one plays -------------------------------------
+
+    def _place(self) -> _Place:
+        values = {name: getattr(self, name) for name in _FIELDS}
+        return {k: list(v) if isinstance(v, list) else v for k, v in values.items()}
+
+    def _go_to(self, place: _Place) -> None:
+        for name, value in place.items():
+            setattr(self, name, value)
+
+    @contextmanager
+    def _pick(self, further: bool = False) -> Iterator[None]:
+        """Around a change of the queue that starts a song. If the song isn't here and another one
+        plays, all of the change is put aside until it is. `further`: count from the song that
+        is waited for, not from the one that plays."""
+        now = self._place()
+        if further and self._coming:
+            self._go_to(self._coming)
+        self._picking, self._outcome = True, ""
+        try:
+            yield
+        finally:
+            self._picking = False
+        if self._outcome != "started":
+            then = self._place()
+            self._go_to(now)
+            if self._outcome == "waits":
+                self._coming, self._asked_ahead, self._look_ahead = then, None, True
+                if self.filling:
+                    self._show_queue_of_coming()
+        self.queue_changed.emit()
+        self.changed.emit()
+        if self._outcome == "waits":
+            self.wanted.emit(self._coming["track"])  # last, because it may be here at once
+
+    def _switch(self, play: bool = True) -> None:
+        """To the song that was waited for, whether it is here or not."""
+        place, self._coming = self._coming, None
+        self._go_to(place)
+        self._start(self.track, self._at, remember=False, chosen=self._chosen, play=play)
+        self.queue_changed.emit()
+
+    def _show_queue_of_coming(self) -> None:
+        """While a saved song fills the silence, with the coming song in front."""
+        filler = self.track
+        self._go_to(self._coming)
+        self.track, self.loading, self._asked_at = filler, False, None
+        self._extra, self._history = list(self._extra), list(self._history)
+        if self._songs[self._at : self._at + 1] == [self._coming["track"]] and self._at >= 0:
+            self._at -= 1
+
+    def stop_waiting(self) -> None:
+        """What plays goes on. If nothing does, the song stays in the bar, and Play tries again."""
+        if self.filling:
+            self._songs, self._at, self.origin, self.shuffling = [], -1, None, False
+        self._end_waiting()
+
+    def _end_waiting(self) -> None:
+        self.filling = False
+        self._coming, self.loading, self._look_ahead = None, False, True
+        self._fill_timer.stop()
+        self.queue_changed.emit()
+        self.changed.emit()
+
+    def _fill(self) -> None:
+        """Play a saved song while the silence would last."""
+        if not self.fills or not self.loading:
+            return
+        copy = self._copies.find(self.track.id)
+        if copy and 0 < copy.held_for < FILL_AT_LEAST:
+            return
+        saved, votes = {f.track_id for f in self._store.files()}, self._store.scores()
+        songs = {t.id: t for t in self._store.tracks() if t.id in saved and t.id != self.track.id}
+        id = self._draw_from(songs, votes)
+        path = id and self._media.find(id)
+        if not path:
+            return
+        self._coming, self.filling = self._place(), True
+        self.track = songs[id]
+        self._show_queue_of_coming()
+        self._media_player.setSource(QUrl.fromLocalFile(str(path)))
+        self._media_player.play()
+        self.queue_changed.emit()
+        self.changed.emit()
 
     def play(self, songs: list[Track], at: int, origin: Origin) -> None:
         """Play this song, then the ones after it. Ends smart shuffle."""
-        self._songs, self.origin, self.shuffling = list(songs), origin, False
-        self._drawn = None
-        self._start(self._songs[at], at, chosen=True)
-        self.queue_changed.emit()
+        with self._pick():
+            self._songs, self.origin, self.shuffling = list(songs), origin, False
+            self._drawn = None
+            self._start(self._songs[at], at, chosen=True)
 
     def shuffle(self, origin: Origin) -> bool:
         """Play a song drawn by chance from there, and go on like that."""
-        self._songs, self.origin, self._at = origin.songs(), origin, -1
-        self._drawn = None
         self._failed.clear()
-        self.shuffling = self._draw()
-        self.queue_changed.emit()
-        self.changed.emit()
-        return self.shuffling
+        with self._pick():
+            self._songs, self.origin, self._at = origin.songs(), origin, -1
+            self._drawn = None
+            found = self.shuffling = self._draw()
+        return found
 
     def set_shuffling(self, on: bool) -> None:
         """From the next song on. The one that plays carries on."""
         self.shuffling = on and self.origin is not None
         self._drawn = None
+        if self._coming:
+            self._coming.update(shuffling=on and self._coming["origin"] is not None, _drawn=None)
         if not self.shuffling and self.track:
             ids = [t.id for t in self._songs]
             self._at = ids.index(self.track.id) if self.track.id in ids else self._at
@@ -153,12 +280,18 @@ class Player(QObject):
         self.changed.emit()
 
     def add_next(self, tracks: list[Track]) -> None:
-        self._extra[:0] = tracks
+        for extra in self._extras():
+            extra[:0] = tracks
         self._after_adding()
 
     def add_last(self, tracks: list[Track]) -> None:
-        self._extra += tracks
+        for extra in self._extras():
+            extra += tracks
         self._after_adding()
+
+    def _extras(self) -> list[list[Track]]:
+        """Songs added by hand stand in both queues while a song is waited for."""
+        return [self._extra, self._coming["_extra"]] if self._coming else [self._extra]
 
     def _after_adding(self) -> None:
         if self.track is None:
@@ -167,19 +300,23 @@ class Player(QObject):
 
     def remove_extra(self, at: int) -> None:
         if 0 <= at < len(self._extra):
-            del self._extra[at]
+            track = self._extra.pop(at)
+            if self._coming and track in self._coming["_extra"]:
+                self._coming["_extra"].remove(track)
+            elif self._coming and track == self._coming["track"]:
+                self.stop_waiting()
             self.queue_changed.emit()
 
     def play_extra(self, at: int) -> None:
         if 0 <= at < len(self._extra):
-            self._start(self._extra.pop(at), self._at, chosen=True)
-            self.queue_changed.emit()
+            with self._pick():
+                self._start(self._extra.pop(at), self._at, chosen=True)
 
     def play_at(self, at: int) -> None:
         """Jump to a song further on in the queue."""
         if 0 <= at < len(self._songs):
-            self._start(self._songs[at], at, chosen=True)
-            self.queue_changed.emit()
+            with self._pick():
+                self._start(self._songs[at], at, chosen=True)
 
     def upcoming(self, limit: int = 50) -> tuple[list[Track], list[tuple[int, Track]]]:
         """Songs added by hand, then the rest of the list with their place in it."""
@@ -192,15 +329,18 @@ class Player(QObject):
 
     def next(self) -> None:
         self._failed.clear()
-        self._advance(by_person=True)
+        with self._pick(further=True):
+            self._advance(by_person=True)
 
     def previous(self) -> None:
-        if not self.loading and self._media_player.position() > RESTART_AFTER_MS:
+        if self._coming and not self.filling:
+            self.stop_waiting()  # back to the song that still plays
+        elif not self.awaited and self._media_player.position() > RESTART_AFTER_MS:
             self.seek(0)
         elif self._history:
-            track, at = self._history.pop()
-            self._start(track, at, remember=False, chosen=True)
-            self.queue_changed.emit()
+            with self._pick():
+                track, at = self._history.pop()
+                self._start(track, at, remember=False, chosen=True)
         elif self.track:
             self.seek(0)
 
@@ -213,7 +353,6 @@ class Player(QObject):
             self._start(self._songs[at], at)
         elif by_person and self.track:
             self.said.emit("That was the last song in the queue")
-        self.queue_changed.emit()
 
     def _following(self) -> int | None:
         """The next song of the list that can play."""
@@ -241,37 +380,42 @@ class Player(QObject):
         if ahead and ahead.id in ready and votes.get(ahead.id, 0) > score.LOWEST:
             id = ahead.id
         else:
-            id = self._pick(ready, votes)
+            id = self._draw_from(ready, votes)
         if id is None and self._failed:
             return True  # gone() has said why it is silent
         if id is None:
             self.said.emit(
                 f"Nothing to shuffle: it needs downloaded songs with a score above {score.LOWEST}"
             )
-            self.changed.emit()
             return False
         ids = [t.id for t in self._songs]
         self._start(ready[id], ids.index(id) if id in ids else self._at)
         return True
 
-    def _pick(self, ready: dict[str, Track], votes: dict[str, int]) -> str | None:
+    def _draw_from(self, ready: dict[str, Track], votes: dict[str, int]) -> str | None:
         scores = {id: votes.get(id, 0) for id in ready}
         return score.pick(scores, self.played, random.random())
 
     # --- playing --------------------------------------------------------------------
 
-    def _start(self, track: Track, at: int, remember: bool = True, chosen: bool = False) -> None:
-        if remember and self.track and self.track.id not in self._failed:
+    def _start(
+        self,
+        track: Track,
+        at: int,
+        remember: bool = True,
+        chosen: bool = False,
+        play: bool = True,
+    ) -> None:
+        # What only filled the silence, or was skipped before it came, isn't gone back to.
+        played = self.track and not self.filling and not self.loading
+        if remember and played and self.track.id not in self._failed:
             self._history = [*self._history, (self.track, self._at)][-MAX_HISTORY:]
         self._chosen = chosen
         if chosen:
             self._failed.clear()
         if self.track is None or self.track.id != track.id or not self.loading:
             self._asked_at = time.monotonic()
-        self._at, self._asked_ahead, self._look_ahead = at, None, True
-        self.track = track
-        if self._resume and self._resume[0] != track.id:
-            self._resume = None
+        self._at, self.track = at, track
         path = self._media.find(track.id)
         copy = self._copies.find(track.id) if path is None else None
         if copy and copy.done:
@@ -279,15 +423,27 @@ class Player(QObject):
         elif copy and not copy.can_play:
             copy = None
         remote = self._manager.remote_file(track.id) if path is None and copy is None else None
-        self._end_stream()
         self.loading = path is None and copy is None and remote is None
+        if self.loading and self._picking and self.playing and not self.stalled:
+            self._outcome = "waits" if track.video_id else "refused"
+            if not track.video_id:
+                self._say_missing(track)
+            return
+        self._outcome = "started"
+        self._coming, self.filling = None, False
+        self._asked_ahead, self._look_ahead = None, True
+        if self._resume and self._resume[0] != track.id:
+            self._resume = None
+        self._end_stream()
+        self._fill_timer.stop()
         if self.loading:
             self._media_player.setSource(QUrl())
             self.changed.emit()
             if track.video_id:
+                self._fill_timer.start()
                 self.wanted.emit(track)
             else:
-                self.gone(track, "it isn't on this PC, and the device that has it isn't connected")
+                self.gone(track, NOT_CONNECTED)
             return
         self._failed.clear()
         self.played = [*self.played, track.id][-score.MAX_RECENT :]
@@ -297,16 +453,26 @@ class Player(QObject):
             self._play_stream(Reading(copy), copy.path.suffix)
         else:
             self._play_stream(RemoteAudio(*remote), SUFFIX_BY_MIME[remote[1].mime])
-        self._media_player.play()
+        if play:
+            self._media_player.play()
         self.changed.emit()
+
+    def _say_missing(self, track: Track) -> None:
+        self.said.emit(f"Couldn't get “{track.title}”: {NOT_CONNECTED}")
 
     def arrived(self, track: Track) -> None:
         """It was wanted, and can be played now."""
-        if self.loading and self.track and self.track.id == track.id:
+        if self._coming and self._coming["track"].id == track.id:
+            # Paused means silence. But a song that only filled in is paused to get rid of it.
+            self._switch(play=self.playing or self.filling)
+        elif self.loading and self.track and self.track.id == track.id:
             self._start(track, self._at, remember=False)
 
     def gone(self, track: Track, why: str | None, stop: bool = False) -> None:
         """A download failed, or with no reason: was cancelled. `stop`: the next would fail too."""
+        if self._coming and self._coming["track"].id == track.id:
+            self._coming_failed(track, why, stop)
+            return
         here = self.loading and self.track is not None and self.track.id == track.id
         if here:
             self.loading = False  # it stays in the bar, where toggle() tries again
@@ -323,10 +489,33 @@ class Player(QObject):
             return
         self.said.emit(f"Couldn't get “{track.title}”: {why}")
         if go_on:
-            self._advance(by_person=False)
+            self._go_on()
+
+    def _coming_failed(self, track: Track, why: str | None, stop: bool) -> None:
+        """What plays goes on. If nobody picked that very song, the one after it is tried."""
+        if not why or self._coming["_chosen"] or stop:
+            if self.filling:
+                self._at = self._coming["_at"]  # the songs after it can still come
+            self._end_waiting()
+            if why:
+                self.said.emit(f"Couldn't get “{track.title}”: {why}")
+            return
+        self._failed.append(track.id)
+        self.said.emit(f"Couldn't get “{track.title}”: {why}")
+        if len(self._failed) < MAX_FAILED:
+            with self._pick(further=True):
+                self._advance(by_person=False)
+        if self._coming and self._coming["track"].id == track.id:
+            self._end_waiting()  # there is no other
+
+    def _go_on(self) -> None:
+        self._advance(by_person=False)
+        self.queue_changed.emit()
+        self.changed.emit()
 
     def _forget(self) -> None:
         self.track, self.loading, self.shuffling = None, False, False
+        self._coming, self.filling = None, False
         self.changed.emit()
         self.queue_changed.emit()
         self.moved.emit(0, 0)
@@ -381,15 +570,14 @@ class Player(QObject):
             self._asked_at = None
         # So that there is no silence between them. Only one song is fetched at a time, so this one
         # has to be here first.
+        if not self._look_ahead or self._coming:
+            return
         here = self._stream is None or self._stream.audio.is_complete
-        if (
-            self._look_ahead
-            and here
-            and ms > min(AHEAD_AFTER_MS, self._media_player.duration() / 2)
-        ):
-            if self._media_player.duration() > 0:
-                self._look_ahead = False
-                self._get_next_ready()
+        length = self._media_player.duration()
+        through = self.shuffling or self.origin is not None and self.origin.is_list
+        if here and length > 0 and ms > (0 if through else min(AHEAD_AFTER_MS, length / 2)):
+            self._look_ahead = False
+            self._get_next_ready()
 
     def _look_again(self) -> None:
         self._look_ahead = True
@@ -402,7 +590,7 @@ class Player(QObject):
         elif self.shuffling:
             ready = self._candidates()
             if self._drawn is None or self._drawn.id not in ready:
-                self._drawn = ready.get(self._pick(ready, self._store.scores()))
+                self._drawn = ready.get(self._draw_from(ready, self._store.scores()))
             after = self._drawn
         else:
             at = self._following()
@@ -423,13 +611,15 @@ class Player(QObject):
             self.seek(ms)
         if status != _Status.EndOfMedia:
             return
-        if self._stream and self._stream.audio.error:
+        if self._coming:
+            self._switch()
+        elif self._stream and self._stream.audio.error:
             self._lose_stream()
         elif self.repeat is Repeat.ONE:
             self.seek(0)
             self._media_player.play()
         else:
-            self._advance(by_person=False)
+            self._go_on()
 
     def _on_error(self, _, text: str) -> None:
         if self.track and not self.loading:
@@ -456,6 +646,9 @@ class Player(QObject):
             self.changed.emit()
 
     def _lose_stream(self) -> None:
+        if self._coming:
+            self._switch()
+            return
         audio = self._stream.audio
         if isinstance(audio, Reading):  # it stays in the bar, where Play goes on from here
             self._resume = (self.track.id, self._media_player.position())

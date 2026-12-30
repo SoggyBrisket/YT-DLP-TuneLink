@@ -3,6 +3,7 @@ package tunelink
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -162,34 +163,54 @@ class MediaTest {
         resting.stopAll()
         assertEquals("Stopped. 1 of 2 songs downloaded.", resting.batch.value!!.end)
         assertTrue(resting.state.value.isEmpty())
-        resting.startAll(songs("slowslowslo"))
-        waitFor("progress") { resting.state.value["yt:slowslowslo"] is Download.Running }
-        resting.stopAll()
-        waitFor("nothing left behind") { audio.root.list()!!.none { it.startsWith(".download") } }
-        resting.forgetBatch()
+        // Nor does one that was picked by hand wait for a long list, but it rests like the others.
+        assertEquals(1, resting.startAll(songs("iiiiiiiiiii"), first = true))
+        assertEquals(Download.Waiting, resting.state.value["yt:iiiiiiiiiii"])
+        resting.cancel("yt:iiiiiiiiiii")
         assertEquals(null, resting.batch.value)
+        val slow = Downloads(scope, youtube, audio, extras) {}
+        slow.startAll(songs("slowslowslo", "jjjjjjjjjjj"))
+        waitFor("progress") { slow.state.value["yt:slowslowslo"] is Download.Running }
+        slow.startAll(songs("kkkkkkkkkkk", "jjjjjjjjjjj"), first = true)
+        assertEquals(false to 3, slow.batch.value!!.let { it.isSmall to it.total })
+        slow.stopAll()
+        waitFor("nothing left behind") { audio.root.list()!!.none { it.startsWith(".download") } }
+        slow.forgetBatch()
+        assertEquals(null, slow.batch.value)
     }
 
-    @Test fun `uses the account only for a song by itself, and only if it may`(): Unit = runBlocking {
+    @Test fun `uses the account for a song that needs it, and rests when it was used enough`(): Unit = runBlocking {
         val song = Track("yt:wantssignin", "Guarded")
-        suspend fun fetch(account: Int = 30, many: Boolean = false) =
-            youtube.download(song, java.nio.file.Files.createTempDirectory(folder, "song").toFile(), false, account, many) { _, _ -> }
-        fun refusal(account: Int = 30, many: Boolean = false) =
-            assertThrows<Refused> { runBlocking { fetch(account, many) } }.message!!
+        suspend fun fetch(account: Int = 30) =
+            youtube.download(song, java.nio.file.Files.createTempDirectory(folder, "song").toFile(), false, account) { _, _ -> }
+        fun refusal(account: Int = 30) =
+            assertThrows<Refused> { runBlocking { fetch(account) } }.message!!
         assertTrue("sign in under Settings" in refusal())
-        youtube.signIn("SID=a; __Secure-3PAPISID=b")
-        assertEquals("0123456789", fetch().file.readText())
-        assertTrue("switched off" in refusal(account = 0))
-        assertTrue("many songs at once" in refusal(many = true))
-
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val audio = AudioFolder(folder.toFile(), Store(TestDatabase()))
         val extras = Extras(scope, Store(TestDatabase()), audio.covers, youtube, testSettings(), MutableStateFlow(true)) {}
-        val queue = Downloads(scope, youtube, audio, extras, 1L..2L) {}
-        queue.startAll(listOf(song, Track("yt:aaaaaaaaaaa", "Other")))
+        var limit = 10
+        val queue = Downloads(scope, youtube, audio, extras, 1L..2L, accountLimit = { limit }) {}
+        val songs = (1..9).map { Track("yt:wantssign0$it", "Song $it") }
+        queue.startAll(songs)
         waitFor("the refusal") { queue.batch.value?.end != null }
-        assertTrue("many songs at once" in queue.batch.value!!.end!!)
-        assertEquals("0123456789", queue.start(song).await().readText())
+        assertEquals(true to 1, queue.batch.value!!.let { it.signIn to it.failed.size }) // told once
+        youtube.signIn("SID=a; __Secure-3PAPISID=b")
+        assertEquals("0123456789", fetch().file.readText())
+        assertTrue("switched off" in refusal(account = 0))
+
+        // One use is gone, and 3 of 10 are left for playing.
+        queue.startAll(songs)
+        waitFor("the pause") { queue.batch.value?.pausedUntil != null }
+        val paused = queue.batch.value!!
+        assertTrue(paused.text.startsWith("6 of 9 songs downloaded. It goes on by itself at "), paused.text)
+        assertTrue(paused.pausedUntil!! - System.currentTimeMillis() in 3_500_000L..3_600_000L)
+        assertEquals(listOf<Any?>(emptyList<Track>(), Download.Waiting), listOf(paused.failed, queue.state.value[songs[6].id]))
+        val sound = java.nio.file.Files.createTempDirectory(folder, "played").toFile()
+        assertEquals("0123456789", youtube.fetchToPlay(song, sound, 10, NOTHING).readText())
+        limit = 20 // the person allows more
+        waitFor("the end") { queue.batch.value?.end != null }
+        assertEquals("9 of 9 songs downloaded.", queue.batch.value!!.end)
     }
 
     @Test fun `saving a song that was played doesn't fetch it again`(): Unit = runBlocking {
@@ -198,14 +219,18 @@ class MediaTest {
         val audio = AudioFolder(folder.toFile(), store)
         val extras = Extras(scope, store, audio.covers, youtube, testSettings(), MutableStateFlow(true)) {}
         var fetched = 0
+        val waits = CopyOnWriteArrayList<Long>()
         val played = PlayedSongs(scope, folder.resolve("played").toFile(), 0) { track, folder, onProgress ->
             fetched++
-            youtube.fetchToPlay(track, folder, 30, onProgress)
+            youtube.fetchToPlay(track, folder, 30, object : PlayedSongs.Arrival by onProgress {
+                override fun held(millis: Long) { waits += millis }
+            })
         }
         val downloads = Downloads(scope, youtube, audio, extras, played = played) {}
         val track = Track("yt:abcdefghijk", "A song", listOf("Ann"))
         played.open(played.get(track)).close()
         waitFor("the song") { played.isHere(track.id) }
+        assertEquals(listOf(5_500L), waits.toList())
         assertEquals(null, audio.find(track.id)) // playing puts nothing into the library
         val sound = played.find(track.id)!!.let { copy -> played.open(copy).use { it.size } }
         // Longer than what YouTube would answer now, so it shows where the file came from.
@@ -225,6 +250,10 @@ class MediaTest {
 
     private companion object {
         const val PICTURE_SIZE = 11L + 256
+        val NOTHING = object : PlayedSongs.Arrival {
+            override fun invoke(done: Long, total: Long?) = Unit
+            override fun held(millis: Long) = Unit
+        }
     }
 
     @Test fun `downloads, joins and cancels`(): Unit = runBlocking {

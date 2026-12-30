@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tunelink.App
 import tunelink.core.Peer
@@ -46,6 +47,8 @@ import tunelink.devices.Status
 import tunelink.link.HandshakeFailed
 import tunelink.link.InvalidPairingCode
 import tunelink.link.PairingCode
+import tunelink.watch.WatchDesk
+import tunelink.watch.WatchView
 
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
@@ -86,6 +89,7 @@ fun DevicesPage(app: App, nav: Nav) {
                 else SideButton(text, Icons.Scan, canScan, scan)
             }
         }
+        item { app.watch?.let { WatchPanel(it) } }
     }
     leaving?.let { peer ->
         AlertDialog(
@@ -156,6 +160,36 @@ private fun DevicePanel(app: App, d: DeviceView, radio: Radio, onForget: () -> U
             if (d.status == Status.AWAY && radio == Radio.READY) PanelButton("Connect", Icons.Refresh) { app.devices.connectNow() }
         }
     }
+}
+
+/** Only on a phone that is set up for watches. */
+@Composable
+private fun WatchPanel(desk: WatchDesk) {
+    var watches by remember { mutableStateOf<List<WatchView>?>(null) }
+    LaunchedEffect(desk) {
+        while (true) {
+            watches = desk.look()
+            delay(2_000)
+        }
+    }
+    val all = watches ?: return
+    for (w in all.ifEmpty { listOf(null) }) Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Devices, null, tint = if (w?.state == WatchView.State.OPEN) look.accent else look.muted)
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(w?.name?.ifEmpty { null } ?: "Watch", style = MaterialTheme.typography.bodyLarge, color = look.text)
+                Text(watchText(w), style = MaterialTheme.typography.bodySmall, color = look.muted)
+            }
+        }
+    }
+}
+
+private fun watchText(w: WatchView?) = when (w?.state) {
+    null -> "No watch is connected to this phone. Check Bluetooth on both, and your watch's own app here."
+    WatchView.State.SILENT -> "Connected to this phone. TuneLink on it hasn't been in touch: open it there."
+    WatchView.State.CLOSED -> "Ready. TuneLink isn't open on it now."
+    WatchView.State.OPEN -> "TuneLink is open on it and connected."
+    WatchView.State.UNREACHED -> "TuneLink on it is asking, but the answers don't arrive. Restart the watch."
 }
 
 /** A plain button on a panel, where the usual colour of one wouldn't show. */

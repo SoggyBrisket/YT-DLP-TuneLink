@@ -106,6 +106,8 @@ internal fun sizeText(tracks: List<Track>): String? {
 @Composable
 fun SongListPage(app: App, nav: Nav, card: Card) {
     val state = remember(card) { nav.songLists.getOrPut(card) { SongListState() } }
+    LaunchedEffect(Unit) { app.lookAtAccount() }
+    val account by app.account.collectAsState()
     LaunchedEffect(card) { if (state.found == null) state.load(app, card) }
     val library by app.library.view.collectAsState()
     val downloads by app.downloads.state.collectAsState()
@@ -162,6 +164,7 @@ fun SongListPage(app: App, nav: Nav, card: Card) {
                         else if (found.songs.isEmpty()) "YouTube Music shows no songs here." else "Nothing is left to download.",
                         "A song that is on several albums is listed once.".takeIf { card.kind == Kind.ARTIST && tracks.isNotEmpty() },
                         "${songsText(here)} ${if (here == 1) "is" else "are"} on this phone already, or being downloaded.".takeIf { here > 0 },
+                        app.mayUse(account, app.settings.accountLimit).takeIf { tracks.isNotEmpty() },
                     )
                     Small(lines.joinToString(" "), Modifier.padding(horizontal = room.margin, vertical = 4.dp))
                 }
@@ -214,7 +217,7 @@ private fun ChoiceRow(track: Track, onRemove: () -> Unit) {
 
 /** How far the downloads are that were asked for together, or how they went. */
 @Composable
-fun BatchLine(app: App) {
+fun BatchLine(app: App, nav: Nav) {
     val batch by app.downloads.batch.collectAsState()
     val b = batch ?: return
     Row(
@@ -222,9 +225,9 @@ fun BatchLine(app: App) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            b.end ?: "Downloading song ${minOf(b.done + b.failed.size + 1, b.total)} of ${b.total}",
-            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = look.text,
+            b.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = look.text,
         )
+        if (b.end != null && b.signIn) TextButton({ nav.open(Route.SignIn) }) { Text("Sign in") }
         if (b.end == null) TextButton({ app.downloads.stopAll() }) { Text("Stop") }
         else TextButton({ app.downloads.forgetBatch() }) { Text("OK") }
     }

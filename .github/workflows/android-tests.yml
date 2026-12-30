@@ -118,7 +118,7 @@ jobs:
       - uses: actions/checkout@v7
       - working-directory: android
         run: |
-          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install noiseprotocol==0.3.1 'cryptography>=43' ytmusicapi
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install noiseprotocol==0.3.1 'cryptography>=43' ytmusicapi mutagen
           TUNELINK_PYTHON=/tmp/v/bin/python ./gradlew --no-daemon --console=plain --continue :core:test :phone:test :screens:test
 
   windows:

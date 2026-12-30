@@ -68,8 +68,8 @@ android {
         applicationId = "app.tunelink"
         minSdk = 26
         targetSdk = 36 // 37 also needs ACCESS_LOCAL_NETWORK for Wi-Fi sync
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = 7
+        versionName = "0.6.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -105,6 +105,9 @@ android {
         kotlin.directories += listOf("../screens/src/main/kotlin", "../screens/src/shared/kotlin", "../watch/src/shared/kotlin")
         res.directories += "src/icon/res" // the watch app has it too
     }
+
+    // One small music file of each type.
+    sourceSets.named("androidTest") { assets.directories += "../../pc/tests/data/import" }
 
     if (isForVirtualPhone) testBuildType = "release"
 

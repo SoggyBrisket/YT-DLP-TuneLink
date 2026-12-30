@@ -72,11 +72,13 @@ the phone.
 | Search | Before: recent searches. After: chips All, YouTube Music, YouTube, then Songs (6, with Show all), Artists, Albums, Playlists, Videos |
 | Album, artist, playlist, mix | Cover, name, facts, Play, Smart shuffle, Save as playlist, songs; an artist also has albums and similar artists. Artists, albums, EPs and singles have Download all songs |
 | Download all songs | Number of songs, length and size, Download, Cancel, then every song with a ✕. For an artist: all albums, singles and EPs |
-| Library | Play, Smart shuffle, find, sort by title, artist, album or score, all songs |
+| Library | Play, Smart shuffle, Import music, find, sort by title, artist, album or score, all songs |
 | A playlist of ours | The same, with rename, delete and moving songs, in its own order |
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
+| Podcasts (PC) | Channels, with Look now and Add channel, then To watch, Watched and Older episodes. An episode has its picture with a line for the position, title, channel, length and day, its state, and one button: Play, Resume, Stop, Download, Try again, Sign in or Use my account |
+| An episode (PC) | The video with its controls, then title, Mark as watched and Keep for ever. The player bar is hidden here |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
-| Settings | Theme, YouTube account, Playback, Devices (copy saved songs from the phone, on at first), Storage, About with app updates and licences |
+| Settings | Theme, YouTube account, Playback, Podcasts (looking without the window, short videos, quality, days, room), Devices (copy saved songs from the phone, on at first), Storage, About with app updates and licences |
 | Now playing | Large cover, title, artist, Save for a song that isn't saved, where it plays from, what is up next or the lyrics |
 
 **Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
@@ -84,7 +86,7 @@ again only when the page is opened with a copy over a day old, or on Refresh, wh
 and mixes also have. Never at start, on a timer, or when the window comes back. If asking fails or the sign-in
 has ended, the saved copy stays and the message goes above it.
 
-**PC.** Sidebar (232 wide): Home, Search, Library; *From your account* YouTube Music, YouTube; *This app*
+**PC.** Sidebar (232 wide): Home, Search, Library, Podcasts with the number of episodes to watch; *From your account* YouTube Music, YouTube; *This app*
 Devices, Settings; *Playlists*. On top: back, forward and the search box, on every page. At the bottom the
 player bar (88 high). The queue opens on the right (320 wide), or over the page when the window is narrower
 than 1080. The smallest window is 780 by 560.
@@ -112,17 +114,29 @@ the player, the lyrics, and more. The player has title and artist, previous, pla
 Save takes the place of dislike and score for a song that isn't saved. The ring around the edge is the position. The
 **crown is the volume on every page**, and shows it large for a moment. More has smart shuffle, repeat, up next (pressing it
 skips to it) and the app's version. Swiping right on the player closes the app, as everywhere on the watch. The screen
-stays on only while lyrics are followed. It uses the phone's theme, but Midnight for the light ones. The font size counts up to 1.15.
+stays on only while lyrics are followed. The song's cover lies behind all three, with as much black over it as its
+lightest part needs: at most 38% lightness under the title and buttons, 22% under the score, and 17% on the other two pages. It uses the phone's theme, but Midnight for the light ones. The font size counts up to 1.15.
 
 ## How things behave
 
 - **Playing a song** in a list plays it, then the rest of that list. It ends smart shuffle. Songs that
-  aren't here come from YouTube when the queue reaches them. The next one is got ready once the song before it is
-  all here; on the PC also not before that has played for 20 seconds, or half of it if it is short. Smart shuffle
-  draws its next song at that moment too. With *Play songs from YouTube when the queue reaches
-  them* off, they are skipped.
+  aren't here come from YouTube when the queue reaches them. The next one, and only that, is got ready as soon as the song before it
+  is all here. After a song from a search that also has to play for 20 seconds, or half of it if it is short,
+  because people try out several there. Smart shuffle draws its next song at that moment too. With *Play songs
+  from YouTube when the queue reaches them* off, they are skipped.
+- **No silence before a song.** What plays goes on, with its queue, until the picked song can start. A line above
+  the player says what comes and when, with **Cancel**. The same goes for Next, also from headphones, the
+  notification and the watch. While waiting:
+  - Another pick takes the place of the first. Next counts from the song that is waited for. Previous cancels.
+  - A pause also counts for the song that comes: it arrives paused.
+  - If the song that plays ends first, the player goes to the one that is waited for, as if nothing had played.
+  - If the picked song fails, a message says why and nothing else changes. If it came through Next, the one after
+    it is tried, 3 at most.
+- **A saved song fills in** if nothing plays and the wait is longer than 2 seconds. It is drawn like in smart
+  shuffle, the line says why it plays, and it doesn't count as played. Pausing it doesn't pause the song that
+  comes, but pulled out headphones do. Cancel leaves only the saved song. Settings has a switch, on at first.
 - **Playing isn't downloading.** A song starts as soon as its first part is here, and the rest keeps coming.
-  YouTube holds a song back until the ads before it could have been watched. The PC's player bar counts that down.
+  YouTube holds a song back until the ads before it could have been watched. The line above the player counts that down.
   Going to a place that hasn't arrived waits for it. The last 15 songs stay on the device for a while, so
   playing or saving one again doesn't ask YouTube twice; the oldest goes first, and never one that plays, comes
   next or is being saved. They aren't in the library, don't sync, and paired devices don't see them. Home shows
@@ -140,14 +154,22 @@ stays on only while lyrics are followed. It uses the phone's theme, but Midnight
   listed once (same title apart from "feat." and "Remastered", same artist, within 3 seconds in length), and
   not at all if any copy is here. While an artist's albums are read it says how many, and Cancel stops it. An
   album that can't be read is named, and the rest is shown. It never uses the sign-in.
-- **Many downloads**, more than 3 songs at once, go one after the other with 5 to 8 seconds between them,
-  because YouTube refuses guests after some 300 songs in an hour (yt-dlp's wiki). A song that is played doesn't
-  wait for them. A song joins the library when its turn comes. One that fails doesn't stop the rest; 5 in a row,
-  or YouTube refusing, does. The account is never used for them. A song that is played or downloaded by itself
-  may use it if YouTube asks for a sign-in (`docs/account.md`). When YouTube refuses, the player stops too,
-  instead of asking for the next song, and if a sign-in would help, the message has a **Sign in** button (PC). "Downloading song 12 of 84" with Stop stands on the library, playlists, albums and
-  artists, and afterwards how it went, until OK. After the app was closed, Download all songs goes on
-  with what is missing. A public playlist has **Download all** on its page, which starts right away.
+- **Every download** waits in one queue, on the PC and the phone: one song at a time with 5 to 8 seconds between
+  them, because YouTube refuses guests after some 300 songs in an hour (yt-dlp's wiki). Up to 3 songs picked
+  together go before a long list and join the library at once; the others join it when their turn comes. A song that is
+  played doesn't wait for the queue, and one that was just played is saved from its copy without asking YouTube. One
+  that fails doesn't stop the rest; 5 in a row, or YouTube refusing, does. Each song may use the account
+  if YouTube asks for a sign-in (`docs/account.md`), and the list says so first. When the account was
+  used enough for this hour, the queue pauses: "20 of 84 songs downloaded. It goes on by itself at 18:40, so
+  that your account isn't used too much." When YouTube refuses, the player stops too, instead of asking for the next song.
+  If a sign-in would help, there is one message with a **Sign in** button.
+  "Downloading song 12 of 84" with Stop stands on the library, playlists, albums and artists, and afterwards how it
+  went, until OK; nothing stays after a few picked songs that went well. After the app was closed, Download all
+  songs goes on with what is missing. A public playlist has **Download all** on its page, which starts right away.
+- **Import music** offers files or a folder. A folder is searched with everything in it, and before anything is copied it says how
+  many files there are, how much room they take and that the originals stay as they are. "Importing file 12 of 340" with Stop
+  stands on the library, songs appear while it goes on, and afterwards it says how many were imported, were there already or
+  couldn't be, with their names and why, until OK.
 - **Public playlists**: the link of one can be pasted into the search. Beside the account's risk, Settings
   recommends them, with a button that opens Search. The slider for songs an hour with the account has its
   meaning below it, and scrolling the page over it must not move it.
@@ -158,6 +180,11 @@ stays on only while lyrics are followed. It uses the phone's theme, but Midnight
   another song. In the player bar it applies from the next song on. On pages from YouTube, songs that aren't
   downloaded can be drawn too, because nothing there is.
 - **Like** on a song that isn't in the library adds it first. **Dislike** needs a song in the library.
+- **Episodes** go on where they were left, and count as watched at 90%, because many end with advertising. The
+  message then says until when the episode stays, and has Undo. Playing one pauses the music, or stops waiting for a song, and leaving its page stops it.
+  In full screen the controls and the pointer go away about 2 seconds after the mouse last moved.
+- **Closing the window** with channels leaves TuneLink beside the clock. The first time, Windows shows a message
+  that says so and how to end it.
 - **Removing** never asks. It says what it did, with Undo for 12 seconds.
 - **Loading**: show the page at once, and each part when it arrives. What has arrived doesn't move or lose
   its selection. A part that fails says so and leaves the others.
@@ -179,4 +206,5 @@ the keyboard; what has the focus has an Accent ring or bar. Follow the phone's f
 for less motion.
 
 PC keys: Ctrl+F search · Alt+Left and Alt+Right back and forward · Ctrl+P play or pause · Ctrl+Left and
-Ctrl+Right previous and next · in a list Enter plays, Del removes, Alt+Up and Alt+Down move.
+Ctrl+Right previous and next · in an episode Space or K play or pause,
+Left and Right or J and L jump, F full screen, M sound, Esc back · in a list Enter plays, Del removes, Alt+Up and Alt+Down move.

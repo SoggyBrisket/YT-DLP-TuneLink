@@ -60,6 +60,7 @@ fun SettingsPage(app: App, nav: Nav) {
     val copies by app.settings.copyFromPc.state.collectAsState()
     val stays by app.settings.stayConnected.state.collectAsState()
     val inTurn by app.settings.downloadInTurn.state.collectAsState()
+    val fills by app.settings.fillWaits.state.collectAsState()
     val looks by app.settings.lookForUpdates.state.collectAsState()
     val lrclib by app.settings.lrclib.state.collectAsState()
     var wifi by remember { mutableStateOf(app.devices.wifi.isAllowed) }
@@ -83,6 +84,11 @@ fun SettingsPage(app: App, nav: Nav) {
                         "Play songs from YouTube when the queue reaches them",
                         "Off, songs that aren't on this phone or a connected PC are skipped.", inTurn,
                     ) { app.settings.downloadInTurn.set(it) }
+                    Toggle(
+                        "Play a saved song while the first one loads",
+                        "A song from YouTube can take up to 40 seconds to start. If nothing plays meanwhile, a song you saved " +
+                            "does. A song that already plays always goes on until the one you picked can start.", fills,
+                    ) { app.settings.fillWaits.set(it) }
                     Toggle(
                         "Also look for lyrics on LRCLIB",
                         "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site, is sent the " +
@@ -235,7 +241,7 @@ private fun AccountPanel(app: App, nav: Nav) {
                 Toggle(
                     "Use my account for songs that need a sign-in",
                     "YouTube refuses some songs without a sign-in. TuneLink then asks once more with your account, for that " +
-                        "song only, and never for many songs at once. Off, those songs can't be played or downloaded.",
+                        "song only. The same goes for each song of an album or playlist. Off, those songs can't be played or downloaded.",
                     forSongs,
                 ) { app.settings.accountForSongs.set(it) }
                 Text(RISK, style = MaterialTheme.typography.bodyMedium, color = look.text)
@@ -285,7 +291,7 @@ private fun SongsAnHour(app: App) {
             most <= 60 -> "A higher risk. This is more than anyone listens to, so it can look like a program."
             else -> "The highest risk: YouTube may block your account, for a while or for good. Choose this only with an " +
                 "account that you can do without."
-        },
+        } + " Downloads use at most ${App.mostToKeep(most)} of them, so that songs still play.",
         style = MaterialTheme.typography.bodySmall, color = look.muted,
     )
 }
@@ -295,8 +301,8 @@ private fun PublicTip(onSearch: () -> Unit) {
     Text("Better: gather music from public playlists", style = MaterialTheme.typography.bodyLarge, color = look.text)
     Text(
         "Search for a playlist, or paste its link into the search. Open it and choose Download all in its menu. TuneLink reads public playlists " +
-            "without your account, and never uses it for many songs at once. Your own playlist works too once it is " +
-            "public or unlisted on YouTube.",
+            "without your account, and uses it only for the songs that YouTube wants a sign-in for. Your own playlist " +
+            "works too once it is public or unlisted on YouTube.",
         style = MaterialTheme.typography.bodySmall, color = look.muted,
     )
     PanelButton("Find a public playlist", onClick = onSearch)

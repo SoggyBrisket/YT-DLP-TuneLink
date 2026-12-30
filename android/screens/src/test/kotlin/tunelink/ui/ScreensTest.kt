@@ -16,6 +16,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -26,8 +27,12 @@ import org.junit.jupiter.api.io.TempDir
 import tunelink.core.Lyrics
 import tunelink.media.AccountInfo
 import tunelink.media.Card
+import tunelink.media.Chosen
+import tunelink.media.ChosenFile
 import tunelink.media.Kind
 import tunelink.media.Source
+import tunelink.play.Coming
+import tunelink.play.Meanwhile
 import tunelink.play.Place
 import tunelink.play.Repeat
 
@@ -94,6 +99,32 @@ class ScreensTest {
             nav.open(route)
             settle("$shape-empty-$name")
         }
+    }
+
+    @Test fun `importing music`() {
+        stage.addSongs(folder.toFile())
+        nav.open(Route.Library)
+        val files = listOf("Lighthouse.mp3", "bad one.mp3").map { name ->
+            object : ChosenFile {
+                override val name = name
+                override val size = 4_200_000L
+                override fun open() = name.byteInputStream()
+            }
+        }
+        val chosen = object : Chosen {
+            override val folder = "Old music"
+            override fun files() = files
+        }
+        both { shape ->
+            stage.app.imports.start(chosen)
+            while (stage.app.imports.state.value?.question == null) Thread.sleep(5)
+            settle("$shape-import-question")
+            stage.app.imports.answer(true)
+            while (stage.app.imports.state.value?.end == null) Thread.sleep(5)
+            settle("$shape-import-done")
+            stage.app.imports.forget()
+        }
+        assertTrue(stage.store.tracks().any { it.title == "Lighthouse" })
     }
 
     @Test fun `every page with music`() {
@@ -202,6 +233,18 @@ class ScreensTest {
             nav.isPlayerOpen = false
         }
         assertTrue(stage.platform.pictures.any { it.startsWith("file:///") && it.endsWith(".jpg") })
+    }
+
+    @Test fun `a song that is on its way`() = both { shape ->
+        stage.player.play(SONGS, 0, Place.LIBRARY)
+        settle()
+        for (meanwhile in Meanwhile.entries) {
+            stage.player.state.update { it.copy(coming = Coming(SONGS[4], meanwhile)) }
+            settle("$shape-coming-${meanwhile.name.lowercase()}")
+        }
+        nav.isPlayerOpen = true
+        settle("$shape-coming-now-playing")
+        nav.isPlayerOpen = false
     }
 
     /** On the button that far from the left, in the top row of the player. */

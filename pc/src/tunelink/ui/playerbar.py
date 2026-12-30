@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -249,10 +248,6 @@ class PlayerBar(QFrame):
         layout.addWidget(right, 3)
         self._layout = layout
 
-        self._countdown = QTimer(self)
-        self._countdown.setSingleShot(True)
-        self._countdown.setInterval(500)
-        self._countdown.timeout.connect(self.refresh)
         player.changed.connect(self.refresh)
         player.moved.connect(self._moved)
         app.scores_changed.connect(self.refresh)
@@ -331,19 +326,11 @@ class PlayerBar(QFrame):
         self.picture.show_picture(track_picture(track), track.id)
         self.title.setText(track.title)
         self.artist.setText(
-            self._loading_text(track) if player.loading
+            "Getting the song…" if player.loading
             else "Waiting for the rest of the song…" if player.stalled
             else ", ".join(track.artists)
         )  # fmt: skip
         self.score.setText(signed(self._app.store.score(track.id)))
-
-    def _loading_text(self, track: Track) -> str:
-        """YouTube gives a song only once the ads before it could have been watched."""
-        left = math.ceil(self._app.held_for(track))
-        if not left:
-            return "Getting the song…"
-        self._countdown.start()
-        return f"Starts in {left} s (YouTube ads)"
 
     def _moved(self, ms: int, length: int) -> None:
         if not self.seek.isSliderDown():

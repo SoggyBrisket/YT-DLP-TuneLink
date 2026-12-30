@@ -17,6 +17,27 @@ interface Loudness {
     val loudest: Int
 }
 
+/** Makes a cover small enough for a watch. */
+fun interface Shrinker {
+    /** A square JPEG of the picture at [address], or null if it can't be had. */
+    suspend fun shrink(address: String): ByteArray?
+}
+
+/** What the phone knows of a watch, for the person. */
+data class WatchView(val name: String, val state: State) {
+    enum class State {
+        /** Connected to the phone, but TuneLink there hasn't been heard since this app started. */
+        SILENT,
+
+        /** TuneLink was open there and isn't now. */
+        CLOSED,
+        OPEN,
+
+        /** TuneLink there asks, but the answers can't be sent. */
+        UNREACHED,
+    }
+}
+
 /**
  * The phone's side of the watch app. It tells a watch what plays for as long as the app is open there, and
  * does what its buttons say. Without an open watch it does nothing at all.
@@ -25,18 +46,34 @@ class WatchDesk(
     private val app: App,
     private val line: Line,
     private val loudness: Loudness,
+    private val shrinker: Shrinker,
     /** Where the player has to be called. */
     private val main: CoroutineContext,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
-    private class Watch(var seen: Long, var sent: Now? = null, var sentAt: Long = 0)
+    private class Watch(var seen: Long, var sent: Now? = null, var sentAt: Long = 0, var isReached: Boolean = true)
 
     /** Only [serve] and [heard] touch it, and both hold it while they do. */
     private val watches = HashMap<String, Watch>()
+    private val heardOf = HashSet<String>()
     private var isServing = false
     private val changed = Channel<Unit>(Channel.CONFLATED)
 
     private var lyricsOf: Triple<String, Long, Long?>? = null
+
+    /** The watches that are connected to this phone. Null if it has nothing to do with any. */
+    suspend fun look(): List<WatchView>? = line.nodes()?.map { (id, name) ->
+        synchronized(watches) {
+            val open = watches[id]
+            val state = when {
+                open != null && !open.isReached -> WatchView.State.UNREACHED
+                open != null -> WatchView.State.OPEN
+                id in heardOf -> WatchView.State.CLOSED
+                else -> WatchView.State.SILENT
+            }
+            WatchView(name, state)
+        }
+    }
 
     /** A message from the watch [node]. May be called from any thread. */
     fun heard(node: String, path: String, data: ByteArray) {
@@ -53,6 +90,13 @@ class WatchDesk(
                 val id = data.toString(Charsets.UTF_8)
                 line.send(node, Paths.LYRICS, Words(id, app.extras.lyrics(id)).toBytes())
             }
+            Paths.PICTURE -> app.scope.launch {
+                val id = data.toString(Charsets.UTF_8)
+                val track = app.player.state.value.queue.find { it.id == id } ?: return@launch
+                val address = app.extras.pictureOf(track) ?: return@launch
+                val small = shrinker.shrink(address)?.takeIf { it.size <= Cover.MAX_BYTES }
+                line.send(node, Paths.COVER, Cover(numberOf(address), small ?: ByteArray(0)).toBytes())
+            }
         }
     }
 
@@ -60,6 +104,7 @@ class WatchDesk(
         synchronized(watches) {
             val watch = watches.getOrPut(node) { Watch(0) }
             watch.seen = clock()
+            heardOf += node
             if (isFresh) watch.sent = null // it asks because it wants to know
             if (!isServing) {
                 isServing = true
@@ -84,7 +129,8 @@ class WatchDesk(
                 val before = watch.sent
                 watch.sent = now
                 watch.sentAt = time
-                if (!line.send(node, Paths.NOW, now.toBytes()) && watch.sent === now) watch.sent = before
+                watch.isReached = line.send(node, Paths.NOW, now.toBytes())
+                if (!watch.isReached && watch.sent === now) watch.sent = before
             }
             withTimeoutOrNull(EVERY) { changed.receive() }
         }
@@ -103,12 +149,12 @@ class WatchDesk(
         val song = state.track?.let { t ->
             Song(
                 t.id, t.title, t.artists.joinToString(", "), app.library.view.value.score(t.id), app.isUnsaved(t.id),
-                wordsOf(t.id),
+                wordsOf(t.id), app.extras.pictureOf(t)?.let(::numberOf),
             )
         }
         return Now(
             song, state.isPlaying, state.isWaiting, position.coerceAtLeast(0), state.durationMs, state.repeat,
-            state.isSmart, state.queue.getOrNull(state.index + 1)?.title, loudness.volume, loudness.loudest,
+            state.isSmart, (state.coming?.track ?: state.queue.getOrNull(state.index + 1))?.title, loudness.volume, loudness.loudest,
             app.settings.theme.state.value,
         )
     }
@@ -119,6 +165,9 @@ class WatchDesk(
         lyricsOf?.let { (song, at, words) -> if (song == id && at == rev) return words }
         return app.extras.lyrics(id)?.let(::fingerprint).also { lyricsOf = Triple(id, rev, it) }
     }
+
+    /** Saved covers are named by what is in them, so this changes with the picture. */
+    private fun numberOf(address: String) = address.hashCode().toLong()
 
     private fun fingerprint(lyrics: Lyrics) = lyrics.hashCode().toLong()
 

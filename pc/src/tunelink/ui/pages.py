@@ -32,6 +32,7 @@ from .cards import Picture, Tile, TileGrid, card_tile, label, role
 from .controller import Controller, Route, Row, songs
 from .icons import IconButton, draw
 from .icons import pixmap as icon_pixmap
+from .incoming import ImportLine
 from .player import Origin
 from .playerbar import Elided
 from .theme import PAGE_MARGIN, look
@@ -529,11 +530,13 @@ class BatchLine(QWidget):
         super().__init__()
         self._app = app
         self.text = label("", "strong", wrap=True)
+        self.sign_in = Button("Sign in", lambda: app.open("settings"), "primary")
         self.button = Button("Stop", self._press)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         row.addWidget(self.text, 1)
+        row.addWidget(self.sign_in)
         row.addWidget(self.button)
         app.downloads.batch_changed.connect(self._show)
         self._show()
@@ -543,8 +546,8 @@ class BatchLine(QWidget):
         self.setVisible(b is not None)
         if b is None:
             return
-        now = min(b.done + len(b.failed) + 1, b.total)
-        self.text.setText(b.ended or f"Downloading song {now:,} of {b.total:,}")
+        self.text.setText(str(b))
+        self.sign_in.setVisible(bool(b.ended and b.sign_in))
         self.button.setText("OK" if b.ended else "Stop")
 
     def _press(self) -> None:
@@ -584,6 +587,10 @@ class SongsPage(ScrollPage):
             more.clicked.connect(lambda: app.playlist_menu(playlist, more).exec(
                 more.mapToGlobal(more.rect().bottomLeft())))  # fmt: skip
             self.banner.buttons.addWidget(more)
+        else:
+            self.bring = Button("Import music", lambda: self._import(self.bring), "", "plus")
+            self.bring.setToolTip("Adds music files that you already have")
+            self.banner.buttons.addWidget(self.bring)
         self.banner.buttons.addStretch(1)
         self.find = QLineEdit(placeholderText="Find in these songs")
         self.find.setAccessibleName("Find in these songs")
@@ -606,6 +613,8 @@ class SongsPage(ScrollPage):
         self.table.on_remove = app.remove
         self.body.addWidget(self.banner)
         self.body.addWidget(BatchLine(app))
+        if not playlist:
+            self.body.addWidget(ImportLine(app))
         self.body.addWidget(tools)
         self.body.addWidget(self.table)
         self._empty: QWidget | None = None
@@ -665,12 +674,19 @@ class SongsPage(ScrollPage):
         text = (
             "Right-click any song, or press ⋯ beside it, and choose Add to playlist."
             if self.playlist
-            else "Songs you play, download or add from a search show up here."
+            else "Songs you download, import or add from a search show up here."
         )
         title = "This playlist is empty" if self.playlist else "Your library is empty"
         self._empty = self.notice("music", title, text,
                                   Button("Search for songs", lambda: self.app.open("search"),
                                          "primary"))  # fmt: skip
+
+    def _import(self, button: QPushButton) -> None:
+        if self.app.imports.running:
+            self.app.say("An import is running already")
+            return
+        at = button.mapToGlobal(button.rect().bottomLeft())
+        self.app.imports.menu(button).exec(at)
 
     def _play(self) -> None:
         self.table.play_row(0) if self.table.rows else None

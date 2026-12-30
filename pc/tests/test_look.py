@@ -47,7 +47,8 @@ def test_only_youtubes_picture_servers_are_asked():
     ):  # fmt: skip
         assert not is_allowed(url)
     assert track_picture(FOUND[0]) == "https://i.ytimg.com/vi/aaaaaaaaaaa/mqdefault.jpg"
-    assert track_picture(Track("file:" + "0" * 64, "x")) is None
+    mine = track_picture(Track("file:" + "0" * 64, "x"))
+    assert mine and not is_allowed(mine)  # only found if a cover is saved
 
 
 def test_html_in_a_title_is_shown_as_text():

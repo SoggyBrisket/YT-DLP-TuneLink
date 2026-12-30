@@ -140,6 +140,8 @@ class SongListPage(ScrollPage):
             lines.append("Press ✕ to remove a song, or select several and press Delete.")
             if self.card.kind is Kind.ARTIST:
                 lines.append("A song that is on several albums is listed once.")
+            if may := self.app.may_use_account():
+                lines.append(may)
         elif not self.found.songs:
             lines.append("YouTube Music shows no songs here.")
         elif not here or self._left_out:

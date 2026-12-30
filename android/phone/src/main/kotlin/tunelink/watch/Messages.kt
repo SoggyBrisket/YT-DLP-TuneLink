@@ -12,16 +12,20 @@ object Paths {
     const val BYE = "/tunelink/bye"
     const val DO = "/tunelink/do"
     const val WORDS = "/tunelink/words"
+    const val PICTURE = "/tunelink/picture"
 
     /** Phone to watch. */
     const val NOW = "/tunelink/now"
     const val LYRICS = "/tunelink/lyrics"
+    const val COVER = "/tunelink/cover"
 }
+
+data class Node(val id: String, val name: String)
 
 /** Carries small messages between the watch and the phone. */
 interface Line {
-    /** The devices that can be reached now, the nearest first. */
-    suspend fun nodes(): List<String>
+    /** The devices that can be reached now, the nearest first. Null if this device has no such connection at all. */
+    suspend fun nodes(): List<Node>?
 
     /** False if it surely didn't arrive. */
     suspend fun send(node: String, path: String, data: ByteArray): Boolean
@@ -36,6 +40,8 @@ data class Song(
     val isUnsaved: Boolean,
     /** Changes with the lyrics. Null if there are none. */
     val words: Long?,
+    /** Which cover it has: songs with the same one have the same number. Null if there is none. */
+    val cover: Long? = null,
 )
 
 /** All that the watch shows, except the lyrics. */
@@ -61,6 +67,7 @@ data class Now(
             mapOf(
                 "id" to it.id, "title" to it.title.take(MAX_TEXT), "artist" to it.artist.take(MAX_TEXT),
                 "score" to it.score, "unsaved" to it.isUnsaved, "words" to it.words,
+                "cover" to it.cover,
             )
         },
         "playing" to isPlaying, "waiting" to isWaiting, "position" to positionMs, "duration" to durationMs,
@@ -76,6 +83,7 @@ data class Now(
                 Song(
                     s.text("id") ?: return null, s.text("title").orEmpty(), s.text("artist").orEmpty(),
                     s.number("score", 0).coerceIn(-100, 100).toInt(), s["unsaved"] == true, s["words"] as? Long,
+                    s["cover"] as? Long,
                 )
             }
             val loudest = f.number("loudest", 1).coerceIn(1, 10_000).toInt()
@@ -115,6 +123,23 @@ data class Words(val songId: String, val lyrics: Lyrics?) {
         fun from(data: ByteArray): Words? = fields(data)?.let { f ->
             val text = f.text("text")
             Words(f.text("song") ?: return null, text?.let { Lyrics(it, f["timed"] == true, f.text("source").orEmpty()).checked() })
+        }
+    }
+}
+
+/** The small picture with this [number], as a JPEG. Empty if the phone couldn't get it. */
+class Cover(val number: Long, val jpeg: ByteArray) {
+    fun toBytes(): ByteArray = "$number\n".toByteArray() + jpeg
+
+    companion object {
+        /** Play services carry a little more than this in one message. */
+        const val MAX_BYTES = 80_000
+
+        fun from(data: ByteArray): Cover? {
+            val end = data.indexOf('\n'.code.toByte())
+            if (end !in 1..20 || data.size - end > MAX_BYTES + 1) return null
+            val number = String(data, 0, end, Charsets.US_ASCII).toLongOrNull() ?: return null
+            return Cover(number, data.copyOfRange(end + 1, data.size))
         }
     }
 }

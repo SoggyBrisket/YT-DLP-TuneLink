@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,11 +41,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -73,6 +76,7 @@ import kotlinx.coroutines.delay
 import tunelink.App
 import tunelink.core.Track
 import tunelink.media.Download
+import tunelink.play.Meanwhile
 import tunelink.play.PlayerState
 import tunelink.play.Repeat
 
@@ -113,6 +117,40 @@ private fun TitleAndArtist(track: Track, detail: String, modifier: Modifier) {
             detail, maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodySmall, color = look.muted,
         )
+    }
+}
+
+/** Which song is on its way, when it starts, and what plays until then. */
+@Composable
+fun ComingLine(app: App, state: PlayerState, modifier: Modifier = Modifier.background(look.panel)) {
+    val coming = state.coming ?: return
+    val left by produceState(app.played.heldSeconds(coming.track.id), coming.track.id) {
+        while (true) {
+            value = app.played.heldSeconds(coming.track.id)
+            delay(500)
+        }
+    }
+    val whenever = if (left > 0) "in $left s (YouTube ads)" else "as soon as it’s here"
+    Row(
+        modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            val title = coming.track.title
+            Text(
+                if (coming.meanwhile == Meanwhile.NOTHING) title else "Next: $title", maxLines = 1,
+                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = look.text,
+            )
+            Text(
+                when (coming.meanwhile) {
+                    Meanwhile.NOTHING -> "Starts $whenever"
+                    Meanwhile.THIS_SONG -> "Starts $whenever. This song plays until then"
+                    Meanwhile.SAVED_SONG -> "Starts $whenever. A saved song plays until then"
+                },
+                maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = look.muted,
+            )
+        }
+        TextButton({ app.player.stopWaiting() }) { Text("Cancel", color = look.accent) }
     }
 }
 
@@ -384,6 +422,7 @@ fun NowPlaying(app: App, isWide: Boolean, safe: PaddingValues, onClose: () -> Un
                 }
                 val rest = @Composable { modifier: Modifier ->
                     Column(modifier.padding(horizontal = 28.dp), Arrangement.SpaceEvenly, Alignment.CenterHorizontally) {
+                        ComingLine(app, state, Modifier)
                         Names(app, state)
                         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             SaveButton(app, track, Modifier.padding(end = 8.dp))

@@ -124,7 +124,7 @@ fun CardPage(app: App, nav: Nav, route: Route.CardPage) {
                         }
                     }
                 }
-                item { BatchLine(app) }
+                item { BatchLine(app, nav) }
                 itemsIndexed(page.tracks) { i, t -> Song(app, facts, t, { app.player.play(page.tracks, i, place) }) }
                 shelves(app, nav, facts, page.shelves, own = false)
                 if (page.tracks.isEmpty() && page.shelves.isEmpty()) item { Message("Nothing here", "YouTube shows no songs on this page.") }

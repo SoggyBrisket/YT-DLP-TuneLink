@@ -90,6 +90,7 @@ private fun Frame(app: App, nav: Nav, isWide: Boolean, hasQueue: Boolean) {
                 }
             }
             if (state.track != null) {
+                ComingLine(app, state)
                 if (isWide) PlayerBar(app) { nav.isPlayerOpen = true } else MiniPlayer(app) { nav.isPlayerOpen = true }
             }
             if (isWide) Spacer(Modifier.height(bottom)) else BottomMenu(nav, bottom)

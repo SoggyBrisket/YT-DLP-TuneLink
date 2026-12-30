@@ -15,6 +15,12 @@ and an Android phone over Bluetooth.
   sync. They work offline, and new m4a files carry them inside. Lyrics come from YouTube Music, then from
   [LRCLIB](https://lrclib.net), which is sent the song's title, artist, album and length; Settings can turn
   that off. Tested with made-up answers.
+- Podcasts in the PC app: add YouTube channels, and new episodes are downloaded as video, up to 1080p. They stay until
+  they are watched, and 14 days after that (7 to 30 can be chosen). TuneLink keeps looking while its window is
+  closed. Tested with made-up channels, **not yet against the real YouTube**.
+- Import music files that you already have, from any folder on the PC or the phone. TuneLink copies them and leaves yours as
+  they are. MP3, M4A, FLAC, Ogg, Opus, WAV and WebM; details, covers and lyrics come from the files. On the phone, choosing
+  files is **not yet tried on a real one**.
 - Devices page in the PC app: pair with a QR code, automatic library sync, copy songs to the PC, play
   songs that are only on the phone, unpair. Tested between two simulated devices, **not yet with a
   real phone or on Windows**.

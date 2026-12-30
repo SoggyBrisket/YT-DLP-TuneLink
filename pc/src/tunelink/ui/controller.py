@@ -12,17 +12,20 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QWidget
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
-from tunelink.media.fetch import checked_most
+from tunelink.media.fetch import Resting, checked_most, most_to_keep
 from tunelink.media.pages import Card, Catalog
+from tunelink.media.podcasts import Podcasts
 from tunelink.media.service import MediaFolder, MediaService, Source
 
 from .art import DISK_BYTES, Art, track_picture
 from .downloads import Downloads
+from .incoming import Imports
 from .player import Origin, Player
+from .podcast_desk import PodcastDesk
 from .tasks import Tasks
 
 MAX_RECENT = 24
-FEW_DOWNLOADS = 3  # more than these go one after the other
+FEW_DOWNLOADS = 3  # more than these are told as a list
 SETTLE_MS = 800  # while someone skips on faster than this, nothing is fetched
 
 
@@ -30,15 +33,16 @@ SETTLE_MS = 800  # while someone skips on faster than this, nothing is fetched
 class Route:
     """A page and what it shows, like a web address."""
 
-    # home, search, library, playlist, card, mine, songs-of, account, devices, settings or playing
+    # home, search, library, playlist, card, mine, songs-of, account, devices, settings, playing,
+    # podcasts or watch
     page: str
     value: Any = None  # the query, playlist id, Card or Source; for playing "lyrics" or None
 
     @property
     def key(self) -> str:
         value = self.value
-        if self.page == "playing":
-            value = None  # one page, whichever of its sides is asked for
+        if self.page in ("playing", "watch"):
+            value = None  # one page, whichever of its sides or episodes is asked for
         elif isinstance(value, Card):
             value = f"{value.source.name}:{value.id}"
         elif isinstance(value, Source):
@@ -75,6 +79,7 @@ class Controller(QObject):
         manager: LinkManager,
         catalog: Catalog,
         account: Any,
+        podcasts: Podcasts,
     ):
         super().__init__(window)
         self._window = window
@@ -92,6 +97,7 @@ class Controller(QObject):
         self.library_changed.connect(self._library_changed)
         self._library_changed()
         self.downloads = Downloads(store, media, service, Tasks(self))
+        self.imports = Imports(self, window)
         self.played = service.played
         self.played.on_change = self.played_changed.emit  # comes from another thread
         self.played_changed.connect(self._play_what_came)
@@ -103,13 +109,18 @@ class Controller(QObject):
         self._to_save: set[str] = set()
         self.player = Player(store, media, manager, self.played, self)
         self.player.fetches = store.setting("fetch") is not False
+        self.player.fills = store.setting("fill_waits") is not False
         self.player.set_volume((store.setting("volume") or 80) / 100)
         self.player.wanted.connect(self._fetch)
         self.player.said.connect(self.say)
         self.player.changed.connect(self._note_recent)
+        podcasts.songs_first = lambda: self.downloads.is_asking
+        self.podcasts = PodcastDesk(podcasts, self)
         self.downloads.finished.connect(self._downloaded)
         self.downloads.failed.connect(self._download_failed)
         self.downloads.joined.connect(self.library_changed)
+        self.downloads.paused.connect(self._downloads_paused)
+        self.downloads.ended.connect(self._downloads_ended)
 
     def say(self, text: str, undo: Callable[[], None] | None = None) -> None:
         self.said.emit(text, undo)
@@ -164,9 +175,19 @@ class Controller(QObject):
             self.player.arrived(copy.track)
         elif not copy.error:
             pass  # it is held back, which the player bar shows
-        elif self.player.loading or not self._is_playing(track_id):  # or the player finds out
-            self._gone(copy.track, copy.error)
+        else:
+            self._note_refusal(copy.error)
+            if self._is_awaited(track_id) or not self._is_playing(track_id):
+                self._gone(copy.track, copy.error)
         self.player.changed.emit()
+
+    def _note_refusal(self, e: Exception | None) -> None:
+        """New episodes would be refused as well. An account that rests says nothing about them."""
+        if getattr(e, "refused", False) and not isinstance(e, Resting):
+            self.podcasts.engine.leave_alone()
+
+    def _is_awaited(self, track_id: str) -> bool:
+        return self.player.awaited is not None and self.player.awaited.id == track_id
 
     def _is_playing(self, track_id: str) -> bool:
         return self.player.track is not None and self.player.track.id == track_id
@@ -180,10 +201,20 @@ class Controller(QObject):
 
     def _download_failed(self, track: Track, e: Exception | None) -> None:
         self._to_save.discard(track.id)
-        waits = self.player.loading and self._is_playing(track.id)
-        if waits or not self.downloads.was_in_batch(track):
+        self._note_refusal(e)
+        if self._is_awaited(track.id) or not self.downloads.was_in_batch(track):
             self._gone(track, e)
         self.player.changed.emit()
+
+    def _downloads_paused(self, track: Track) -> None:
+        if self._is_awaited(track.id):
+            self._fetch(track)  # playing doesn't have to wait
+        self.say(str(self.downloads.batch))
+
+    def _downloads_ended(self) -> None:
+        batch = self.downloads.batch
+        if batch.sign_in:
+            self.offered.emit(str(batch), "Sign in", lambda: self.open("settings"))
 
     def _gone(self, track: Track, e: Exception | None) -> None:
         self.player.gone(track, str(e) if e else None, getattr(e, "refused", False))
@@ -218,7 +249,7 @@ class Controller(QObject):
     def _note_recent(self) -> None:
         t = self.player.track
         self.played.only(self.player.wants)
-        if t is None or self.player.loading:
+        if t is None or self.player.loading or self.player.filling:
             return
         self.played.heard(t.id)
         if self.is_unsaved(t) and not self.store.setting("told_unsaved"):
@@ -271,12 +302,28 @@ class Controller(QObject):
     def download(self, tracks: list[Track]) -> None:
         if len(tracks) > FEW_DOWNLOADS:
             self.download_in_turn(tracks)
-        elif any([self.downloads.start(t) for t in tracks]):
+        elif self.downloads.start_all(tracks, first=True):
             self.library_changed.emit()
+            batch = self.downloads.batch
+            if batch and batch.paused_until:
+                self.say(str(batch))
 
     def download_in_turn(self, tracks: list[Track]) -> None:
         if n := self.downloads.start_all(tracks):
-            self.say(f"Downloading {songs(n)}, one after the other")
+            text = f"Downloading {songs(n)}, one after the other"
+            if may := self.may_use_account():
+                text += f". {may}"
+            self.say(text)
+
+    def may_use_account(self) -> str:
+        """What to tell before many songs are downloaded, if they may use the account."""
+        fetcher = self.service.fetcher
+        if self.account.state != "signed_in" or not fetcher.uses_account:
+            return ""
+        return (
+            "If YouTube wants a sign-in for a song, your account is used for it, for at most"
+            f" {most_to_keep(fetcher.most)} songs an hour."
+        )
 
     def remove(self, rows: list[Row]) -> None:
         """From the library, or from the playlist these rows are entries of."""

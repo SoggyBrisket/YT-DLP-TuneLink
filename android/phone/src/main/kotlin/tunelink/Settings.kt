@@ -37,6 +37,9 @@ class Settings(private val values: KeyValues) {
     /** Songs that aren't on this phone are played from YouTube when it is their turn, not skipped. */
     val downloadInTurn = switch("download-in-turn", true)
 
+    /** While the first song loads, a saved one plays. */
+    val fillWaits = switch("fill-waits", true)
+
     /** The person has read that songs they play aren't saved. */
     internal val knowsAboutSaving = switch("knows-about-saving", false)
 

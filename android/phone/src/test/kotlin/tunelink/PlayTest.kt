@@ -41,6 +41,7 @@ class PlayTest {
         val dealer = Dealer(SmartShuffle(store, Random(1))) { there }
         assertNull(dealer.next())
         val first = dealer.start(Place.LIBRARY)!!
+        repeat(20) { assertNotEquals(first, dealer.next(after = first.id)) } // also before it counts as played
         dealer.played(first.id)
         repeat(20) { assertNotEquals(first, dealer.next()) } // drawing ahead doesn't count as playing
         there = emptyList()

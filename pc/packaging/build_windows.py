@@ -30,7 +30,10 @@ WEBVIEW2_SHA256 = "a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d
 PC = Path(__file__).resolve().parents[1]
 
 # Add a module here when the app starts to import it. DLLs they need are found automatically.
-QT_MODULES = ("Core", "Gui", "Widgets", "Multimedia", "Bluetooth", "Network", "Svg", "SvgWidgets")
+QT_MODULES = (
+    "Core", "Gui", "Widgets", "Multimedia", "MultimediaWidgets", "Bluetooth", "Network", "Svg",
+    "SvgWidgets",
+)  # fmt: skip
 QT_PLUGINS = (
     "platforms", "styles", "multimedia", "imageformats", "iconengines", "tls", "networkinformation",
 )  # fmt: skip

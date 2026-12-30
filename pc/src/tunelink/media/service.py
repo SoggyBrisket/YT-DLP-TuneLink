@@ -172,11 +172,8 @@ class MediaService:
         track: Track,
         on_progress: Progress | None = None,
         cancel: threading.Event | None = None,
-        *,
-        many: bool = False,
     ) -> LocalFile:
-        """Saves the song. If it was just played, that copy is used and YouTube isn't asked.
-        `many`: the song is one of a long list, for which the account is never used."""
+        """Saves the song. If it was just played, that copy is used and YouTube isn't asked."""
         if track.video_id is None:
             raise ValueError("only YouTube tracks can be downloaded")
         # Same disk as the library, so the last step is a rename and never half a file.
@@ -186,7 +183,7 @@ class MediaService:
                 lambda: (
                     self.played.copy_to(track.id, folder, on_progress, cancel)
                     or self.fetcher.download_audio(
-                        watch_url(track.video_id), folder, on_progress, cancel, many=many
+                        watch_url(track.video_id), folder, on_progress, cancel, to_keep=True
                     )
                 ),
                 lambda: self._extras_of(track),

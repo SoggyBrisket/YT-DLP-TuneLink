@@ -190,6 +190,9 @@ class YtDlp:
             process.kill()
         return process
 
+    def is_stopped(self, cancel: threading.Event | None) -> bool:
+        return self._stopped or bool(cancel and cancel.is_set())
+
     # --- signed_in.py, started before it is needed ----------------------------------
 
     def _member_command(self, args: list[str]) -> list[str]:
@@ -311,7 +314,7 @@ class YtDlp:
             raise _error(err)
         return out
 
-    def _note(self, stderr: str, cookies: str | None) -> None:
+    def note(self, stderr: str, cookies: str | None = None) -> None:
         """Log what yt-dlp said, for finding out later why a song didn't come. It says nothing of
         the sign-in by itself, but should a cookie ever be in there, it is taken out."""
         lines = [line for line in stderr.splitlines() if line.startswith(("ERROR", "WARNING"))]
@@ -393,12 +396,12 @@ class YtDlp:
             said = self._download(url, folder, on_progress, cancel, on_wait, steps, cookies, live)
         if cookies is not None and self._wants_member:
             self._prepare_member()  # for the next song
-        cancelled = bool(cancel and cancel.is_set()) or self._stopped
+        cancelled = self.is_stopped(cancel)
         log.info("%s a song as %s: %s", _ending(cancelled, said), who, steps)
         if cancelled:
             raise Cancelled
         if said:
-            self._note(said, cookies)
+            self.note(said, cookies)
             error = _error(said)
             if live and self._guest and cookies is None and isinstance(error, SignInNeeded):
                 self._wants_member = True
@@ -421,9 +424,27 @@ class YtDlp:
     ) -> str:
         """With a yt-dlp of its own. What it wrote if it failed, or ""."""
         target = str(folder).replace("%", "%%") + "/audio.%(ext)s"
-        args = _audio_args(live)
+        return self.run(
+            _audio_args(live), target, url, on_progress, cancel, on_wait, steps, cookies=cookies
+        )
+
+    def run(
+        self,
+        args: list[str],
+        target: str,
+        url: str,
+        on_progress: Progress | None = None,
+        cancel: threading.Event | None = None,
+        on_wait: Waits | None = None,
+        steps: Steps | None = None,
+        *,
+        cookies: str | None = None,
+        output: list[str] | None = None,
+    ) -> str:
+        """Run yt-dlp for one address. `output` gets the lines that aren't about progress.
+        Returns what it wrote if it failed, or ""."""
         starting = (
-            self._start([*args, "-o", target, "--", url])
+            self._start([*args, "-o", target, "--", *([url] if url else [])])
             if cookies is None
             else self._start(args, (url, target, cookies))
         )
@@ -432,9 +453,11 @@ class YtDlp:
             drain = threading.Thread(target=lambda: errors.extend(process.stderr), daemon=True)
             drain.start()
             with _killed_by(cancel, process):
-                _follow(process.stdout, steps, on_progress, on_wait)
+                other = _follow(process.stdout, steps or Steps(), on_progress, on_wait)
                 process.wait()
             drain.join(2)
+        if output is not None:
+            output += other
         return ("".join(errors) or "yt-dlp failed") if process.returncode else ""
 
 

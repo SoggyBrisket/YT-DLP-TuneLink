@@ -2,6 +2,9 @@
 
 It never uses the YouTube sign-in. YouTube Music is asked first. Only if that has no lyrics, and the
 person allows it, LRCLIB is asked: docs/architecture.md says what it is sent.
+
+A song that came from a file has no page there. It is searched for by title and artist, and only a
+song with the same title, artist and length counts.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Track
 
 from .covers import MAX_COVER, picture_type
+from .songlist import SongIndex
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +31,7 @@ DETAILS, COVER, LYRICS = "details", "cover", "lyrics"
 ALL = frozenset((DETAILS, COVER, LYRICS))
 LRCLIB = "https://lrclib.net/api/get"
 TIMEOUT = 15
+SEARCHED = 10  # results to look through for a song that came from a file
 # The only servers that pictures come from. A paired device could send any address with a song.
 _PICTURES = re.compile(
     r"https://(?:[a-z0-9-]+\.)*(?:ytimg\.com|ggpht\.com|googleusercontent\.com)/[!-\[\]-~]*"
@@ -35,6 +40,11 @@ _SIZE = re.compile(r"=w\d+-h\d+")
 _NOISE = re.compile(
     r"\s*[(\[][^)\]]*\b(?:official|video|audio|lyrics?|visuali[sz]er|hd|hq|4k)\b[^)\]]*[)\]]", re.I
 )
+
+
+def can_look_up(track: Track) -> bool:
+    """A file without an artist could be anything."""
+    return track.video_id is not None or bool(track.artists)
 
 
 @dataclass(frozen=True)
@@ -54,10 +64,15 @@ class Finder:
         self._lock = threading.Lock()
 
     def find(self, track: Track, need: Collection[str] = ALL, lrclib: bool = True) -> Found:
-        if track.video_id is None:
+        if not can_look_up(track):
             return Found(track, looked=frozenset(need))
-        page, sure = self._page(track.video_id)
-        song = _song(page, track.video_id)
+        video_id, sure = track.video_id, True
+        if video_id is None:
+            video_id, sure = self._search(track)
+        page = {}
+        if video_id:
+            page, sure = self._page(video_id)
+        song = _song(page, video_id)
         looked = {DETAILS} if sure else set()
         cover = text = None
         full = _filled(track, song)
@@ -71,15 +86,33 @@ class Finder:
                 looked.add(LYRICS)
         return Found(full, cover, text, frozenset(looked & set(need)))
 
+    def _client(self) -> Any:
+        if self._music is None:
+            from ytmusicapi import YTMusic
+
+            self._music = YTMusic()
+        return self._music
+
+    def _search(self, track: Track) -> tuple[str | None, bool]:
+        """The same song on YouTube Music, and whether there was a clear answer."""
+        from .service import track_from_music  # which needs this module
+
+        words = f"{track.title} {track.artists[0]}"[:200]
+        try:
+            with self._lock:
+                results = self._client().search(words, filter="songs", limit=SEARCHED)
+            songs = SongIndex(t for t in map(track_from_music, results[:SEARCHED]) if t)
+        except Exception as e:
+            log.info("no search on YouTube Music: %s", type(e).__name__)
+            return None, False
+        same = songs.find(track)
+        return same and same.video_id, True
+
     def _page(self, video_id: str) -> tuple[dict[str, Any], bool]:
         """What YouTube Music shows beside a playing song, and whether it gave a clear answer."""
         try:
             with self._lock:
-                if self._music is None:
-                    from ytmusicapi import YTMusic
-
-                    self._music = YTMusic()
-                return self._music.get_watch_playlist(videoId=video_id, limit=1), True
+                return self._client().get_watch_playlist(videoId=video_id, limit=1), True
         except Exception as e:
             # Its text can hold the whole answer, so only the kind of problem is written down.
             log.info("no details from YouTube Music: %s", type(e).__name__)
@@ -88,9 +121,12 @@ class Finder:
     # --- pictures -------------------------------------------------------------------
 
     def _cover(self, track: Track, album: str | None) -> tuple[bytes | None, bool]:
-        still = f"https://i.ytimg.com/vi/{track.video_id}/"
+        places = [album, track.thumbnail_url]
+        if track.video_id:
+            still = f"https://i.ytimg.com/vi/{track.video_id}/"
+            places += [still + "hq720.jpg", still + "mqdefault.jpg"]
         clear = True
-        for url in (album, track.thumbnail_url, still + "hq720.jpg", still + "mqdefault.jpg"):
+        for url in places:
             if not url or not _PICTURES.fullmatch(url):
                 continue
             # The address of a YouTube Music picture says which size to send.
@@ -170,7 +206,7 @@ def search_names(track: Track) -> tuple[str, str]:
     return title, artist
 
 
-def _song(page: dict[str, Any], video_id: str) -> dict[str, Any]:
+def _song(page: dict[str, Any], video_id: str | None) -> dict[str, Any]:
     return next((t for t in page.get("tracks") or [] if t.get("videoId") == video_id), {})
 
 

@@ -14,13 +14,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import tunelink.core.Json
 
 /** Its message can be shown to the person. */
-open class MediaFailed(message: String) : IOException(message)
+open class MediaFailed(message: String, /** Signing in would help. */ val signIn: Boolean = false) : IOException(message)
 
 /** YouTube no longer accepts the sign-in. */
-class SignInExpired(message: String) : MediaFailed(message)
+class SignInExpired(message: String) : MediaFailed(message, signIn = true)
 
 /** YouTube refuses this song and would refuse the next one too, so stop asking. */
-class Refused(message: String) : MediaFailed(message)
+open class Refused(message: String, signIn: Boolean = false) : MediaFailed(message, signIn)
+
+/** The account was used for as many songs as it may be in an hour. It may be used again in [seconds]. */
+class Resting(message: String, val seconds: Long) : Refused(message)
 
 /**
  * The Python program behind search, downloads and the account pages: android/python/phone_helper.py.
@@ -35,7 +38,7 @@ class Helper(
     /** Keep this value encrypted under that name, or forget it if it is null. */
     private val keep: (name: String, value: String?) -> Unit,
 ) : AutoCloseable {
-    private class Question(val onProgress: (Long, Long?) -> Unit) {
+    private class Question(val onProgress: (Long, Long?) -> Unit, val onWait: (Long) -> Unit) {
         val answer = CompletableDeferred<Any?>()
     }
 
@@ -53,10 +56,11 @@ class Helper(
         op: String,
         vararg args: Pair<String, Any?>,
         settle: Boolean = false,
+        onWait: (millis: Long) -> Unit = {},
         onProgress: (done: Long, total: Long?) -> Unit = { _, _ -> },
     ): Any? {
         val id = ids.incrementAndGet()
-        val question = Question(onProgress)
+        val question = Question(onProgress, onWait)
         val to = withContext(Dispatchers.IO) {
             synchronized(lock) {
                 val now = running?.takeIf { it.process.isAlive && !it.isRetired } ?: start()
@@ -145,11 +149,13 @@ class Helper(
         val progress = m["progress"] as? List<*>
         val error = m["error"] as? String
         when {
+            m["wait"] != null -> question.onWait(m["wait"] as Long)
             progress != null -> question.onProgress(progress[0] as Long, progress[1] as Long?)
             error == null -> question.answer.complete(m["result"])
             m["kind"] == "expired" -> question.answer.completeExceptionally(SignInExpired(error))
-            m["kind"] == "refused" -> question.answer.completeExceptionally(Refused(error))
-            else -> question.answer.completeExceptionally(MediaFailed(error))
+            m["kind"] == "refused" -> question.answer.completeExceptionally(Refused(error, m["sign_in"] == true))
+            m["kind"] == "resting" -> question.answer.completeExceptionally(Resting(error, m["seconds"] as Long))
+            else -> question.answer.completeExceptionally(MediaFailed(error, m["sign_in"] == true))
         }
     }
 

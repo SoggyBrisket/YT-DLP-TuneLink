@@ -144,8 +144,8 @@ QToolTip {{ background: {t.raised}; color: {t.text}; border: 1px solid {t.line};
   padding: 4px 6px; }}
 QScrollArea, #page {{ background: transparent; border: 0; }}
 
-#sidebar, #playerBar, #queue {{ background: {t.panel}; }}
-#playerBar {{ border-top: 1px solid {t.line}; }}
+#sidebar, #playerBar, #queue, #waiting {{ background: {t.panel}; }}
+#playerBar, #waiting {{ border-top: 1px solid {t.line}; }}
 #queue {{ border-left: 1px solid {t.line}; }}
 
 QLabel {{ background: transparent; }}

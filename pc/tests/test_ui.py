@@ -2,6 +2,7 @@ import os
 import threading
 import time
 from collections import namedtuple
+from dataclasses import replace
 from datetime import datetime
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -16,15 +17,17 @@ from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
 from tunelink.media.account import AccountError, SignInCancelled
+from tunelink.media.fetch import Resting
 from tunelink.media.pages import Card, Kind, Page, Shelf
 from tunelink.media.service import MediaFolder, MediaService, Source
-from tunelink.media.ytdlp import YtDlpError
+from tunelink.media.ytdlp import Cancelled, YtDlpError
 from tunelink.ui import downloads as downloads_module
 from tunelink.ui.cards import TileButton
 from tunelink.ui.controller import Route
 from tunelink.ui.pages import BatchLine, updated_text
-from tunelink.ui.player import Origin, Repeat
+from tunelink.ui.player import Origin, Player, Repeat
 from tunelink.ui.tracklist import Column
+from tunelink.ui.waiting import WaitingBar
 from tunelink.ui.window import MainWindow
 
 FOUND = [
@@ -49,7 +52,8 @@ class FakeService(MediaService):
         self.asked = query
         return FOUND if source is Source.YOUTUBE_MUSIC else [VIDEO]
 
-    def download(self, track, on_progress=None, cancel=None, *, many=False):
+    def download(self, track, on_progress=None, cancel=None):
+        self.saved = [*getattr(self, "saved", []), track.id]
         if self.error:
             raise self.error
         if track.id in self.broken:
@@ -635,19 +639,89 @@ def test_the_player_stops_asking_when_youtube_refuses(app, window):
     assert window.app.player.track == other(1) and not window.app.player.loading
 
 
-def test_only_songs_asked_for_alone_may_use_the_account(app, window, at_once, monkeypatch):
-    asked, real = [], window.app.service.download
+def test_every_download_waits_for_the_one_before(app, window, at_once, monkeypatch):
+    running, most, real = [], [], window.app.service.download
 
-    def download(track, report=None, cancel=None, *, many=False):
-        asked.append((track.id, many))
-        return real(track, report, cancel)
+    def download(track, report=None, cancel=None):
+        running.append(track.id)
+        most.append(len(running))
+        time.sleep(0.02)
+        try:
+            return real(track, report, cancel)
+        finally:
+            running.remove(track.id)
 
     monkeypatch.setattr(window.app.service, "download", download)
-    window.app.download_in_turn([other(1), other(2)])
+    window.app.download_in_turn([other(n) for n in range(3)])
+    window.app.download([other(8)])  # picked by hand, so it goes before the rest of the list
+    window.app.download([other(9)])
+    assert {other(8).id, other(9).id} < {t.id for t in window.app.store.tracks()}
     wait_for(app, lambda: window.app.downloads.batch.ended)
-    window.app.download([other(3)])
-    wait_for(app, lambda: window.app.media.find(other(3).id))
-    assert asked == [(other(1).id, True), (other(2).id, True), (other(3).id, False)]
+    asked = [other(n).id for n in (0, 9, 8, 1, 2)]
+    assert (window.app.service.saved, set(most)) == (asked, {1})
+
+
+def test_a_few_picked_songs_rest_too_and_leave_no_line(app, window):
+    downloads = window.app.downloads
+    window.app.download([other(1)])
+    wait_for(app, lambda: window.app.media.find(other(1).id) and not downloads.batch)
+    window.app.download([other(2)])
+    app.processEvents()
+    assert downloads.is_waiting(other(2).id) and downloads._rest.isActive()
+
+
+def test_the_queue_pauses_while_the_account_rests(app, window, at_once, monkeypatch):
+    monkeypatch.setattr(downloads_module, "LOOK_MS", 1)
+    service, downloads = window.app.service, window.app.downloads
+    messages = []
+    window.app.said.connect(lambda text, _: messages.append(text))
+    service.error = Resting("Used up.", 1800)
+    window.app.download_in_turn([other(n) for n in range(3)])
+    wait_for(app, lambda: downloads.batch.paused_until)
+    at = time.strftime("%H:%M", time.localtime(downloads.batch.paused_until))
+    assert messages[-1] == str(downloads.batch) and f"by itself at {at}" in messages[-1]
+    assert messages[-1].startswith("0 of 3 songs downloaded.")
+    assert downloads.is_waiting(other(0).id) and downloads.batch.failed == ()
+    service.error = None
+    window.app.play_all([other(0)], 0, Origin("x"))  # playing doesn't wait
+    wait_for(app, lambda: window.app.player.played == [other(0).id])
+    assert downloads.batch.paused_until and len(service.saved) == 1
+    downloads.batch = replace(downloads.batch, paused_until=time.time() - 1)
+    wait_for(app, lambda: downloads.batch.ended)
+    assert downloads.batch.ended == "3 of 3 songs downloaded."
+
+    service.error = Resting("Used up.", 1800)
+    window.app.download_in_turn([other(5), other(6)])
+    wait_for(app, lambda: downloads.batch.paused_until)
+    service.error = None
+    service.fetcher.most += 10  # the person allows more
+    wait_for(app, lambda: downloads.batch.ended)
+    assert downloads.batch.ended == "2 of 2 songs downloaded."
+
+
+def test_signed_out_a_long_list_offers_the_sign_in_once(app, window, at_once):
+    offers = []
+    window.app.offered.connect(lambda *a: offers.append(a[:2]))
+    text = "YouTube asks for a sign-in. You can sign in under Settings."
+    window.app.service.error = YtDlpError(text, refused=True, sign_in=True)
+    page = song_list(app, window)
+    page.get.click()
+    wait_for(app, lambda: offers)
+    app.processEvents()
+    assert len(offers) == len(window.app.service.saved) == 1 and offers[0][1] == "Sign in"
+    assert text in offers[0][0] and line(window).sign_in.isVisible()
+    line(window).sign_in.click()
+    assert window.route == Route("settings")
+
+
+def test_the_list_says_when_the_account_may_be_used(app, window):
+    assert "your account" not in song_list(app, window).facts.text()
+    window.app.account.state = "signed_in"
+    window.page.refresh()
+    assert "at most 20 songs an hour" in window.page.facts.text()
+    window.app.service.fetcher.uses_account = False
+    window.page.refresh()
+    assert "your account" not in window.page.facts.text()
 
 
 def test_the_choices_about_account_and_pictures_are_kept(app, window):
@@ -1033,6 +1107,267 @@ def test_a_drawn_song_that_has_left_is_not_played(app, window, monkeypatch):
     assert player.track != drawn
 
 
+class Youtube:
+    """Songs come when a test lets them, and the player "plays" without sound."""
+
+    def __init__(self, app, window, monkeypatch):
+        self.app, self.player, self.service = app, window.app.player, window.app.service
+        self.sounds, self.let, self.fails = False, {}, set()
+        media, real = self.player._media_player, window.app.played._fetch
+        monkeypatch.setattr(Player, "playing", property(lambda _: self.sounds))
+        for name, on in (("play", True), ("pause", False), ("stop", False)):
+            monkeypatch.setattr(media, name, lambda on=on: setattr(self, "sounds", on))
+        source = media.setSource
+        monkeypatch.setattr(
+            media, "setSource", lambda url: (setattr(self, "sounds", False), source(url))
+        )
+
+        def fetch(track, folder, on_progress, cancel, on_wait):
+            event = self.let.setdefault(track.id, threading.Event())
+            while not event.wait(0.01):
+                if cancel.is_set():
+                    raise Cancelled
+            if track.id in self.fails:
+                raise YtDlpError("the video was removed")
+            return real(track, folder, on_progress, cancel, on_wait)
+
+        window.app.played._fetch = fetch
+
+    def give(self, *tracks):
+        for t in tracks:
+            self.let.setdefault(t.id, threading.Event()).set()
+
+    def play(self, songs, at=0, place="playlist:x"):
+        self.player.play(songs, at, Origin("x", place, online=True))
+
+    def until(self, track):
+        wait_for(self.app, lambda: self.player.track == track and not self.player.loading)
+
+    def end(self):
+        self.sounds = False
+        self.player._on_status(END)
+
+
+@pytest.fixture
+def youtube(app, window, monkeypatch):
+    return Youtube(app, window, monkeypatch)
+
+
+OLD, NEW = [other(n) for n in range(4)], [other(n) for n in range(10, 14)]
+
+
+def started(youtube):
+    """The first old song plays."""
+    youtube.give(OLD[0])
+    youtube.play(OLD)
+    youtube.until(OLD[0])
+    assert youtube.sounds and youtube.player.awaited is None
+    return youtube.player
+
+
+def test_what_plays_goes_on_until_the_picked_song_is_ready(app, window, youtube):
+    player, bar = started(youtube), window.findChild(WaitingBar)
+    assert not bar.isVisible()
+    youtube.play(NEW, 1)
+    for _ in range(20):
+        app.processEvents()
+    assert player.track == OLD[0] and youtube.sounds and not player.loading
+    assert player.awaited == NEW[1] and "Other 11" in bar.text.text() and bar.isVisible()
+    assert player.upcoming()[1][0][1] == OLD[1]  # still its queue
+    youtube.give(NEW[1])
+    youtube.until(NEW[1])
+    assert youtube.sounds and player.awaited is None and not bar.isVisible()
+    assert player.upcoming()[1] == [(2, NEW[2]), (3, NEW[3])]
+    player.previous()
+    assert player.track == OLD[0]
+
+
+def test_waiting_can_be_cancelled(app, window, youtube):
+    player = started(youtube)
+    youtube.play(NEW)
+    wait_for(app, lambda: window.app.played.find(NEW[0].id))
+    window.findChild(WaitingBar).cancel.click()
+    wait_for(app, lambda: not window.app.played.find(NEW[0].id))  # YouTube isn't asked further
+    assert player.track == OLD[0] and youtube.sounds and player.awaited is None
+    youtube.play(NEW)
+    player.previous()  # the same
+    assert player.track == OLD[0] and player.awaited is None
+    youtube.give(OLD[1])
+    youtube.end()
+    youtube.until(OLD[1])
+
+
+def test_a_pick_that_fails_leaves_the_song_alone(app, window, youtube):
+    player = started(youtube)
+    youtube.fails = {NEW[0].id}
+    youtube.play(NEW)
+    youtube.give(NEW[0])
+    wait_for(app, lambda: "the video was removed" in said(window))
+    assert player.track == OLD[0] and youtube.sounds and player.awaited is None
+    assert player.upcoming()[1][0][1] == OLD[1]
+
+
+def test_next_while_waiting_goes_on_from_the_coming_song(app, window, youtube):
+    player = started(youtube)
+    youtube.play(NEW)
+    player.next()
+    player.next()
+    assert player.track == OLD[0] and player.awaited == NEW[2]
+    youtube.give(NEW[2])
+    youtube.until(NEW[2])
+    player.previous()  # not to those that never played
+    assert player.track == OLD[0]
+
+
+def test_next_to_a_broken_song_tries_the_one_after_it(app, window, youtube):
+    player = started(youtube)
+    youtube.fails = {OLD[1].id}
+    player.next()
+    youtube.give(OLD[1], OLD[2])
+    youtube.until(OLD[2])
+    assert "the video was removed" in said(window)
+
+
+def test_next_with_nothing_after_it_keeps_waiting(app, window, youtube):
+    player = started(youtube)
+    youtube.play(NEW[:1])
+    player.next()
+    assert player.awaited == NEW[0] and player.track == OLD[0] and "last song" in said(window)
+
+
+def test_a_second_pick_replaces_the_first(app, window, youtube):
+    player = started(youtube)
+    youtube.play(NEW)
+    youtube.play(NEW, 3)
+    youtube.give(NEW[0], NEW[3])
+    youtube.until(NEW[3])
+    assert player.played == [OLD[0].id, NEW[3].id]
+
+
+def test_a_song_that_is_here_plays_at_once_and_ends_the_waiting(app, window, youtube):
+    fill(window, THIRD)
+    player = started(youtube)
+    youtube.play(NEW)
+    youtube.play([THIRD])
+    assert player.track == THIRD and player.awaited is None
+    youtube.give(NEW[0])
+    app.processEvents()
+    assert player.track == THIRD
+
+
+def test_paused_while_waiting_stays_silent(app, window, youtube):
+    player = started(youtube)
+    youtube.play(NEW)
+    player.toggle()
+    youtube.give(NEW[0])
+    youtube.until(NEW[0])
+    assert not youtube.sounds
+    player.toggle()
+    assert youtube.sounds
+
+
+def test_a_song_that_ends_first_makes_room(app, window, youtube):
+    player = started(youtube)
+    youtube.play(NEW)
+    youtube.end()
+    assert player.loading and player.track == player.awaited == NEW[0]
+    youtube.give(NEW[0])
+    youtube.until(NEW[0])
+    assert youtube.sounds
+
+
+def test_what_is_queued_while_waiting_is_kept(app, window, youtube):
+    player = started(youtube)
+    player.add_last([OLD[3]])
+    youtube.play(NEW)
+    player.add_last([THIRD])
+    player.add_next([FOUND[0]])
+    player.remove_extra(1)  # Other 3
+    assert player.upcoming()[0] == [FOUND[0], THIRD]
+    youtube.give(NEW[0])
+    youtube.until(NEW[0])
+    assert player.upcoming()[0] == [FOUND[0], THIRD]
+
+
+def test_a_song_picked_from_the_queue_leaves_it_only_when_it_plays(app, window, youtube):
+    player = started(youtube)
+    player.add_last([NEW[0]])
+    player.play_extra(0)
+    assert player.upcoming()[0] == [NEW[0]] and player.awaited == NEW[0]
+    youtube.give(NEW[0])
+    youtube.until(NEW[0])
+    assert not player.upcoming()[0]
+
+
+def test_a_saved_song_fills_the_first_wait(app, window, youtube):
+    fill(window, THIRD)
+    player, bar = window.app.player, window.findChild(WaitingBar)
+    youtube.play(NEW)
+    assert player.loading and player._fill_timer.isActive()
+    player._fill()
+    assert player.track == THIRD and youtube.sounds and player.filling and not player.loading
+    assert player.awaited == NEW[0] and "A saved song plays until “Other 10”" in bar.text.text()
+    assert player.upcoming()[1][0] == (0, NEW[0])
+    player.toggle()  # not that one
+    youtube.give(NEW[0])
+    youtube.until(NEW[0])
+    assert youtube.sounds and not player.filling and not player._history
+    assert player.upcoming()[1][0] == (1, NEW[1])
+    assert window.app.store.setting("recent") == [NEW[0].id] and player.played == [NEW[0].id]
+
+
+def test_nothing_fills_a_short_wait_or_if_it_is_switched_off(app, window, youtube):
+    player = window.app.player
+    youtube.play(NEW)
+    player._fill()  # there is no saved song
+    assert player.loading
+    fill(window, THIRD)
+    window.app.played.find(NEW[0].id).update(held_until=time.monotonic() + 2)
+    player._fill()
+    assert player.loading
+    window.app.played.find(NEW[0].id).update(held_until=None)
+    window.open(Route("settings"))
+    window.page.fills.click()
+    player._fill()
+    assert player.loading and window.app.store.setting("fill_waits") is False
+    window.page.fills.click()
+    player._fill()
+    assert player.filling
+    player.stop_waiting()
+    assert player.track == THIRD and youtube.sounds and not player.filling
+    assert not player.upcoming()[1]
+
+
+def test_a_failed_pick_behind_a_filler_goes_on_with_its_list(app, window, youtube):
+    fill(window, THIRD)
+    player = window.app.player
+    youtube.fails = {NEW[0].id}
+    youtube.play(NEW)
+    player._fill()
+    youtube.give(NEW[0], NEW[1])
+    wait_for(app, lambda: "the video was removed" in said(window))
+    assert player.track == THIRD and youtube.sounds
+    youtube.end()
+    youtube.until(NEW[1])
+
+
+def test_in_a_list_the_next_song_is_got_ready_at_once(app, window, youtube, monkeypatch):
+    player = started(youtube)
+    listen(player, monkeypatch, 100)
+    wait_for(app, lambda: window.app.played.find(OLD[1].id))
+    assert not window.app.played.find(OLD[2].id)  # one, not more
+    youtube.give(OLD[1])
+    wait_for(app, lambda: player.is_ready(OLD[1]))
+    player.next()
+    assert player.track == OLD[1] and youtube.sounds
+    listen(player, monkeypatch, 100)
+    wait_for(app, lambda: window.app.played.find(OLD[2].id))
+    youtube.play(NEW)  # goes first
+    wait_for(app, lambda: not window.app.played.find(OLD[2].id))
+    listen(player, monkeypatch, 200)
+    assert player._asked_ahead is None
+
+
 def test_the_bar_shows_how_long_youtube_holds_a_song_back(app, window):
     go_on = threading.Event()
     real = window.app.played._fetch
@@ -1044,9 +1379,9 @@ def test_the_bar_shows_how_long_youtube_holds_a_song_back(app, window):
 
     window.app.played._fetch = held
     window.app.play_all([other(1)], 0, Origin("x"))
-    wait_for(app, lambda: "Starts in 12 s" in window.player_bar.artist.text())
+    wait_for(app, lambda: "in 12 s" in window.findChild(WaitingBar).text.text())
     assert window.app.player.loading
-    wait_for(app, lambda: "Starts in 11 s" in window.player_bar.artist.text())
+    wait_for(app, lambda: "in 11 s" in window.findChild(WaitingBar).text.text())
     go_on.set()
     wait_for(app, lambda: not window.app.player.loading)
     assert window.player_bar.artist.text() == "Somebody"

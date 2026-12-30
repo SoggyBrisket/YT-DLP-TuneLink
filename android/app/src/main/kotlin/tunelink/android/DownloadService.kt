@@ -14,12 +14,15 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import tunelink.media.Batch
+import tunelink.media.Import
 
-/** Keeps the app running and the phone awake while many songs are downloaded, also with the screen off. */
+/** Keeps the app running and the phone awake while songs are downloaded or imported, also with the screen off. */
 class DownloadService : Service() {
     private var job: Job? = null
     private lateinit var wakeLock: PowerManager.WakeLock
@@ -42,8 +45,9 @@ class DownloadService : Service() {
         job?.cancel()
         val application = application as TuneLinkApplication
         job = application.scope.launch {
-            application.app.filterNotNull().first().downloads.batch.collect {
-                if (it == null || it.end != null) stopSelf() else manager.notify(ID, notification(describe(it)))
+            val app = application.app.filterNotNull().first()
+            combine(app.downloads.batch, app.imports.state, ::describe).distinctUntilChanged().collect {
+                if (it == null) stopSelf() else manager.notify(ID, notification(it))
             }
         }
         return START_NOT_STICKY
@@ -52,8 +56,13 @@ class DownloadService : Service() {
     /** Android 15 and newer allow this for six hours a day. The downloads go on for as long as the app runs. */
     override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
 
-    private fun describe(b: Batch): String =
-        getString(R.string.download_song, minOf(b.done + b.failed.size + 1, b.total), b.total)
+    /** Null when nothing is going on. */
+    private fun describe(b: Batch?, i: Import?): String? = when {
+        !isNeeded(b, i) -> null
+        b != null && b.end == null -> b.text
+        i != null && i.total > 0 -> getString(R.string.import_song, i.at, i.total)
+        else -> getString(R.string.import_look)
+    }
 
     private fun notification(text: String): Notification {
         val open = PendingIntent.getActivity(
@@ -77,6 +86,8 @@ class DownloadService : Service() {
         private const val CHANNEL = "downloads"
         private const val ID = 3
         private const val MAX_MILLIS = 6 * 60 * 60 * 1000L
+
+        fun isNeeded(b: Batch?, i: Import?) = b != null && b.end == null || i != null && i.end == null && i.question == null
 
         fun start(context: Context) {
             try {

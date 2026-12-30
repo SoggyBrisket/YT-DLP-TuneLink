@@ -2,10 +2,15 @@ package tunelink.android
 
 import android.bluetooth.BluetoothManager
 import android.graphics.Bitmap
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -15,11 +20,20 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicReference
+import java.util.regex.Pattern
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -34,6 +48,8 @@ import tunelink.App
 import tunelink.core.Track
 import tunelink.link.IdentityFile
 import tunelink.phone.SecretFile
+import tunelink.play.Coming
+import tunelink.play.Meanwhile
 import tunelink.play.Place
 import tunelink.ui.Route
 import tunelink.watch.Act
@@ -149,6 +165,83 @@ class AppTest {
         }
     }
 
+    /** YouTube's ads are 8 seconds long here. Everything is real except yt-dlp. */
+    @Test fun thereIsNoSilenceWhileASongIsOnItsWay() {
+        runBlocking { app.youtube.account() } // starts the helper, which unpacks yt-dlp
+        val ytdlp = rule.activity.noBackupFilesDir.walk().first { it.isFile && it.name == "yt-dlp" }
+        val real = ytdlp.readBytes()
+        val tone = File(rule.activity.cacheDir, "tone").also { writeTone(it, 330.0, seconds = 40) }
+        val saved = Track("file:" + "%064d".format(99), "Two Minutes", listOf("Mira Vale"), "Harbour Lights", 120_000)
+        val base = System.nanoTime() / 1000 % 100_000_000
+        val away = List(6) { Track("yt:w%09d%d".format(base, it), "Away $it", listOf("Mira Vale"), null, 40_000) }
+        fun now() = app.player.state.value
+        fun hears(track: Track) = now().let { it.track?.id == track.id && it.isPlaying && !it.isWaiting && it.coming == null }
+        fun awaits(track: Track, meanwhile: Meanwhile) = now().coming == Coming(track, meanwhile)
+        fun play(vararg tracks: Track) = rule.runOnUiThread { app.player.play(tracks.toList(), 0, Place(null, "Album", tracks.toList())) }
+        try {
+            shell("svc wifi disable")
+            shell("svc data disable")
+            ytdlp.writeText(LATE_YTDLP.replace("TONE", tone.path))
+            runBlocking {
+                app.library.edit { addTrack(saved) }
+                app.audio.adopt(saved.id, File(app.audio.root, "new-99").also { writeTone(it, 440.0, seconds = 120) }, "audio/wav")
+                app.library.reload()
+            }
+            waitQuietly("the saved song's file") { saved.id in app.library.view.value.here }
+
+            play(saved)
+            waitQuietly("music") { hears(saved) }
+            play(away[0], away[1])
+            assertTrue("${now()}", awaits(away[0], Meanwhile.THIS_SONG) && now().track == saved)
+            waitQuietly("the countdown") { app.played.heldSeconds(away[0].id) > 0 }
+            picture("coming")
+            var goesOn = true
+            waitQuietly("the picked song") {
+                val s = now()
+                if (s.coming != null && !(s.track == saved && s.isPlaying && !s.isWaiting)) goesOn = false
+                hears(away[0])
+            }
+            assertTrue("the old song went on", goesOn)
+
+            waitQuietly("the next song, long before its turn") { app.played.isHere(away[1].id) }
+            assertTrue(rule.runOnUiThread<Long> { app.player.positionMs } < 25_000)
+            shell("input keyevent KEYCODE_MEDIA_NEXT")
+            waitQuietly("the song after the key") { hears(away[1]) }
+
+            // The same with keys, which reach the player through Android.
+            play(saved, away[2], away[3])
+            waitQuietly("music again") { hears(saved) }
+            shell("input keyevent KEYCODE_MEDIA_NEXT")
+            waitQuietly("the wait for one") { awaits(away[2], Meanwhile.THIS_SONG) }
+            shell("input keyevent KEYCODE_MEDIA_NEXT")
+            waitQuietly("the wait for the other") { awaits(away[3], Meanwhile.THIS_SONG) }
+            shell("input keyevent KEYCODE_MEDIA_PREVIOUS")
+            waitQuietly("the way back") { hears(saved) }
+
+            // The song that plays ends first.
+            play(away[4])
+            rule.runOnUiThread { app.player.seekTo(119_000) }
+            waitQuietly("silence") { awaits(away[4], Meanwhile.NOTHING) }
+            rule.runOnUiThread { app.player.stopWaiting() }
+            waitQuietly("its end") { now().let { it.coming == null && !it.isPlaying && it.track == away[4] } }
+
+            play(away[5])
+            waitQuietly("a saved song in the silence") { awaits(away[5], Meanwhile.SAVED_SONG) && now().let { it.isPlaying && !it.isWaiting } }
+            picture("filling")
+            waitQuietly("the song itself") { hears(away[5]) }
+            assertEquals(listOf(away[5]), now().queue)
+        } finally {
+            ytdlp.writeBytes(real)
+            shell("svc wifi enable")
+            shell("svc data enable")
+            rule.runOnUiThread {
+                app.player.stopWaiting()
+                if (app.player.state.value.isPlaying) app.player.toggle()
+            }
+            runBlocking { app.library.edit { removeTrack(saved.id) } } // other tests count the songs
+        }
+    }
+
     @Test fun smartShuffleGoesOnByItself() {
         addSongs()
         rule.runOnUiThread { app.player.playSmart(Place.LIBRARY) }
@@ -227,6 +320,92 @@ class AppTest {
         }
     }
 
+    /** Through Android's own file picker. Then every type that the app takes has to play. */
+    @Test fun importsMusicFromThePhone() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val device = UiDevice.getInstance(instrumentation)
+        val own = File(rule.activity.getExternalFilesDir(null), "from").apply { deleteRecursively() }
+        val inside = File(own, "Old").apply { mkdirs() }
+        val types = listOf("mp3", "m4a", "flac", "ogg", "opus", "webm")
+        for (type in types) instrumentation.context.assets.open("tone.$type").use { from ->
+            File(inside, "01 - Mira Vale - A $type song.$type").outputStream().use(from::copyTo)
+        }
+        writeTone(File(own, "A wav song.wav"), 330.0, seconds = 3)
+        instrumentation.context.assets.open("lossless.m4a").use { from -> File(own, "Lossless.m4a").outputStream().use(from::copyTo) }
+        File(own, "Ancient.wma").writeText("x")
+        val place = "/sdcard/Music/Bandcamp"
+        shell("rm -r $place")
+        shell("cp -r ${own.path} $place")
+        fun originals() = shell("find $place -type f -exec md5sum {} +").lines().sorted()
+        val before = originals()
+        assertEquals("$before", 9, before.count { it.isNotBlank() })
+        fun ours() = app.library.view.value.tracks.filter { it.id.startsWith("file:") && it.title.endsWith(" song") }
+        fun find(what: String, by: BySelector): UiObject2 = device.wait(Until.findObject(by), 30_000) ?: run {
+            picture("import-lost")
+            throw AssertionError("not on the screen: $what")
+        }
+        val yes = By.res("android:id/button1") // the picker's main button, whatever it says
+        fun choose(what: String) {
+            rule.onNodeWithText("Import").performClick()
+            rule.onNodeWithText(what).performClick()
+        }
+        try {
+            rule.onNode(hasText("Library") and !isSelected()).performClick()
+            choose("Choose a folder")
+            find("the folder", By.text("Bandcamp")).click()
+            find("the folder's own page", By.text("Old"))
+            Thread.sleep(700)
+            device.takeScreenshot(File(File(rule.activity.getExternalFilesDir(null), "pictures").apply { mkdirs() }, "import-picker.png"))
+            find("Use this folder", yes).click()
+            find("Allow", By.text(Pattern.compile("allow", Pattern.CASE_INSENSITIVE))).click()
+            waitQuietly("the question") { app.imports.state.value?.question != null }
+            assertEquals("Bandcamp" to 9, app.imports.state.value!!.question!!.let { it.folder to it.files })
+            device.wait(Until.hasObject(By.textContains("Import 9 files")), 20_000)
+            picture("import-question")
+            rule.onNode(hasText("Import") and hasAnyAncestor(isDialog())).performClick()
+            waitQuietly("the import") { app.imports.state.value?.end != null }
+            val end = app.imports.state.value!!
+            assertEquals("$end", 7, end.added)
+            assertEquals("$end", setOf("Lossless.m4a", "Ancient.wma"), end.failed.map { it.first }.toSet())
+            waitFor("the songs") { ours().size == 7 }
+            picture("import-done")
+            assertEquals("the originals are as they were", before, originals())
+            waitQuietly("the service's end") { "isForeground=true" !in shell("dumpsys activity services ${DownloadService::class.java.name}") }
+
+            for (song in ours()) {
+                assertTrue("Android can play ${song.title}", hasDecoder(app.audio.find(song.id)!!))
+                rule.runOnUiThread { app.player.play(listOf(song), 0, Place("x", "Library")) }
+                waitQuietly(song.title) { app.player.state.value.let { it.track?.id == song.id && it.isPlaying && !it.isWaiting } }
+            }
+
+            rule.runOnUiThread { app.imports.forget() }
+            choose("Choose files")
+            find("a file", By.textStartsWith("A wav song")).click() // the picker opens where it was last
+            waitQuietly("the second import") { app.imports.state.value?.end != null }
+            assertEquals("${app.imports.state.value}", 1, app.imports.state.value!!.known)
+        } finally {
+            shell("rm -r $place")
+            own.deleteRecursively()
+            rule.runOnUiThread {
+                app.imports.stop()
+                app.imports.forget()
+                if (app.player.state.value.isPlaying) app.player.toggle()
+            }
+            runBlocking { app.library.edit { ours().forEach { removeTrack(it.id) } } } // other tests count the songs
+        }
+    }
+
+    private fun hasDecoder(file: File): Boolean {
+        val reader = MediaExtractor().apply { setDataSource(file.path) }
+        try {
+            val sound = (0 until reader.trackCount).map(reader::getTrackFormat)
+                .first { it.getString(MediaFormat.KEY_MIME)!!.startsWith("audio/") }
+            return sound.getString(MediaFormat.KEY_MIME) == "audio/raw" || MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(sound) != null
+        } finally {
+            reader.release()
+        }
+    }
+
     private fun shell(command: String): String {
         val answer = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
         return ParcelFileDescriptor.AutoCloseInputStream(answer).use { it.readBytes().decodeToString() }
@@ -258,8 +437,46 @@ class AppTest {
     @Test fun copesWithoutAWatch() = runBlocking {
         val line = PlayLine(rule.activity)
         println("TuneLink watch: this device is ${line.self()}, watches: ${line.nodes()}")
-        assertEquals("watches", emptyList<String>(), line.nodes())
+        assertEquals("watches", null, line.nodes())
         assertTrue("there is no such watch", !line.send("nobody", Paths.NOW, ByteArray(1)))
+    }
+
+    /** Many refusals at once crashed the app: microG changed its list while the main thread went through it. */
+    @Test fun copesWithManyRefusals() = runBlocking {
+        repeat(5) {
+            val answers = List(20) { async(Dispatchers.Default) { PlayLine(rule.activity).nodes() } }.awaitAll()
+            assertTrue("watches: $answers", answers.all { it == null })
+        }
+    }
+
+    /** The way Play services ask since 2016. Without an answer they drop every message from the watch. */
+    @Test fun answersPlayServices() {
+        val answer = java.util.concurrent.CompletableFuture<Boolean>()
+        val connection = object : android.content.ServiceConnection {
+            override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) { answer.complete(true) }
+            override fun onNullBinding(name: android.content.ComponentName) { answer.complete(false) }
+            override fun onServiceDisconnected(name: android.content.ComponentName) = Unit
+        }
+        val intent = android.content.Intent("com.google.android.gms.wearable.MESSAGE_RECEIVED", android.net.Uri.parse("wear://node/tunelink/hello"))
+        application.bindService(intent.setPackage(application.packageName), connection, android.content.Context.BIND_AUTO_CREATE)
+        try {
+            assertTrue(answer.get(20, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            application.unbindService(connection)
+        }
+    }
+
+    @Test fun makesCoversSmallForAWatch() = runBlocking {
+        val file = File(rule.activity.cacheDir, "wide.png")
+        val wide = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val random = java.util.Random(1) // noise is what a JPEG is worst at
+        wide.setPixels(IntArray(1280 * 720) { random.nextInt() or (0xff shl 24) }, 0, 1280, 0, 0, 1280, 720)
+        file.outputStream().use { wide.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val small = SmallCovers(rule.activity).shrink("file://${file.path}")!!
+        val shown = android.graphics.BitmapFactory.decodeByteArray(small, 0, small.size)
+        assertEquals("320 x 320", "${shown.width} x ${shown.height}")
+        assertTrue("${small.size} bytes", small.size <= tunelink.watch.Cover.MAX_BYTES)
+        assertEquals("a picture that isn't there", null, SmallCovers(rule.activity).shrink("file:///nowhere.jpg"))
     }
 
     /** What a watch would send, given to the service's own desk. */
@@ -307,6 +524,15 @@ class AppTest {
             print("TUNELINK", first, len(data), flush=True)
             time.sleep(12)
             out.write(data[first:])
+            print("TUNELINK", len(data), len(data), flush=True)
+        """.trimIndent()
+
+        val LATE_YTDLP = """
+            import sys, time
+            print("[download] Sleeping 8.00 seconds as required by the site...", flush=True)
+            time.sleep(8)
+            data = open("TONE", "rb").read()
+            open(sys.argv[sys.argv.index("-o") + 1].replace("%(ext)s", "m4a"), "wb").write(data)
             print("TUNELINK", len(data), len(data), flush=True)
         """.trimIndent()
 

@@ -106,9 +106,49 @@ def once(tracks: Iterable[Track]) -> tuple[Listed, ...]:
     return tuple(songs)
 
 
+class SongIndex:
+    """Tells whether a music file is a song that is already known, whatever the ids are. Stricter
+    than `once`, because leaving a song out by mistake would lose it."""
+
+    def __init__(self, tracks: Iterable[Track] = ()):
+        self._by_title: dict[str, list[Track]] = {}
+        for t in tracks:
+            self.add(t)
+
+    def add(self, track: Track) -> None:
+        self._by_title.setdefault(_plain_title(track.title), []).append(track)
+
+    def find(self, track: Track) -> Track | None:
+        names = _names(track)
+        for t in self._by_title.get(_plain_title(track.title), ()):
+            if not names & _names(t) or track.duration_ms is None or t.duration_ms is None:
+                continue
+            if abs(track.duration_ms - t.duration_ms) > SAME_LENGTH_MS:
+                continue
+            both_files = track.video_id is None and t.video_id is None
+            if both_files and track.album and t.album and _fold(track.album) != _fold(t.album):
+                continue  # someone who has it on two albums may want both to be complete
+            return t
+        return None
+
+
+_BETWEEN_NAMES = re.compile(r"\s*(?:[,;&/]|\bfeat\b\.?|\bft\b\.?)\s*", re.IGNORECASE)
+
+
+def _names(track: Track) -> set[str]:
+    """Files often have all artists in one text, and YouTube has them one by one."""
+    whole = {_fold(a.removesuffix(" - Topic")) for a in track.artists}
+    return (whole | {part for a in whole for part in _BETWEEN_NAMES.split(a)}) - {""}
+
+
+def _fold(text: str) -> str:
+    plain = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
+    return " ".join(plain.split())
+
+
 def _plain_title(title: str) -> str:
     plain = _REMASTER.sub("", _GUESTS.sub("", title)) or title
-    return " ".join(unicodedata.normalize("NFKC", plain).casefold().replace("’", "'").split())
+    return _fold(plain)
 
 
 def _is_same(a: Track, b: Track) -> bool:

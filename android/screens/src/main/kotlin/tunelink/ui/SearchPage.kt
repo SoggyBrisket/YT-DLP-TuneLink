@@ -185,7 +185,7 @@ private fun LazyListScope.results(app: App, facts: SongFacts, title: String, s: 
         if (all.isEmpty()) item { Message("Nothing found", "Try other words.") }
         val shown = if (s.only == null) all.take(6) else all
         itemsIndexed(shown) { i, track ->
-            Song(app, facts, track, { app.player.play(all, i, Place(null, "“${s.searched}”", all)) })
+            Song(app, facts, track, { app.player.play(all, i, Place(null, "“${s.searched}”", all, isSearch = true)) })
         }
         if (shown.size < all.size) {
             item { Box(Modifier.padding(horizontal = room.margin, vertical = 8.dp)) { SideButton("Show all", null) { s.only = source } } }

@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.IntentCompat
 import com.google.android.gms.wearable.MessageEvent
-import com.google.android.gms.wearable.WearableListenerService
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +25,7 @@ import tunelink.update.Updates
 import tunelink.update.WATCH_APP
 import tunelink.watch.Line
 import tunelink.watch.Remote
+import tunelink.wear.MessageService
 import tunelink.wear.PlayLine
 
 class WatchApplication : Application() {
@@ -64,7 +64,7 @@ class WatchApplication : Application() {
 }
 
 /** Gets what TuneLink on the phone says. */
-class PhoneService : WearableListenerService() {
+class PhoneService : MessageService() {
     override fun onMessageReceived(event: MessageEvent) =
         (application as WatchApplication).remote.heard(event.sourceNodeId, event.path, event.data ?: ByteArray(0))
 }
