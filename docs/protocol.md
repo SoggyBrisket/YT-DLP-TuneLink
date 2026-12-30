@@ -10,9 +10,10 @@ the service record, never by number. The system's own Bluetooth pairing also hap
 
 ## QR code
 
-    tunelink://pair?v=1&n=<PC name>&k=<PC public key>&s=<secret>&t=<token>&a=<Bluetooth address>
+    tunelink://pair?v=1&n=<PC name>&k=<PC public key>&s=<secret>&t=<token>&a=<Bluetooth address>&w=<host:port,…>
 
 `k` and `s` are 32 random bytes and `t` is 8, in base64url without padding. `a` is optional.
+`w` is there while the PC listens on the home network, with 1 to 4 IPv4 addresses. See Home network without Bluetooth.
 The code works once, for 120 seconds by the PC's clock, and only while it is on screen. Scan it inside
 the app; don't register `tunelink://` with Android, where another app could claim it.
 
@@ -102,9 +103,26 @@ seconds after the last question. A PC before 0.7 never answers, and then the pho
 how many milliseconds ago it started to play, or null if it hasn't. `playing` is also true while a song is on its way, and
 `pause` stops that too. An episode's id is `episode:<video id>`.
 
-## Wi-Fi (optional)
+## Home network without Bluetooth
 
-Bluetooth introduces the devices, and Wi-Fi only carries more. Both apps have a switch: off at first on
+A PC without Bluetooth listens on its home network instead, by Wi-Fi or cable. It is off until the person agrees, because
+Windows then asks whether the program may listen.
+
+1. The PC listens only on its own addresses in 10/8, 172.16/12 and 192.168/16, on TCP port 47800, or up to 47809 if that is taken.
+   It uses the same port again after a restart, and leaves out VPNs and virtual machines.
+2. The phone takes only such addresses, with a port from 1024, from `w`. It remembers them for the PC and gives each 3 seconds.
+   With both in the code it tries Bluetooth first, if that is on, and then the network. The same goes for reconnecting.
+3. Handshakes, prologues and messages are exactly those of Bluetooth, and so are the rules above: a pairing needs the
+   code on the screen, and anything else a paired key. The link counts as gone after 20 quiet seconds.
+4. It is a complete link, so neither side sends `wifi.want` or `wifi.offer` for it. The phone's Wi-Fi switch and the PC's own switch
+   end it.
+5. Nothing is announced. If the PC's address changes, the phone can't find it until it scans a new code.
+
+An older phone app ignores `w`.
+
+## Wi-Fi beside Bluetooth (optional)
+
+Here Bluetooth introduces the devices, and Wi-Fi only carries more. Both apps have a switch: off at first on
 the PC, on at first on the phone. The phone listens and the PC dials, because Windows asks the person
 about programs that listen. Nothing is announced on the network. Two messages, over an existing link:
 

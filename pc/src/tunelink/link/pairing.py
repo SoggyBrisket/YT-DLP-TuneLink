@@ -30,6 +30,7 @@ class PairingOffer:
     secret: bytes = field(repr=False)  # proves that the phone saw this screen
     token: bytes
     bluetooth_address: str | None = None
+    network_addresses: tuple[str, ...] = ()  # like 192.168.1.20:47800
 
     def to_uri(self) -> str:
         fields = {
@@ -41,7 +42,9 @@ class PairingOffer:
         }
         if self.bluetooth_address:
             fields["a"] = self.bluetooth_address
-        return "tunelink://pair?" + urlencode(fields)
+        if self.network_addresses:
+            fields["w"] = ",".join(self.network_addresses)
+        return "tunelink://pair?" + urlencode(fields, safe=":,")  # shorter, so easier to scan
 
     @classmethod
     def from_uri(cls, uri: str) -> PairingOffer:
@@ -53,8 +56,9 @@ class PairingOffer:
             raise ValueError("this pairing code needs a newer version of the app")
         try:
             return cls(
-                q["n"], _unb64(q["k"], 32), _unb64(q["s"], 32), _unb64(q["t"], 8), q.get("a")
-            )
+                q["n"], _unb64(q["k"], 32), _unb64(q["s"], 32), _unb64(q["t"], 8), q.get("a"),
+                tuple(q["w"].split(",")) if "w" in q else (),
+            )  # fmt: skip
         except KeyError as e:
             raise ValueError("this pairing code is incomplete") from e
 
@@ -68,10 +72,15 @@ class PairingDesk:
         self._offer: PairingOffer | None = None
         self._ends = 0.0
 
-    def open(self, name: str, static_key: bytes, address: str | None = None) -> PairingOffer:
-        offer = PairingOffer(
-            name, static_key, secrets.token_bytes(32), secrets.token_bytes(8), address
-        )
+    def open(
+        self,
+        name: str,
+        static_key: bytes,
+        address: str | None = None,
+        network: tuple[str, ...] = (),
+    ) -> PairingOffer:
+        secret, token = secrets.token_bytes(32), secrets.token_bytes(8)
+        offer = PairingOffer(name, static_key, secret, token, address, network)
         with self._lock:
             self._offer, self._ends = offer, self._clock() + OFFER_SECONDS
         return offer

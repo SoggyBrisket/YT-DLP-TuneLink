@@ -51,6 +51,9 @@ class Repeat(Enum):
     ONE = "Repeating this song"
 
 
+LIBRARY = "library:"  # the place of the whole library
+
+
 @dataclass(frozen=True)
 class Origin:
     """Where a queue came from."""
@@ -64,6 +67,11 @@ class Origin:
     def is_list(self) -> bool:
         """A playlist, an album or the like, which people play through."""
         return bool(self.place) and not self.place.startswith("search:")
+
+
+def library_origin(store: Store) -> Origin:
+    """The whole library. Songs of excluded playlists are only played from it by hand."""
+    return Origin("Library", LIBRARY, store.mix_tracks)
 
 
 # What makes up a place in a queue. `_Place` is one that isn't used at the moment.
@@ -234,7 +242,8 @@ class Player(QObject):
         if copy and 0 < copy.held_for < FILL_AT_LEAST:
             return
         saved, votes = {f.track_id for f in self._store.files()}, self._store.scores()
-        songs = {t.id: t for t in self._store.tracks() if t.id in saved and t.id != self.track.id}
+        mix = self._store.mix_tracks()
+        songs = {t.id: t for t in mix if t.id in saved and t.id != self.track.id}
         id = self._draw_from(songs, votes)
         path = id and self._media.find(id)
         if not path:
@@ -389,9 +398,12 @@ class Player(QObject):
         if id is None and self._failed:
             return True  # gone() has said why it is silent
         if id is None:
-            self.said.emit(
+            text = (
                 f"Nothing to shuffle: it needs downloaded songs with a score above {score.LOWEST}"
             )
+            if self.origin.place == LIBRARY and self._store.excluded_ids():
+                text += " that aren't in an excluded playlist"
+            self.said.emit(text)
             return False
         ids = [t.id for t in self._songs]
         self._start(ready[id], ids.index(id) if id in ids else self._at)

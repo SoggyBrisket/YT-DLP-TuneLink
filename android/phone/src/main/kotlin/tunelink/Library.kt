@@ -25,6 +25,10 @@ data class LibraryView(
 ) {
     val trackIds: Set<String> = tracks.mapTo(HashSet()) { it.id }
 
+    /** What the app may pick from by itself when it picks from the whole library: no songs of excluded playlists. */
+    val mix: List<Track> = playlists.filter { it.isExcluded }.flatMap { items[it.id].orEmpty() }
+        .mapTo(HashSet()) { it.track.id }.let { excluded -> tracks.filter { it.id !in excluded } }
+
     /** From -100 to 100. */
     fun score(trackId: String) = scores[trackId] ?: 0
 

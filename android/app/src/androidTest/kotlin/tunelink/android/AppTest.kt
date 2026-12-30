@@ -27,6 +27,11 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 import kotlin.math.PI
@@ -40,6 +45,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -48,6 +54,7 @@ import tunelink.App
 import tunelink.core.Track
 import tunelink.link.IdentityFile
 import tunelink.phone.SecretFile
+import tunelink.phone.WifiSockets
 import tunelink.play.Coming
 import tunelink.play.Meanwhile
 import tunelink.play.Place
@@ -56,6 +63,7 @@ import tunelink.watch.Act
 import tunelink.watch.Paths
 import tunelink.watch.Press
 import tunelink.wear.PlayLine
+import tunelink.wifi.HomeNetwork
 
 /**
  * Runs on a phone or a virtual one, folded and unfolded. YouTube and a PC aren't needed. Pictures of
@@ -498,6 +506,24 @@ class AppTest {
     @Test fun hasBluetoothOrSaysSo() {
         val adapter = rule.activity.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null) assertEquals(tunelink.devices.Radio.MISSING, app.devices.radio.value)
+    }
+
+    /** Android stops an app whose service isn't allowed its kind, and Bluetooth was never allowed here. */
+    @Test fun aPcOnWifiNeedsNoBluetoothPermission() {
+        LinkService.start(rule.activity)
+        Thread.sleep(2_000)
+        assertTrue(rule.activity.window.decorView.isAttachedToWindow)
+
+        val here = NetworkInterface.getNetworkInterfaces().toList().filter { it.name.startsWith("wlan") }
+            .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }
+        assumeTrue("no Wi-Fi", here != null)
+        val joined = CountDownLatch(1)
+        val wifi = WifiSockets(rule.activity.application) { joined.countDown() }
+        assertTrue(joined.await(10, TimeUnit.SECONDS))
+        ServerSocket(0, 1, here).use { pc ->
+            HomeNetwork(wifi::open).dial("${here!!.hostAddress}:${pc.localPort}").close()
+            pc.accept().close()
+        }
     }
 
     private fun writeTone(file: File, hertz: Double, seconds: Int) = RandomAccessFile(file, "rw").use { out ->

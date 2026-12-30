@@ -26,10 +26,19 @@ from .theme import PAGE_MARGIN
 
 _LISTENER_NOTES = {
     "STARTING": "Starting Bluetooth…",
-    "OFF": "Bluetooth is off or missing. Turn it on in Windows Settings to connect.",
+    "OFF": "Bluetooth is off or missing.",
     "UNSUPPORTED": "Bluetooth connections only work on Windows.",
-    "CLOSED": "Bluetooth has stopped. Restart TuneLink to connect.",
+    "CLOSED": "Bluetooth has stopped.",
 }
+# What to do about it, by the state of the home network. None: this can't be offered.
+_NETWORK_NOTES = {
+    "READY": "Phones connect over your home network instead.",
+    "OFF": "Turn it on in Windows Settings, or pair over your home network instead.",
+    "NO_NETWORK": "This PC isn't on a home network either. Connect it to your router by cable or "
+    "Wi-Fi, or turn Bluetooth on.",
+    None: "Turn it on in Windows Settings to connect.",
+}
+FIREWALL_SECONDS = 20  # a phone that scanned the code would have come by then
 _PROBLEMS = {
     "sync": "The last sync didn't finish, and nothing was changed. Try Sync now.",
     "files": "Couldn't get the list of songs on this device. Try Sync now.",
@@ -133,7 +142,7 @@ class DevicesPage(QWidget):
         self._reset = QPushButton("Reset pairing…")
         self._reset.clicked.connect(self._reset_key)
         self._pair = QPushButton("Pair a phone")
-        self._pair.clicked.connect(self._show_code)
+        self._pair.clicked.connect(self._pair_phone)
         role(self._pair, "primary")
 
         self._qr = _QrCode()
@@ -143,17 +152,20 @@ class DevicesPage(QWidget):
         cancel.clicked.connect(self.hide_code)
         steps = QVBoxLayout()
         steps.addWidget(_label("Scan this with your phone", "strong"))
-        steps.addWidget(
-            _label(
-                "1. Open TuneLink on the phone.\n"
-                "2. Choose to pair with a PC, and point the camera here.\n"
-                "3. If Windows or the phone asks to pair over Bluetooth, accept."
-            )
-        )
+        self._steps = _label()
+        steps.addWidget(self._steps)
         steps.addWidget(
             _label("Anyone who scans this code can connect, so only show it to your own phone.")
         )
         steps.addWidget(self._time_left)
+        self._firewall = _label(
+            "Scanned it, but the phone can't reach this PC? Check that both are on the same "
+            "network, and not on guest Wi-Fi. Then open Windows Security, Firewall & network "
+            "protection, Allow an app through firewall, and tick Python for your network. "
+            "TuneLink runs on Python.",
+            "muted",
+        )
+        steps.addWidget(self._firewall)
         steps.addWidget(cancel, 0, Qt.AlignmentFlag.AlignLeft)
         steps.addStretch(1)
         self._code = QWidget()
@@ -180,6 +192,17 @@ class DevicesPage(QWidget):
             "when Wi-Fi isn't available.",
             "muted",
         )
+        self._network = Switch("Let phones connect without Bluetooth")
+        self._network.setChecked(self._manager.network_enabled)
+        self._network.toggled.connect(self._manager.set_network)
+        self._network_note = _label(
+            "Phones you paired can then reach this PC over your home network, by Wi-Fi or cable. "
+            "Windows may ask whether Python, which TuneLink runs on, may use it. Allow that.",
+            "muted",
+        )
+        for widget in (self._network, self._network_note):
+            widget.setVisible(self._manager.network_state is not None)
+        self._code_wanted = False  # as soon as this PC can be reached
         self._list = QVBoxLayout()
         self._list.setSpacing(10)
         inside = QWidget()
@@ -197,6 +220,8 @@ class DevicesPage(QWidget):
         layout.addSpacing(8)
         layout.addWidget(self._wifi, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self._wifi_note)
+        layout.addWidget(self._network, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self._network_note)
         layout.addStretch(1)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -219,7 +244,7 @@ class DevicesPage(QWidget):
 
     def _refresh(self) -> None:
         broken = self._manager.key_problem is not None
-        state = self._manager.listener_state
+        state, network = self._manager.listener_state, self._manager.network_state
         if broken:
             note = (
                 "This PC's pairing key can't be opened. This happens when TuneLink's files are "
@@ -228,13 +253,18 @@ class DevicesPage(QWidget):
             )
         else:
             note = _LISTENER_NOTES.get(state, "")
+            if note and state != "STARTING":
+                note += " " + _NETWORK_NOTES[network]
         self._note.setText(note)
         self._note.setVisible(bool(note))
         self._reset.setVisible(broken)
-        ready = state == "READY" and not broken
+        ready = "READY" in (state, network) and not broken
         if not ready:
             self.hide_code()
-        self._pair.setEnabled(ready)
+        # With the network off, the button offers to switch it on.
+        self._pair.setEnabled(ready or (network == "OFF" and state != "STARTING" and not broken))
+        if ready and self._code_wanted:
+            self._show_code()
 
         devices = self._manager.devices()
         self._empty.setVisible(not devices and not broken)
@@ -252,7 +282,34 @@ class DevicesPage(QWidget):
 
     # --- pairing code ---------------------------------------------------------------
 
+    def _pair_phone(self) -> None:
+        if "READY" in (self._manager.listener_state, self._manager.network_state):
+            self._show_code()
+            return
+        answer = QMessageBox.question(
+            self,
+            "Pair without Bluetooth",
+            "Bluetooth isn't available on this PC. Let your phone connect over your home network "
+            "instead? Both have to be on the same one.\n\nWindows may ask whether Python, which "
+            "TuneLink runs on, may use the network. Allow it, or the phone can't get in.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._code_wanted = True
+            self._network.setChecked(True)
+
     def _show_code(self) -> None:
+        self._code_wanted = False
+        self._by_network = self._manager.listener_state != "READY"
+        last = (
+            "Keep the phone on the same network as this PC."
+            if self._by_network
+            else "If Windows or the phone asks to pair over Bluetooth, accept."
+        )
+        self._steps.setText(
+            "1. Open TuneLink on the phone.\n"
+            "2. Choose to pair with a PC, and point the camera here.\n"
+            f"3. {last}"
+        )
         self._qr.show_text(self._manager.show_code().to_uri())
         self._shown_for.start()
         self._tick.start()
@@ -265,6 +322,7 @@ class DevicesPage(QWidget):
         if left <= 0:
             self.hide_code()
             return
+        self._firewall.setVisible(self._by_network and left <= OFFER_SECONDS - FIREWALL_SECONDS)
         self._time_left.setText(f"This code works once, for {left // 60}:{left % 60:02} more.")
 
     def hide_code(self) -> None:
@@ -276,6 +334,7 @@ class DevicesPage(QWidget):
         self._pair.show()
 
     def hideEvent(self, event) -> None:
+        self._code_wanted = False
         self.hide_code()
         super().hideEvent(event)
 

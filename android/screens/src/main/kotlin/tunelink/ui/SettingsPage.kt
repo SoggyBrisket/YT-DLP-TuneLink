@@ -63,7 +63,7 @@ fun SettingsPage(app: App, nav: Nav) {
     val fills by app.settings.fillWaits.state.collectAsState()
     val looks by app.settings.lookForUpdates.state.collectAsState()
     val lrclib by app.settings.lrclib.state.collectAsState()
-    var wifi by remember { mutableStateOf(app.devices.wifi.isAllowed) }
+    val wifi by app.devices.usesWifi.collectAsState()
     Column {
         PageBar(nav, "Settings")
         LazyColumn {
@@ -102,9 +102,8 @@ fun SettingsPage(app: App, nav: Nav) {
                     Toggle("Connect by itself", "Looks for your PC while the app is open or playing.", stays) {
                         app.settings.stayConnected.set(it)
                     }
-                    Toggle("Use Wi-Fi too", "Faster than Bluetooth when both are on the same network, and just as private.", wifi) {
-                        wifi = it
-                        app.scope.launch(Dispatchers.IO) { app.devices.wifi.isAllowed = it }
+                    Toggle("Use Wi-Fi too", "Faster than Bluetooth when both are on the same network, and just as private. A PC without Bluetooth needs it.", wifi) {
+                        app.scope.launch { app.devices.setUsesWifi(it) }
                     }
                     Toggle("Copy songs from the PC", "Every song in your library is copied to this phone while connected.", copies) {
                         app.settings.copyFromPc.set(it)
@@ -142,9 +141,9 @@ fun SettingsPage(app: App, nav: Nav) {
 }
 
 @Composable
-private fun Toggle(title: String, text: String, isOn: Boolean, onChange: (Boolean) -> Unit) {
+fun Toggle(title: String, text: String, isOn: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Switch) { onChange(!isOn) },
+        modifier.fillMaxWidth().clickable(role = Role.Switch) { onChange(!isOn) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {

@@ -52,14 +52,14 @@ class LinkConnector(
 ) {
     /** The first time, with a scanned code. Saves the other device. Throws [HandshakeFailed]. */
     fun pair(stream: ByteStream, code: PairingCode): LinkSession {
-        val session = open(SecureChannel.pair(stream, identity, code))
+        val session = open(SecureChannel.pair(stream, identity, code), stream.isNetwork)
         store.addPeer(session.peer)
         return session
     }
 
     /** Joins a device from [Store.peers]. Throws [HandshakeFailed]. */
     fun reconnect(stream: ByteStream, peer: Peer): LinkSession =
-        open(SecureChannel.reconnect(stream, identity, peer.publicKey))
+        open(SecureChannel.reconnect(stream, identity, peer.publicKey), stream.isNetwork)
 
     /**
      * Lets [peer] in over Wi-Fi, where it connects to this device. [accept] is asked once it is proven to
@@ -71,14 +71,14 @@ class LinkConnector(
             val isPaired = store.peers().any { it.publicKey.contentEquals(peer.publicKey) }
             if (!isPaired || !accept()) throw LinkClosed("no longer wanted")
             channel.send(hello())
-            LinkSession(channel, caller, store, audio, knowsExtras, WIFI_SILENCE_SECONDS)
+            LinkSession(channel, caller, store, audio, knowsExtras, isNetwork = true)
         }
 
-    private fun open(channel: SecureChannel): LinkSession = channel.orClose {
+    private fun open(channel: SecureChannel, isNetwork: Boolean): LinkSession = channel.orClose {
         channel.send(hello())
         // Only sent once the other side has accepted this device.
         val (peer, knowsExtras) = readHello(channel)
-        LinkSession(channel, peer, store, audio, knowsExtras)
+        LinkSession(channel, peer, store, audio, knowsExtras, isNetwork)
     }
 
     private fun hello() = encode(
@@ -124,7 +124,8 @@ class LinkSession internal constructor(
     private val store: Store,
     private val audio: AudioFolder,
     private val knowsExtras: Boolean = false,
-    silenceSeconds: Long = SILENCE_SECONDS,
+    /** Over the home network, not Bluetooth. */
+    internal val isNetwork: Boolean,
 ) : AutoCloseable {
     /** Something changed on the other device. Call [syncLibrary] when it suits. */
     @Volatile var onLibraryChanged: () -> Unit = {}
@@ -175,7 +176,7 @@ class LinkSession internal constructor(
     private val callbacks = Executors.newSingleThreadExecutor { Thread(it, "link-callbacks").apply { isDaemon = true } }
 
     init {
-        channel.closeWhenSilentFor(silenceSeconds)
+        channel.closeWhenSilentFor(if (isNetwork) WIFI_SILENCE_SECONDS else SILENCE_SECONDS)
     }
 
     fun start(): LinkSession {

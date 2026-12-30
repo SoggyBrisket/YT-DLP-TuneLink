@@ -322,6 +322,20 @@ class Store:
         found = [Track.from_fields(r["id"], json.loads(r["fields"])) for r in rows]
         return sorted(found, key=lambda t: (t.title.casefold(), t.id))
 
+    def excluded_ids(self) -> set[str]:
+        """The songs of playlists that are kept out of the normal mix."""
+        rows = self._query(
+            "SELECT DISTINCT i.track_id AS id FROM records p JOIN records i"
+            " ON i.kind='item' AND i.alive AND i.playlist_id=p.id"
+            " WHERE p.kind='playlist' AND p.alive AND json_extract(p.fields,'$.excluded')=1"
+        )
+        return {row["id"] for row in rows}
+
+    def mix_tracks(self) -> list[Track]:
+        """What the app may pick from by itself when it picks from the whole library."""
+        excluded = self.excluded_ids()
+        return [t for t in self.tracks() if t.id not in excluded]
+
     def remove_track(self, track_id: str) -> list[str]:
         """Remove from the library and every playlist. The audio file stays on disk.
         Returns the playlist entries it removed, so restore_track() can undo all of it."""
@@ -400,6 +414,12 @@ class Store:
             self._require("playlist", playlist_id)
             self._write("playlist", playlist_id, {"name": self._clean_name(name)})
 
+    def exclude_playlist(self, playlist_id: str, excluded: bool) -> None:
+        """Keep its songs out of mix_tracks(), or let them in again."""
+        with self._tx():
+            self._require("playlist", playlist_id)
+            self._write("playlist", playlist_id, {"excluded": excluded})
+
     def delete_playlist(self, playlist_id: str) -> None:
         """Items stay behind it, so if it comes back, it comes back whole."""
         with self._tx():
@@ -417,10 +437,11 @@ class Store:
             " FROM records p WHERE p.kind='playlist' AND p.alive=?",
             (0 if removed else 1,),
         )
-        found = [
-            Playlist(r["id"], str(json.loads(r["fields"]).get("name") or "Untitled"), r["n"])
-            for r in rows
-        ]
+        found = []
+        for r in rows:
+            fields = json.loads(r["fields"])
+            name, excluded = str(fields.get("name") or "Untitled"), fields.get("excluded") is True
+            found.append(Playlist(r["id"], name, r["n"], excluded))
         return sorted(found, key=lambda p: (p.name.casefold(), p.id))
 
     def items(self, playlist_id: str) -> list[PlaylistItem]:
@@ -762,6 +783,7 @@ def _validated(r: Any) -> dict[str, Any]:
         optional("year", int)
     elif kind == "playlist":
         optional("name", str)
+        optional("excluded", bool)
     elif kind == "vote":
         if not isinstance(fields.get("track_id"), str) or not fields["track_id"]:
             raise InvalidRecord("bad track_id")

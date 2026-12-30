@@ -7,7 +7,7 @@ Both devices keep a full copy and can change it while apart. Reference code: `pc
 | kind | id | fields |
 |---|---|---|
 | `track` | `yt:<video id>` or `file:<sha256>` | `title`, `artists` (list), `album`, `duration_ms`, `thumbnail_url`, `year` |
-| `playlist` | UUID | `name` |
+| `playlist` | UUID | `name`, `excluded` (true or false; missing means false) |
 | `item` (a song in a playlist) | UUID | `playlist_id`, `track_id`, `rank` |
 | `vote` (one like or dislike) | UUID | `track_id`, `points` |
 
@@ -123,7 +123,8 @@ same votes always show the same score, and each vote counts once however often i
 An endless list. Each next song is drawn by chance; devices share the odds, not the order.
 
 1. Candidates: the songs in the chosen place (library or playlist) that this device can play now, each
-   once, with a score above -100. A song at -100 is never drawn. No candidates: stop and say so.
+   once, with a score above -100. The library leaves out every song of an `excluded` playlist, also if it is in
+   another one too; a playlist never leaves any out. A song at -100 is never drawn. No candidates: stop and say so.
 2. With `n` candidates, leave out those among the last `min(25, max(1, n // 3))` songs played. With one
    candidate, leave out nothing.
 3. Give each remaining song the weight `2 ^ (score / 25)`: 16 at 100, 1 at 0, about 0.08 at -90.
@@ -139,6 +140,7 @@ songs played stays on the device. Both platforms must pass `protocol/score-vecto
 |---|---|
 | Both add songs to one playlist | Both are kept |
 | Both rename a playlist | The later rename wins |
+| One renames a playlist, the other switches its `excluded` | The later change wins, for both |
 | One deletes a playlist, the other had added to it meanwhile | The playlist stays, complete |
 | One removes a song, the other had put it in a playlist meanwhile | The song stays |
 | A new, wiped or reinstalled device | Receives everything, deletes nothing |

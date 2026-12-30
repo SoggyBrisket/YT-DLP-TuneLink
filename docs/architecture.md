@@ -41,6 +41,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
     bluetooth/  listener.py  waits for the phone   windows.py  Windows calls
             obex.py, speed.py  the speed test
     wifi/   links.py  Wi-Fi beside Bluetooth     dial.py  reaching the phone
+            listener.py  waits for the phone on the home network, without Bluetooth
     ui/     window.py  sidebar, history, messages    controller.py  what a person can do with songs
             pages.py, settings.py, devices.py        player.py  queue, shuffle, repeat
             theme.py, icons.py, art.py  the look     devices_stream.py  plays from a device
@@ -215,6 +216,8 @@ These are estimates until measured on the real devices. Bluetooth headphones sha
 Bluetooth, moves over when Wi-Fi opens and back when it drops. How the devices find each other and what
 is revealed to the network: `docs/protocol.md`.
 
-It stays on Bluetooth when Bluetooth never connected first, when the router keeps its devices apart (guest
+For a PC without Bluetooth, `wifi/listener.py` takes the place of `bluetooth/listener.py`, and its link is the only one.
+
+It stays on Bluetooth when the router keeps its devices apart (guest
 networks often do), when a VPN captures local addresses, or when the network hands out addresses outside
 the private ranges. Joining the PC to the phone's hotspot gets around the router.

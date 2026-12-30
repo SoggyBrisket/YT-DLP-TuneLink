@@ -124,6 +124,12 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         write(Record.PLAYLIST, playlistId, mapOf("name" to cleanName(name)))
     }
 
+    /** Keeps its songs out of what is picked from the whole library, or lets them in again. */
+    fun excludePlaylist(playlistId: String, excluded: Boolean) = transaction {
+        require(Record.PLAYLIST, playlistId)
+        write(Record.PLAYLIST, playlistId, mapOf("excluded" to excluded))
+    }
+
     /** The songs stay in the library, and [restorePlaylist] brings the playlist back whole. */
     fun deletePlaylist(playlistId: String) = transaction {
         require(Record.PLAYLIST, playlistId)
@@ -140,8 +146,9 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         "SELECT p.id, p.fields, (SELECT COUNT(*) FROM records i WHERE i.kind='item' AND i.alive=1" +
             " AND i.playlist_id=p.id) FROM records p WHERE p.kind='playlist' AND p.alive=${alive.sql}",
     ) {
-        val name = (fields(it.string(1))["name"] as? String).orEmpty().ifEmpty { "Untitled" }
-        Playlist(it.string(0), name, it.long(2).toInt())
+        val fields = fields(it.string(1))
+        val name = (fields["name"] as? String).orEmpty().ifEmpty { "Untitled" }
+        Playlist(it.string(0), name, it.long(2).toInt(), fields["excluded"] == true)
     }.sortedWith(compareBy<Playlist> { it.name.lowercase() }.thenBy(ByCodePoint) { it.id })
 
     /** The playlist's songs, in order. */

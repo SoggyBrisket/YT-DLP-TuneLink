@@ -28,18 +28,22 @@ from tunelink.media.pages import Card, Kind, Page, Shelf
 from tunelink.media.service import Source
 
 from .art import first_picture, track_picture
-from .cards import Picture, Tile, TileGrid, card_tile, label, role
+from .cards import Picture, Switch, Tile, TileGrid, card_tile, label, role
 from .controller import Controller, Route, Row, songs
 from .icons import IconButton, draw
 from .icons import pixmap as icon_pixmap
 from .incoming import ImportLine
-from .player import Origin
+from .player import Origin, library_origin
 from .playerbar import Elided
 from .theme import PAGE_MARGIN, look
 from .tracklist import TrackList
 
 FEW_SONGS = 6
 MAX_SEARCHES = 10
+EXCLUDE_HELP = (
+    "Keeps these songs out of what TuneLink picks from your whole library."
+    " They still play from this playlist, from others they are in, and when you pick them."
+)
 
 
 class Button(QPushButton):
@@ -274,7 +278,7 @@ class HomePage(ScrollPage):
             )
         if not recent and not liked:
             tracks = list(known.values())[:12]
-            origin = Origin("Library", "library:", self.app.store.tracks)
+            origin = library_origin(self.app.store)
             tiles = [self.track_tile(tracks, n, origin) for n in range(len(tracks))]
             self.shelf("In your library", tiles)
 
@@ -601,6 +605,10 @@ class SongsPage(ScrollPage):
         self.sort.setAccessibleName("Sort by")
         self.sort.addItems([f"Sort by {s.lower()}" for s in self.SORTS])
         self.sort.setVisible(not playlist)
+        self.exclude = Switch("Exclude from library shuffle")
+        self.exclude.setToolTip(EXCLUDE_HELP)
+        self.exclude.setVisible(bool(playlist))
+        self.exclude.clicked.connect(lambda on: app.exclude_playlist(playlist, on))
         self.sort.currentIndexChanged.connect(lambda _: self.refresh())
         tools = QWidget()
         row = QHBoxLayout(tools)
@@ -608,6 +616,7 @@ class SongsPage(ScrollPage):
         row.addWidget(self.find, 1)
         row.addStretch(1)
         row.addWidget(self.sort)
+        row.addWidget(self.exclude)
         self._tools = tools
         self.table = TrackList(app)
         self.table.on_remove = app.remove
@@ -628,7 +637,7 @@ class SongsPage(ScrollPage):
     def _origin(self) -> Origin:
         if self.playlist:
             return playlist_origin(self.app, self.playlist)
-        return Origin("Library", "library:", self.app.store.tracks)
+        return library_origin(self.app.store)
 
     def _all(self) -> list[Row]:
         store = self.app.store
@@ -645,6 +654,8 @@ class SongsPage(ScrollPage):
         rows = self._all()
         tracks = [r.track for r in rows]
         self.banner.title.setText(name)
+        if self.playlist:
+            self.exclude.setChecked(self.app.is_excluded(self.playlist))
         facts = " · ".join(filter(None, (songs(len(rows)), length_text(tracks))))
         self.banner.facts.setText(facts)
         url = first_picture(tracks) if self.playlist else None

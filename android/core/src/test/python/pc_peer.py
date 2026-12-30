@@ -20,7 +20,7 @@ from tunelink.link.pairing import PairingDesk
 from tunelink.link.secure import HandshakeFailed, Identity
 from tunelink.link.stream import SocketStream
 from tunelink.media.service import MediaFolder
-from tunelink.wifi import WifiLinks, dial
+from tunelink.wifi import NetworkListener, WifiLinks, dial
 
 dial.HOME_NETWORKS.append(ipaddress.ip_network("127.0.0.0/8"))  # the simulated phone is here
 
@@ -60,7 +60,7 @@ def view(store):
     return {
         "tracks": sorted([t.id, t.title, list(t.artists)] for t in s.tracks()),
         "playlists": sorted(
-            [p.id, p.name, p.track_count, [[i.id, i.track.id] for i in s.items(p.id)]]
+            [p.id, p.name, p.track_count, p.excluded, [[i.id, i.track.id] for i in s.items(p.id)]]
             for p in s.playlists()
         ),
         "scores": s.scores(),
@@ -179,12 +179,22 @@ class TcpListener:
         pass
 
 
-def start_app(root):
+class NoBluetooth(TcpListener):
+    address = None
+
+
+def start_app(root, network=False):
     """The PC app without its window: it syncs and copies by itself."""
     global app
     store = Store(Path(root) / "app.db")
     media = MediaFolder(Path(root) / "app", store)
-    app = LinkManager(store, media, "Office PC", Path(root) / "app.key", TcpListener)
+    app = LinkManager(
+        store, media, "Office PC", Path(root) / "app.key",
+        NoBluetooth if network else TcpListener,
+        network=lambda *a: NetworkListener(*a, addresses=lambda: ["127.0.0.1"]),
+    )  # fmt: skip
+    if network:
+        app.set_network(True)
     app.on_remote = lambda key, message: (remote.append(message), play_again(key))
     app.start()
     return {"port": app._listener.server.getsockname()[1]}
@@ -225,7 +235,16 @@ def app_hang_up():
 
 
 def app_offer():
-    return app.show_code().to_uri()
+    end = time.monotonic() + 5
+    while app.network_enabled and app.network_state != "READY" and time.monotonic() < end:
+        time.sleep(0.01)
+    # Phones only take home addresses. The test turns this one back.
+    return app.show_code().to_uri().replace("127.0.0.1", "192.168.7.7")
+
+
+def stop_app():
+    app.stop()
+    app._store.close()
 
 
 def app_has():

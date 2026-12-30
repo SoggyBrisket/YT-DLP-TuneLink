@@ -79,7 +79,10 @@ internal data class Record(
                     optional(name) { it is Long || (it is JsonNumber && WHOLE.matches(it.text)) }
                 }
             }
-            PLAYLIST -> optional("name") { it is String }
+            PLAYLIST -> {
+                optional("name") { it is String }
+                optional("excluded") { it is Boolean }
+            }
             ITEM -> {
                 for (name in listOf("playlist_id", "track_id", "rank")) {
                     if ((fields[name] as? String).isNullOrEmpty()) invalid("bad $name")

@@ -81,6 +81,7 @@ def run(root: Path) -> int:
     from tunelink.releases import Releases, start_installer
     from tunelink.ui.background import OneInstance
     from tunelink.ui.window import MainWindow
+    from tunelink.wifi import NetworkListener
 
     app = QApplication(sys.argv)
     app.setApplicationName("TuneLink")
@@ -97,7 +98,9 @@ def run(root: Path) -> int:
         lambda: guest_args(updater.folder()),
     )
     name = platform.node() or "My PC"
-    manager = LinkManager(store, media, name, root / "device.key", BluetoothListener)
+    manager = LinkManager(
+        store, media, name, root / "device.key", BluetoothListener, network=NetworkListener
+    )
     account = Account(root / "account.bin", updater.folder)
     extras = Extras(store, media.covers, Finder())
     service = MediaService(media, ytdlp, extras=extras, fetcher=Fetcher(ytdlp, account))

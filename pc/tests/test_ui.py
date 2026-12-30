@@ -1020,6 +1020,51 @@ def test_smart_shuffle_plays_on_until_a_song_is_chosen(app, window):
     assert not player.shuffling and not window.player_bar.shuffle.isChecked()
 
 
+def test_an_excluded_playlist_stays_out_of_what_is_picked_from_the_library(app, window, youtube):
+    fill(window, *FOUND, THIRD)
+    store, player = window.app.store, window.app.player
+    memes, songs = store.create_playlist("Memes"), store.create_playlist("Songs")
+    for track in FOUND:
+        store.add_to_playlist(memes, track)
+    store.add_to_playlist(songs, FOUND[0])  # it is in a normal playlist too
+    window.open(Route("playlist", memes))
+    window.page.exclude.click()
+    assert store.mix_tracks() == [THIRD] and window.page.exclude.isChecked()
+
+    def drawn():
+        player.played.clear()
+        window.page.shuffle.click()
+        for _ in range(8):
+            player._on_status(END)
+        return set(player.played)
+
+    assert drawn() == {t.id for t in FOUND}  # opened by hand
+    library(window)
+    assert drawn() == {THIRD.id} and len(window.page.table.rows) == 3
+    window.open(Route("playlist", songs))
+    assert drawn() == {FOUND[0].id}
+    player.stop()
+    youtube.play(NEW)
+    player._fill()
+    assert player.filling and player.track == THIRD
+    player.stop_waiting()
+
+    assert choose(window.app.playlist_menu(memes, window), "Exclude from library shuffle")
+    library(window)
+    assert not store.excluded_ids() and FOUND[0].id in drawn()
+
+
+def test_shuffle_says_when_only_excluded_songs_are_there(app, window):
+    fill(window, *FOUND)
+    id = window.app.store.create_playlist("Memes")
+    for track in FOUND:
+        window.app.store.add_to_playlist(id, track)
+    window.app.exclude_playlist(id, True)
+    library(window)
+    window.page.shuffle.click()
+    assert "excluded playlist" in said(window)
+
+
 def test_shuffle_does_not_repeat_a_song_you_just_chose(app, window):
     fill(window, *FOUND)
     table = library(window)

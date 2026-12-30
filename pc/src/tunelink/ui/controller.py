@@ -362,6 +362,13 @@ class Controller(QObject):
     def playlist_name(self, id: str) -> str | None:
         return next((p.name for p in self.store.playlists() if p.id == id), None)
 
+    def is_excluded(self, id: str) -> bool:
+        return any(p.excluded for p in self.store.playlists() if p.id == id)
+
+    def exclude_playlist(self, id: str, excluded: bool) -> None:
+        self.store.exclude_playlist(id, excluded)
+        self.library_changed.emit()
+
     def _ask_name(self, title: str, current: str = "") -> str | None:
         name, ok = QInputDialog.getText(self._window, title, "Playlist name:", text=current)
         return name if ok and name.strip() else None
@@ -401,6 +408,10 @@ class Controller(QObject):
     def playlist_menu(self, id: str, parent: QWidget) -> QMenu:
         menu = QMenu(parent)
         menu.addAction("Rename…", lambda: self.rename_playlist(id))
+        exclude = menu.addAction("Exclude from library shuffle")
+        exclude.setCheckable(True)
+        exclude.setChecked(self.is_excluded(id))
+        exclude.triggered.connect(lambda on: self.exclude_playlist(id, on))
         menu.addAction("Delete playlist", lambda: self.delete_playlist(id))
         return menu
 

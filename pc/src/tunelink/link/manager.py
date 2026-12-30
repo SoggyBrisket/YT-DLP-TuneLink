@@ -2,7 +2,7 @@
 
 The user interface calls this from the window's thread. Slow work happens on threads owned here,
 and on_event is called from those threads, so the interface must pass it on to its own.
-Nothing here knows about Bluetooth: a Listener hands over streams, and tests use a socket pair.
+Nothing here knows about Bluetooth: listeners hand over streams, and tests use a socket pair.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any, Protocol
 from tunelink.core.model import LocalFile, Peer, Removals
 from tunelink.core.store import InvalidRecord, LargeRemoval, PullAgain, Store
 from tunelink.media.service import MediaFolder
-from tunelink.wifi import WifiLinks
+from tunelink.wifi import WifiLinks, WifiStream
 
 from . import keys
 from .pairing import PairingDesk, PairingOffer
@@ -35,11 +35,13 @@ QUIET_SECONDS = 60.0  # how long the device may wait to hear about covers and ly
 RETRY_SECONDS = 30.0  # after an unexpected error while syncing
 PLAYING_SECONDS = 3.0  # an automatic copy waits until a device has asked for no music this long
 WIFI = "wifi"  # names of settings
+NETWORK = "network"
+NETWORK_PORT = "network_port"
 COPY_SAVED = "copy_saved"
 
 
 class Listener(Protocol):
-    """What waits for devices to connect: tunelink.bluetooth.BluetoothListener, or a stand-in."""
+    """What waits for devices to connect: tunelink.first.BluetoothListener, or a stand-in."""
 
     address: str | None
     state: Any  # an enum: STARTING, READY, OFF, UNSUPPORTED or CLOSED
@@ -50,6 +52,23 @@ class Listener(Protocol):
 
 
 ListenerFactory = Callable[[Callable[[ByteStream], None], Callable[[Any], None]], Listener]
+
+
+class Network(Protocol):
+    """What waits on the home network: tunelink.wifi.NetworkListener, or a stand-in."""
+
+    addresses: tuple[str, ...]
+    state: Any  # an enum: READY, OFF or NO_NETWORK
+
+    def start(self) -> None: ...
+    def close(self) -> None: ...
+
+
+# Takes the two callbacks of a Listener, the port to use again, and what to tell a new port.
+NetworkFactory = Callable[
+    [Callable[[ByteStream], None], Callable[[Any], None], int | None, Callable[[int], None]],
+    Network,
+]
 
 
 @dataclass(frozen=True)
@@ -104,6 +123,7 @@ class LinkManager:
         key_file: Path,
         listener: ListenerFactory,
         desk: PairingDesk | None = None,
+        network: NetworkFactory | None = None,
     ):
         self.on_event: Callable[[Event], None] = lambda event: None
         self.on_remote: Callable[[bytes, dict[str, Any]], None] = lambda key, message: None
@@ -121,6 +141,12 @@ class LinkManager:
         self._discoverable = False
         self._wifi: WifiLinks | None = None  # as soon as there is a key
         self._listener = listener(self._on_connection, lambda _: self._changed())
+        self._network = network and network(
+            self._on_connection,
+            lambda _: self._changed(),
+            store.setting(NETWORK_PORT),
+            lambda port: store.set_setting(NETWORK_PORT, port),
+        )
 
     def start(self) -> None:
         """Call after setting on_event."""
@@ -141,6 +167,8 @@ class LinkManager:
         self._wifi.set_enabled(self.wifi_enabled)
         self._identity = identity
         self._listener.start()
+        if self._network and self.network_enabled:
+            self._network.start()
 
     def stop(self) -> None:
         """End everything. The store may be closed after this returns, and on_event isn't called
@@ -150,9 +178,11 @@ class LinkManager:
             links = list(self._links.values())
         self._desk.close()
         self._listener.close()
+        if self._network:
+            self._network.close()
         for link in links:
             link.end()
-            link.bluetooth.close()
+            link.first.close()
         if self._wifi:
             self._wifi.close()
         for link in links:
@@ -185,6 +215,32 @@ class LinkManager:
         self._changed()
 
     @property
+    def network_enabled(self) -> bool:
+        """Whether phones may connect over the home network, without Bluetooth. Off at first,
+        because Windows asks about programs that listen."""
+        return bool(self._store.setting(NETWORK))
+
+    @property
+    def network_state(self) -> str | None:
+        """READY, OFF or NO_NETWORK. None if there is no such listener."""
+        return self._network.state.name if self._network else None
+
+    def set_network(self, on: bool) -> None:
+        """Turning it off also ends the links that came in this way."""
+        if self._network is None:
+            return
+        self._store.set_setting(NETWORK, on)
+        if on and self._identity:
+            self._network.start()
+        elif not on:
+            self._network.close()
+            with self._lock:
+                ending = [link.first for link in self._links.values() if link.network]
+            for session in ending:
+                session.close()
+        self._changed()
+
+    @property
     def copies_saved(self) -> bool:
         """Whether songs saved on a device are copied here by themselves. On at first."""
         return self._store.setting(COPY_SAVED) is not False
@@ -213,7 +269,10 @@ class LinkManager:
         """Start a pairing code. It ends when used, after OFFER_SECONDS, or at hide_code()."""
         if self._identity is None:
             raise RuntimeError("this device has no key")
-        offer = self._desk.open(self._name, self._identity.public_key, self._listener.address)
+        network = self._network.addresses if self._network else ()
+        offer = self._desk.open(
+            self._name, self._identity.public_key, self._listener.address, network
+        )
         self._listener.set_discoverable(True)
         self._discoverable = True
         return offer
@@ -304,6 +363,7 @@ class LinkManager:
             self._handshakes.release()
 
         key = session.peer.static_key
+        network = isinstance(stream, WifiStream)
         with self._lock:
             # It may have been unpaired, or the app closed, during the handshake.
             welcome = not self._stopped and self._store.peer_by_key(key) is not None
@@ -312,23 +372,26 @@ class LinkManager:
                 # Any device whose key this pairing replaced is gone.
                 paired = {p.static_key for p in self._store.peers()}
                 gone = [self._links.pop(k) for k in list(self._links) if k not in paired]
-                old = [link.bluetooth for link in gone]
+                old = [link.first for link in gone]
                 # The same device again: its Wi-Fi link lives on, or it lost Bluetooth before this
                 # side noticed. Only the key says so: the handshake proves it, while a device id
                 # is just a claim.
                 link = self._links.get(key)
                 if link:
-                    old.append(link.bluetooth)
-                    link.bluetooth = session
+                    old.append(link.first)
+                    link.first = session
                 else:
                     link = self._links[key] = DeviceLink(self, session, self._wifi)
+                link.network = network
                 link.joining += 1  # so that it isn't taken for disconnected meanwhile
         if not welcome:
             session.close()
             return
         # Without the lock, because this can close other links, and they report back here.
-        link.attach(session)
-        if self._stopped or self._store.peer_by_key(key) is None:  # since it was checked above
+        link.attach(session, network)
+        unwanted = network and not self.network_enabled
+        # The rest was checked above, but can have changed since.
+        if unwanted or self._stopped or self._store.peer_by_key(key) is None:
             session.close()
         session.start()
         for other in old:
@@ -370,7 +433,8 @@ class DeviceLink:
 
     def __init__(self, manager: LinkManager, session: LinkSession, wifi: WifiLinks):
         self.key = session.peer.static_key
-        self.bluetooth = session  # the latest one, perhaps closed
+        self.first = session  # the latest one that the phone opened, perhaps closed
+        self.network = False  # whether that came over the home network, not Bluetooth
         self.joining = 0  # sessions being added; guarded by the manager's lock
         self.state = DeviceState(session.peer, connected=True)
         self.files: dict[str, LocalFile] = {}
@@ -404,11 +468,11 @@ class DeviceLink:
     def peer(self) -> Peer:
         return self.state.peer
 
-    def attach(self, session: LinkSession) -> None:
-        """Take a new Bluetooth session. The caller starts it."""
+    def attach(self, session: LinkSession, network: bool) -> None:
+        """Take a new session that the phone opened. The caller starts it."""
         session.on_library_changed = self.pull
         session.on_closed = lambda: self._manager._check(self)
-        self._wifi.attach(session)
+        self._wifi.attach(session, network)
         self._resting = False
         self._tried.clear()
         self._set(peer=session.peer)
@@ -433,7 +497,7 @@ class DeviceLink:
         for thread in (self._sync_thread, self._copy_thread):
             if thread and thread.ident:
                 thread.join(5)
-        self.bluetooth.join(1)
+        self.first.join(1)
 
     def read(self, f: LocalFile, offset: int, length: int) -> bytes:
         """Part of a song to play, from whichever session is best at the moment."""
@@ -675,7 +739,7 @@ class DeviceLink:
     def _give_way(self) -> None:
         """Wait while the device plays a song from here: both would share the radio."""
         while not self._by_hand and not self.cancel_copy.is_set():
-            sessions = (self.session, self.bluetooth)
+            sessions = (self.session, self.first)
             played_at = max(s.played_at for s in sessions if s)
             if time.monotonic() - played_at >= PLAYING_SECONDS:
                 return

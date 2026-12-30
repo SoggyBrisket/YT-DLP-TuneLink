@@ -63,6 +63,7 @@ fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
 fun DevicesPage(app: App, nav: Nav) {
     val devices by app.devices.view.collectAsState()
     val radio by app.devices.radio.collectAsState()
+    val wifi by app.devices.usesWifi.collectAsState()
     val allow = LocalPlatform.current.rememberPermission(Permission.BLUETOOTH) {}
     var leaving by remember { mutableStateOf<Peer?>(null) }
     LaunchedEffect(Unit) { app.devices.connectNow() }
@@ -73,7 +74,8 @@ fun DevicesPage(app: App, nav: Nav) {
                 style = MaterialTheme.typography.headlineMedium, color = look.text,
             )
         }
-        item { RadioHint(radio, allow) }
+        // A PC that is connected over Wi-Fi shows that nothing is missing.
+        if (devices.none { it.isConnected }) item { RadioHint(radio, wifi, allow) }
         items(devices, { it.peer.deviceId }) { d -> DevicePanel(app, d, radio) { leaving = d.peer } }
         if (devices.isEmpty()) {
             item {
@@ -84,7 +86,7 @@ fun DevicesPage(app: App, nav: Nav) {
             Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) {
                 val text = if (devices.isEmpty()) "Scan the code" else "Add another PC"
                 val scan = { nav.open(Route.Scan) }
-                val canScan = radio == Radio.READY
+                val canScan = radio == Radio.READY || wifi
                 if (devices.isEmpty()) MainButton(text, Icons.Scan, canScan, scan)
                 else SideButton(text, Icons.Scan, canScan, scan)
             }
@@ -109,19 +111,27 @@ fun DevicesPage(app: App, nav: Nav) {
 }
 
 @Composable
-private fun RadioHint(radio: Radio, allow: () -> Unit) {
+private fun RadioHint(radio: Radio, wifi: Boolean, allow: () -> Unit) {
     val platform = LocalPlatform.current
     when (radio) {
         Radio.READY -> Unit
-        Radio.MISSING -> Panel { Text("This phone has no Bluetooth, so it can't connect to a PC.", color = look.text) }
+        Radio.MISSING -> Panel {
+            Text(
+                if (wifi) "This phone has no Bluetooth. It connects to a PC over Wi-Fi."
+                else "This phone has no Bluetooth. To connect to a PC, switch on “Use Wi-Fi too” in Settings.",
+                color = look.text,
+            )
+        }
         Radio.OFF -> Panel {
             Text("Bluetooth is off.", color = look.text, style = MaterialTheme.typography.bodyLarge)
+            if (wifi) Text("A PC without Bluetooth connects over Wi-Fi, and doesn't need it.", color = look.muted, style = MaterialTheme.typography.bodyMedium)
             MainButton("Switch it on", null) { platform.switchBluetoothOn() }
         }
         Radio.NOT_ALLOWED -> Panel {
             Text("Allow Nearby devices", color = look.text, style = MaterialTheme.typography.bodyLarge)
             Text(
-                "TuneLink connects to your PC over Bluetooth. Android calls that permission Nearby devices.",
+                "TuneLink connects to your PC over Bluetooth. Android calls that permission Nearby devices." +
+                    if (wifi) " A PC without Bluetooth connects over Wi-Fi, and doesn't need it." else "",
                 color = look.muted, style = MaterialTheme.typography.bodyMedium,
             )
             MainButton("Allow", null, onClick = allow)
@@ -157,7 +167,7 @@ private fun DevicePanel(app: App, d: DeviceView, radio: Radio, onForget: () -> U
                 MainButton("Copy ${songsText(missing)} here", Icons.Download) { app.devices.copy(d.peer) }
             }
             if (d.isConnected && copying == null) PanelButton("Sync", Icons.Refresh, !d.isSyncing) { app.devices.syncNow() }
-            if (d.status == Status.AWAY && radio == Radio.READY) PanelButton("Connect", Icons.Refresh) { app.devices.connectNow() }
+            if (d.status == Status.AWAY && (radio == Radio.READY || d.hasNetwork)) PanelButton("Connect", Icons.Refresh) { app.devices.connectNow() }
         }
     }
 }
@@ -202,12 +212,13 @@ fun PanelButton(text: String, icon: ImageVector? = null, isEnabled: Boolean = tr
 }
 
 private fun statusText(d: DeviceView, radio: Radio) = when {
-    d.status == Status.REFUSED -> "This PC no longer knows this phone. Scan a new code."
+    d.status == Status.REFUSED -> "The PC didn't accept this phone. Scan a new code there."
     d.isSyncing -> "Syncing"
-    d.isConnected && d.isOnWifi -> "Connected over Bluetooth and Wi-Fi"
+    d.isConnected && d.isOnWifi -> if (d.isOnBluetooth) "Connected over Bluetooth and Wi-Fi" else "Connected over Wi-Fi"
     d.isConnected -> "Connected over Bluetooth"
-    radio != Radio.READY -> "Not connected"
+    radio != Radio.READY && !d.hasNetwork -> "Not connected"
     d.status == Status.CONNECTING -> "Looking for it"
+    d.hasNetwork -> "Not in reach. Is TuneLink open on the PC, and are both on the same network? If so, scan a new code."
     else -> "Not in reach. Is TuneLink open on the PC?"
 }
 
@@ -243,7 +254,7 @@ fun ScanPage(app: App, nav: Nav) {
     val isTaken = remember { AtomicBoolean() } // the camera sees the same code many times a second
     LaunchedEffect(Unit) { ask() }
 
-    fun pair(c: PairingCode, address: String) {
+    fun pair(c: PairingCode, address: String? = c.bluetoothAddress) {
         scope.launch {
             try {
                 app.devices.pair(c, address)
@@ -252,7 +263,14 @@ fun ScanPage(app: App, nav: Nav) {
             } catch (_: HandshakeFailed) {
                 problem = "The PC didn't accept the code. It works once and for two minutes, so show a new one there."
             } catch (_: IOException) {
-                problem = "The PC couldn't be reached. Is Bluetooth on there, and is it close by?"
+                problem = when {
+                    c.networkAddresses.isEmpty() && app.devices.radio.value != Radio.READY ->
+                        "This PC connects over Bluetooth. Switch that on here and allow it, then scan a new code."
+                    c.networkAddresses.isEmpty() -> "The PC couldn't be reached. Is Bluetooth on there, and is it close by?"
+                    !app.devices.usesWifi.value -> "This PC connects over Wi-Fi. Switch on “Use Wi-Fi too” in Settings first."
+                    else -> "The PC couldn't be reached. Is this phone on the same network? If so, the firewall on the PC " +
+                        "may be blocking TuneLink, which is called Python there."
+                }
             }
         }
     }
@@ -268,10 +286,10 @@ fun ScanPage(app: App, nav: Nav) {
         val c = code
         when {
             problem != null -> Message("That didn't work", problem!!) { MainButton("Scan again", null) { again() } }
-            c != null && c.bluetoothAddress == null -> ChoosePc(app, c) { pair(c.also { code = null }, it) }
+            c != null && c.bluetoothAddress == null && c.networkAddresses.isEmpty() -> ChoosePc(app, c) { pair(c.also { code = null }, it) }
             isTaken.get() && c != null -> {
                 Loading()
-                Message("Connecting to ${c.name}", "Android may ask you to pair the two over Bluetooth. Accept it on both.")
+                Message("Connecting to ${c.name}", if (c.bluetoothAddress == null) "Over your home network." else "Android may ask you to pair the two over Bluetooth. Accept it on both.")
             }
             mayUseCamera == false -> Message("The camera isn't allowed", "TuneLink needs it to read the code on your PC's screen.") {
                 MainButton("Allow the camera", null, onClick = ask)
@@ -285,7 +303,7 @@ fun ScanPage(app: App, nav: Nav) {
                                 try {
                                     val found = PairingCode.parse(text)
                                     code = found
-                                    found.bluetoothAddress?.let { pair(found, it) }
+                                    if (found.bluetoothAddress != null || found.networkAddresses.isNotEmpty()) pair(found)
                                 } catch (e: InvalidPairingCode) {
                                     problem = e.message?.replaceFirstChar { it.uppercase() } + "."
                                 }

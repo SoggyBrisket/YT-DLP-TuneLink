@@ -18,7 +18,7 @@ from tunelink.core.model import Track
 from tunelink.link.manager import LinkManager
 
 from .controller import Controller
-from .player import Origin, Repeat
+from .player import Repeat, library_origin
 from .playerbar import LineSlider
 from .watch import WatchPage
 
@@ -214,7 +214,7 @@ class RemoteDesk(QObject):
         if act == "pause":
             player.pause()
         elif act == "play" and player.track is None:
-            player.shuffle(Origin("Library", "library:", app.store.tracks))
+            player.shuffle(library_origin(app.store))
         elif act == "play" and not player.playing:
             player.toggle()
         elif act == "next" and player.track:

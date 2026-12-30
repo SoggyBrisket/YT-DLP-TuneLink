@@ -74,6 +74,9 @@ Connect a `BluetoothSocket` to the service UUID in `docs/protocol.md`, then:
     session.onClosed = { /* reconnect, or show it */ }
     session.start()
 
+For a PC without Bluetooth, `HomeNetwork().dial(address)` makes the stream, with an address from
+`PairingCode.networkAddresses`.
+
 For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryChanged)`, and call
 `wifi.attach(session)` just before `session.start()`. Then ask through `wifi` instead of the session:
 `wifi.copyFile(peer, f)`, `wifi.over(peer) { it.syncLibrary() }`, `wifi.over(peer) { it.read(...) }`,
@@ -126,5 +129,5 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
   and pass `protocol/noise-vectors.json`, in both roles.
 - JSON has its own small reader and writer, because both sides must accept the same records and measure
   the 16 KiB limit the same way. One record that a side refuses stops the whole sync.
-- Over Bluetooth the phone only connects, so the PC's half of pairing isn't here. Over Wi-Fi it listens,
+- The phone opens every first link, so the PC's half of pairing isn't here. For Wi-Fi beside Bluetooth it listens,
   but only for a paired PC that it invited: `WifiDoor` holds the rules.

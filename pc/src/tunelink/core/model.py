@@ -68,6 +68,7 @@ class Playlist:
     id: str
     name: str
     track_count: int = 0
+    excluded: bool = False  # its songs stay out of what is picked from the whole library
 
 
 @dataclass(frozen=True)

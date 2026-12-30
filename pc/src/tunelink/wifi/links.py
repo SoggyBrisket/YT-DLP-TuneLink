@@ -1,4 +1,5 @@
 """Uses Wi-Fi beside Bluetooth while it is there, and Bluetooth alone when it is not.
+A phone that came in over the network itself (listener.py) needs no second link.
 
 Each link is a complete LinkSession of its own. A copy moves between them at the boundary of a
 range, and continues the same partial file, so changing links can't damage a song.
@@ -33,7 +34,8 @@ JOIN_SECONDS = 1.0
 
 @dataclass
 class _Phone:
-    bluetooth: LinkSession | None = None
+    first: LinkSession | None = None  # over Bluetooth, or over the network if `network`
+    network: bool = False
     wifi: LinkSession | None = None
     dialing: threading.Thread | None = None
     opening: WifiStream | None = None  # connected, but not yet proven to be the phone
@@ -110,11 +112,13 @@ class WifiLinks:
             each.close()
         return sessions, dialing
 
-    def attach(self, session: LinkSession) -> None:
-        """Tell this about a Bluetooth link: after setting its callbacks, before starting it."""
+    def attach(self, session: LinkSession, network: bool = False) -> None:
+        """Tell this about a link that the phone opened, over Bluetooth or the home network: after
+        setting its callbacks, before starting it."""
         key = session.peer.static_key
         with self._lock:
-            self._phones.setdefault(key, _Phone()).bluetooth = session
+            phone = self._phones.setdefault(key, _Phone())
+            phone.first, phone.network = session, network
             others = [(k, p.wifi) for k, p in self._phones.items() if k != key and p.wifi]
         for other_key, wifi in others:  # a device paired afresh has a new key
             if self._store.peer_by_key(other_key) is None:
@@ -126,14 +130,14 @@ class WifiLinks:
     def best(self, peer_key: bytes) -> LinkSession | None:
         with self._lock:
             phone = self._phones.get(peer_key)
-            links = (phone.wifi, phone.bluetooth) if phone else ()
+            links = (phone.wifi, phone.first) if phone else ()
         return next((s for s in links if s is not None and not s.closed), None)
 
     def on_wifi(self, peer_key: bytes) -> bool:
         with self._lock:
             phone = self._phones.get(peer_key)
-            wifi = phone.wifi if phone else None
-        return wifi is not None and not wifi.closed
+            links = (phone.wifi, phone.first if phone.network else None) if phone else ()
+        return any(s is not None and not s.closed for s in links)
 
     def unpair(self, peer_key: bytes) -> None:
         """Forget the device now. It is told over every link, which are soon cut either way."""
@@ -143,7 +147,7 @@ class WifiLinks:
             opening = phone.opening
         if opening is not None:
             opening.close()
-        for session in (phone.wifi, phone.bluetooth):
+        for session in (phone.wifi, phone.first):
             if session is not None:
                 _later(UNPAIR_SECONDS, session.close)
                 threading.Thread(target=session.unpair, name="unpair", daemon=True).start()
@@ -188,13 +192,13 @@ class WifiLinks:
             phone = self._phones.get(peer_key)
             if not self._enabled or phone is None or phone.dialing or now < phone.next_try:
                 return
-            if phone.wifi is not None and not phone.wifi.closed:
+            if phone.network or (phone.wifi is not None and not phone.wifi.closed):
                 return
             phone.next_try = now + phone.retry
             phone.retry = min(phone.retry * 2, MAX_RETRY_SECONDS)
-            bluetooth = phone.bluetooth
-        if bluetooth is not None and not bluetooth.closed:
-            bluetooth.send_wifi({"t": "wifi.want"})
+            first = phone.first
+        if first is not None and not first.closed:
+            first.send_wifi({"t": "wifi.want"})
 
     def _on_message(self, key: bytes, source: LinkSession, message: dict[str, Any]) -> None:
         if message["t"] != "wifi.offer":
@@ -277,7 +281,7 @@ class WifiLinks:
                 was_wifi = phone is not None and phone.wifi is session
                 if was_wifi:
                     phone.wifi = None
-                others = [phone.wifi, phone.bluetooth] if phone else []
+                others = [phone.wifi, phone.first] if phone else []
             if self._store.peer_by_key(key) is None:  # losing the pairing ends every link
                 for other in others:
                     if other is not None and other is not session:

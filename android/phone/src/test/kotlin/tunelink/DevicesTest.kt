@@ -30,12 +30,14 @@ import tunelink.link.HandshakeFailed
 import tunelink.link.IdentityFile
 import tunelink.link.LinkConnector
 import tunelink.link.PairingCode
+import tunelink.wifi.networkStream
 
 /** The phone's connections against the real PC code, with a local socket instead of Bluetooth. */
 class DevicesTest {
     @TempDir lateinit var folder: Path
     private val pc = PythonPeer()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private lateinit var scope: CoroutineScope
+    private lateinit var start: () -> Unit
     private val active = MutableStateFlow(true)
     private val radio = MutableStateFlow(Radio.READY)
     private var port = 0
@@ -62,8 +64,15 @@ class DevicesTest {
         audio = AudioFolder(folder.resolve("audio").toFile(), store)
         val key = javax.crypto.spec.SecretKeySpec(ByteArray(16), "AES")
         val identity = IdentityFile(File(folder.toFile(), "identity")) { key }.loadOrCreate()
-        devices = Devices(scope, store, LinkConnector(identity, store, audio, "Pixel"), dialer, testSettings(), {}, { extrasCame++ }, active, 200)
-        runBlocking { devices.start() }
+        val settings = testSettings()
+        start = {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            devices = Devices(
+                scope, store, LinkConnector(identity, store, audio, "Pixel"), dialer, settings, {}, { extrasCame++ }, active, 200,
+            ) { address -> networkStream(Socket("127.0.0.1", address.removePrefix("192.168.7.7:").toInt()).also { sockets += it }) }
+            runBlocking { devices.start() }
+        }
+        start()
         port = ((pc.call("start_pc", "root" to folder.toString()) as Map<*, *>)["port"] as Long).toInt()
     }
 
@@ -188,6 +197,60 @@ class DevicesTest {
         waitFor("back") { device().isConnected && !device().isSyncing }
         pc.call("unpair")
         waitFor("forgotten") { devices.view.value.isEmpty() }
+    }
+
+    private fun pairWithoutBluetooth() {
+        radio.value = Radio.MISSING
+        pc.call("start_app", "root" to folder.toString(), "network" to true)
+        val code = PairingCode.parse(pc.call("app_offer") as String)
+        assertNull(code.bluetoothAddress)
+        runBlocking { devices.pair(code) }
+        waitFor("connected") { device().isConnected && !device().isSyncing }
+    }
+
+    @Test fun `a PC without Bluetooth pairs, syncs, and comes back after both were restarted`() {
+        store.addTrack(song(1))
+        val file = File(folder.toFile(), "incoming").apply { writeBytes(ByteArray(500_000) { it.toByte() }) }
+        audio.adopt(song(1).id, file, "audio/mp4")
+        pairWithoutBluetooth()
+        assertTrue(device().isOnWifi && !device().isOnBluetooth && device().hasNetwork)
+        waitFor("the song on the PC") { pc.call("app_has") == listOf(song(1).id) }
+        waitFor("its file") { device().files.size == 1 || run { devices.syncNow(); Thread.sleep(100); false } }
+        assertEquals(1000, devices.remoteSong(song(1).id)!!.read(1000, 1000).size)
+        devices.sendRemote(device().peer, "remote.do", "act" to "pause") // as for a watch
+        waitFor("the watch's pause") { (pc.call("app_remote") as List<*>).size == 1 }
+
+        pc.call("stop_app")
+        waitFor("lost") { !device().isConnected }
+        scope.cancel()
+        start()
+        assertTrue(device().hasNetwork)
+        pc.call("start_app", "root" to folder.toString(), "network" to true)
+        devices.connectNow()
+        waitFor("back") { device().isConnected && device().isOnWifi }
+        assertEquals(0, dials) // never Bluetooth
+        assertEquals(2, sockets.size)
+    }
+
+    @Test fun `the Wi-Fi switch also ends a link without Bluetooth`() {
+        pairWithoutBluetooth()
+        runBlocking { devices.setUsesWifi(false) }
+        waitFor("lost") { !device().isConnected }
+        devices.connectNow()
+        Thread.sleep(300)
+        assertEquals(1, sockets.size)
+        runBlocking { devices.setUsesWifi(true) }
+        devices.connectNow()
+        waitFor("back") { device().isConnected }
+    }
+
+    @Test fun `falls back to the network when Bluetooth doesn't get through`() {
+        pc.call("start_app", "root" to folder.toString(), "network" to true)
+        port = 1 // nobody listens there
+        val code = PairingCode.parse(pc.call("app_offer") as String + "&a=AA:BB:CC:DD:EE:FF")
+        runBlocking { devices.pair(code) }
+        waitFor("connected") { device().isConnected && device().isOnWifi }
+        assertEquals(1, dials)
     }
 
     @Test fun `a used code is refused`() {

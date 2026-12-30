@@ -127,6 +127,27 @@ class ScreensTest {
         assertTrue(stage.store.tracks().any { it.title == "Lighthouse" })
     }
 
+    @Test fun `an excluded playlist stays out of what is picked from the library`() {
+        stage.addSongs(folder.toFile())
+        val app = stage.app
+        val gym = stage.store.playlists().last()
+        val excluded = SONGS[3].id // the only song in it that is on the phone
+        fun drawn(place: Place) = (1..60).mapNotNull { app.dealer.start(place)?.also { app.dealer.played(it.id) }?.id }.toSet()
+        assertTrue(excluded in drawn(Place.LIBRARY))
+        both { shape ->
+            nav.open(Route.PlaylistPage(gym.id))
+            settle("$shape-exclude-off")
+            app.excludePlaylist(gym.id, true)
+            while (app.library.view.value.playlists.last().isExcluded != true) Thread.sleep(5)
+            settle("$shape-exclude-on")
+            assertEquals(SONGS.take(3).map { it.id }.toSet(), drawn(Place.LIBRARY))
+            assertEquals(setOf(excluded), drawn(Place(gym.id, gym.name)))
+            assertTrue((1..60).none { app.filler(SONGS[6])!!.id == excluded })
+            app.excludePlaylist(gym.id, false)
+            while (app.library.view.value.playlists.last().isExcluded != false) Thread.sleep(5)
+        }
+    }
+
     @Test fun `every page with music`() {
         stage.addSongs(folder.toFile())
         both { shape ->

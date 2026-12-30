@@ -12,12 +12,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LinkClosed(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * What carries the bytes: a connected Bluetooth socket, or a local socket in tests.
+ * What carries the bytes: a connected Bluetooth socket, or a network socket (`networkStream`).
  *
  * [closeLink] has to wake a blocked read, as BluetoothSocket.close() does. Bluetooth sockets have no
  * read timeout of their own, so this class closes the link when time runs out.
  */
-class ByteStream(input: InputStream, private val output: OutputStream, private val closeLink: () -> Unit) {
+class ByteStream(
+    input: InputStream,
+    private val output: OutputStream,
+    /** Over the home network, not Bluetooth. */
+    internal val isNetwork: Boolean,
+    private val closeLink: () -> Unit,
+) {
+    constructor(input: InputStream, output: OutputStream, closeLink: () -> Unit) : this(input, output, false, closeLink)
+
     private val input = DataInputStream(input)
     private val closed = AtomicBoolean()
 

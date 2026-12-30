@@ -33,12 +33,14 @@ import tunelink.media.HelperSongFiles
 import tunelink.media.HelperYouTube
 import tunelink.phone.BluetoothDialer
 import tunelink.phone.PreferenceValues
+import tunelink.phone.WifiSockets
 import tunelink.phone.shrinkCover
 import tunelink.ui.Nav
 import tunelink.update.Releases
 import tunelink.update.Updates
 import tunelink.watch.WatchDesk
 import tunelink.wear.PlayLine
+import tunelink.wifi.HomeNetwork
 
 /** Builds the app's parts once, off the main thread. */
 class TuneLinkApplication : Application() {
@@ -83,6 +85,7 @@ class TuneLinkApplication : Application() {
             val audio = AudioFolder(File(filesDir, "audio"), store)
             val identity = IdentityFile(File(filesDir, "identity")).loadOrCreate()
             val runtime = PythonRuntime(this@TuneLinkApplication)
+            val wifi = WifiSockets(this@TuneLinkApplication) { built.value?.devices?.connectNow() }
             val app = App(
                 scope = scope,
                 store = store,
@@ -99,6 +102,7 @@ class TuneLinkApplication : Application() {
                 updates = if (BuildConfig.DEBUG) null else Updates(
                     scope, settings, BuildConfig.VERSION_NAME, Releases(), updater, File(cacheDir, "update"),
                 ),
+                homeNetwork = HomeNetwork(wifi::open),
                 makePlayer = { player.also { p -> p.use(it) } },
             )
             app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)

@@ -36,6 +36,7 @@ import tunelink.play.Player
 import tunelink.play.Songs
 import tunelink.update.Updates
 import tunelink.watch.WatchDesk
+import tunelink.wifi.HomeNetwork
 
 /** All parts of the app, once per process. [scope] lives as long as the process does. */
 class App(
@@ -53,6 +54,7 @@ class App(
     isActive: StateFlow<Boolean>,
     /** Null in builds that aren't released. */
     val updates: Updates? = null,
+    homeNetwork: HomeNetwork = HomeNetwork(),
     makePlayer: (App) -> Player,
 ) {
     val library = Library(store, audio) { devices.libraryEdited() }
@@ -78,7 +80,7 @@ class App(
         }
     }
     val devices: Devices =
-        Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive)
+        Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive, dialNetwork = homeNetwork::dial)
     /** For TuneLink on a watch. Null where there is no way to reach one. */
     var watch: WatchDesk? = null
     val imports = Imports(scope, store, audio, songFiles, shrink) {
@@ -215,6 +217,11 @@ class App(
 
     fun renamePlaylist(id: String, name: String) = act { library.edit { renamePlaylist(id, name) } }
 
+    fun excludePlaylist(id: String, excluded: Boolean) = act {
+        library.edit { excludePlaylist(id, excluded) }
+        player.scoresChanged() // the song drawn to come next may be one of its songs
+    }
+
     fun deletePlaylist(id: String, name: String) = act {
         library.edit { deletePlaylist(id) } ?: return@act
         say("Deleted “$name”") { act { library.edit { restorePlaylist(id) } } }
@@ -269,7 +276,8 @@ class App(
         val view = library.view.value
         // Hardly anything on a page from the web is here yet, so those songs may be downloaded in turn.
         place.tracks?.let { return if (settings.downloadInTurn.state.value) it else it.filter { t -> isReady(t.id) } }
-        return view.songs(place.playlistId).filter { isReady(it.id) }
+        val songs = if (place.playlistId == null) view.mix else view.songs(place.playlistId)
+        return songs.filter { isReady(it.id) }
     }
 
     private fun act(work: suspend () -> Unit) {
@@ -295,7 +303,7 @@ class App(
     fun filler(before: Track): Track? {
         if (!settings.fillWaits.state.value) return null
         val view = library.view.value
-        return dealer.any(view.tracks.filter { it.id in view.here && it.id != before.id })
+        return dealer.any(view.mix.filter { it.id in view.here && it.id != before.id })
     }
 
     /** The size of all audio on this phone, and of what was played but is not in the library. */

@@ -15,8 +15,9 @@ import tunelink.link.LinkConnector
 import tunelink.link.LinkSession
 
 /**
- * Uses Wi-Fi beside Bluetooth while it is there, and Bluetooth alone when it is not. Bluetooth always
- * comes first: it tells the PC where to connect. The rules are in docs/protocol.md.
+ * Uses Wi-Fi beside Bluetooth while it is there, and Bluetooth alone when it is not. The Bluetooth link
+ * tells the PC where to connect. A link to a PC without Bluetooth is over the network from the start, and
+ * needs no second one. The rules are in docs/protocol.md.
  *
  * Keep one for the whole app. The callbacks run on background threads.
  */
@@ -32,12 +33,13 @@ class WifiLinks(
     private val addresses: () -> List<InetAddress> = ::wifiAddresses,
 ) {
     private class Device(val peer: Peer) {
-        var bluetooth: LinkSession? = null
+        /** The link that this phone opened, over Bluetooth or the home network. */
+        var first: LinkSession? = null
         var wifi: LinkSession? = null
         var nextTry = System.nanoTime()
         var retrySeconds = FIRST_RETRY_SECONDS
 
-        fun best() = listOfNotNull(wifi, bluetooth).firstOrNull { !it.isClosed }
+        fun open() = listOfNotNull(wifi, first).filter { !it.isClosed }
     }
 
     private val lock = Any() // never held while calling a session, a door or a callback
@@ -53,29 +55,35 @@ class WifiLinks(
             val ending = synchronized(lock) {
                 allowed = value
                 for (device in devices.values) device.tryAgainNow()
-                if (value) emptyList() else devices.values.mapNotNull { it.wifi }
+                if (value) emptyList() else devices.values.flatMap { d -> d.open().filter { it.isNetwork } }
             }
             if (!value) closeDoor()
             ending.forEach { it.close() }
         }
 
-    /** Tell this about each Bluetooth link, before starting it. */
+    /** Tell this about each link that this phone opened, before starting it. */
     fun attach(session: LinkSession) {
         val peer = session.peer
         val others = synchronized(lock) {
-            devices.getOrPut(peer.key) { Device(peer) }.bluetooth = session
+            devices.getOrPut(peer.key) { Device(peer) }.first = session
             devices.values.filter { it.peer.key != peer.key }.mapNotNull { d -> d.wifi?.let { d.peer to it } }
         }
         session.onRemote = { onRemote(peer, it) }
         watch(peer, session)
         // A device that was paired afresh has a new key.
         for ((other, wifi) in others) if (!isPaired(other)) wifi.close()
+        if (session.isNetwork && !isAllowed) session.close() // switched off while it was opening
     }
 
     /** The link to use now: Wi-Fi if it is open, or else Bluetooth. Null if there is none. */
-    fun best(peer: Peer): LinkSession? = synchronized(lock) { devices[peer.key]?.best() }
+    fun best(peer: Peer): LinkSession? = synchronized(lock) { devices[peer.key]?.open()?.firstOrNull() }
 
-    fun isOnWifi(peer: Peer): Boolean = synchronized(lock) { devices[peer.key]?.wifi?.isClosed == false }
+    fun isOnWifi(peer: Peer): Boolean = isOpen(peer) { it.isNetwork }
+
+    fun isOnBluetooth(peer: Peer): Boolean = isOpen(peer) { !it.isNetwork }
+
+    private fun isOpen(peer: Peer, which: (LinkSession) -> Boolean) =
+        synchronized(lock) { devices[peer.key]?.open().orEmpty().any(which) }
 
     /**
      * Does something over the best link, and again over the next one if that link breaks. Use it for
@@ -102,7 +110,7 @@ class WifiLinks(
         val wanted = synchronized(lock) {
             val device = devices[peer.key]
             val now = System.nanoTime()
-            if (device == null || device.wifi?.isClosed == false || now - device.nextTry < 0) {
+            if (device == null || device.open().any { it.isNetwork } || now - device.nextTry < 0) {
                 false
             } else {
                 device.nextTry = now + TimeUnit.SECONDS.toNanos(device.retrySeconds)
@@ -121,7 +129,7 @@ class WifiLinks(
         store.removePeer(peer) // first, so that a link that is just opening is refused
         val device = synchronized(lock) { devices.remove(peer.key) }
         closeDoor(peer)
-        for (session in listOfNotNull(device?.wifi, device?.bluetooth)) {
+        for (session in listOfNotNull(device?.wifi, device?.first)) {
             thread(name = "unpair", isDaemon = true) { session.unpair() }
             // Telling it can block on a slow link. The end comes either way.
             thread(name = "unpair-limit", isDaemon = true) {
@@ -185,7 +193,7 @@ class WifiLinks(
                     device.wifi = null
                     wasWifi = true
                 }
-                listOfNotNull(device?.wifi, device?.bluetooth).filter { it !== session }
+                listOfNotNull(device?.wifi, device?.first).filter { it !== session }
             }
             if (!isPaired(peer)) {
                 others.forEach { it.close() }

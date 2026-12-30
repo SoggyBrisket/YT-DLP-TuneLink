@@ -46,7 +46,13 @@ data class Track(
     }
 }
 
-data class Playlist(val id: String, val name: String, val trackCount: Int)
+data class Playlist(
+    val id: String,
+    val name: String,
+    val trackCount: Int,
+    /** Its songs stay out of what is picked from the whole library. */
+    val isExcluded: Boolean = false,
+)
 
 /** One song in one playlist. The same song can be in a playlist twice, as two items. */
 data class PlaylistItem(val id: String, val playlistId: String, val rank: String, val track: Track)

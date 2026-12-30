@@ -663,7 +663,7 @@ def test_wifi_carries_on_without_bluetooth(pc, both, by_hand):
     wait_for(lambda: heard and "From phone" in names(pc.store))
 
     phone.join(pc.listener, phone.store.peers()[0])  # Bluetooth comes back beside it
-    wait_for(lambda: pc.manager._link(phone.identity.public_key).bluetooth.closed is False)
+    wait_for(lambda: pc.manager._link(phone.identity.public_key).first.closed is False)
     assert pc.device.wifi and not phone.wifi[0].closed
     phone.session.close()
     phone.wifi[0].close()

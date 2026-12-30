@@ -99,10 +99,8 @@ internal class WifiDoor(
 
     private fun check(socket: Socket) {
         val stream = try {
-            socket.tcpNoDelay = true // or every range of a copy waits about 40 ms
-            ByteStream(socket.getInputStream(), socket.getOutputStream(), socket::close)
+            networkStream(socket)
         } catch (_: IOException) {
-            socket.close()
             return
         }
         val wanted = synchronized(checked) { !aborted && checked.add(stream) }

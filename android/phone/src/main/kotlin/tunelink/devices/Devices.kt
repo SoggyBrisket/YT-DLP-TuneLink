@@ -27,12 +27,14 @@ import tunelink.core.Lyrics
 import tunelink.core.Peer
 import tunelink.core.Removals
 import tunelink.core.Store
+import tunelink.link.ByteStream
 import tunelink.link.HandshakeFailed
 import tunelink.link.LinkClosed
 import tunelink.link.LinkConnector
 import tunelink.link.LinkSession
 import tunelink.link.PairingCode
 import tunelink.play.RemoteSong
+import tunelink.wifi.HomeNetwork
 import tunelink.wifi.WifiLinks
 
 enum class Status {
@@ -51,6 +53,9 @@ data class DeviceView(
     val peer: Peer,
     val status: Status = Status.AWAY,
     val isOnWifi: Boolean = false,
+    val isOnBluetooth: Boolean = false,
+    /** It can be reached without Bluetooth. */
+    val hasNetwork: Boolean = false,
     val isSyncing: Boolean = false,
     /** What the PC can play, by track id. */
     val files: Map<String, AudioFile> = emptyMap(),
@@ -80,6 +85,8 @@ class Devices(
     private val isActive: StateFlow<Boolean>,
     /** How long the PC may wait to hear about covers and lyrics found here. */
     private val quietMillis: Long = 60_000,
+    /** Connects to a PC on the home network, for one without Bluetooth. Blocks. Throws IOException. */
+    private val dialNetwork: (String) -> ByteStream = HomeNetwork()::dial,
 ) {
     private inner class Device(val peer: Peer) {
         val syncs = Channel<Unit>(Channel.CONFLATED)
@@ -108,6 +115,15 @@ class Devices(
         onLibraryChanged = { peer -> device(peer)?.syncs?.trySend(Unit) },
         onRemote = { peer, message -> onRemote(peer, message) },
     )
+
+    private val wifiAllowed = MutableStateFlow(wifi.isAllowed)
+    val usesWifi: StateFlow<Boolean> = wifiAllowed.asStateFlow()
+
+    /** The person's switch. Off, only Bluetooth is used. */
+    suspend fun setUsesWifi(value: Boolean) {
+        withContext(Dispatchers.IO) { wifi.isAllowed = value }
+        wifiAllowed.value = value
+    }
 
     // --- the remote control -------------------------------------------------------------------
 
@@ -143,6 +159,7 @@ class Devices(
                 libraryEdited()
             }
         }
+        scope.launch { isActive.collect { if (it) connectNow() } }
         reconcile()
     }
 
@@ -150,15 +167,19 @@ class Devices(
     fun known(): List<Nearby> = dialer.known()
 
     /** Uses a scanned code once. Throws IOException, with [HandshakeFailed] when the PC refused. */
-    suspend fun pair(code: PairingCode, address: String) {
-        val session = connect { connector.pair(dialer.dial(address), code) }
-        settings.setAddress(session.peer.deviceId, address)
+    suspend fun pair(code: PairingCode, bluetooth: String? = code.bluetoothAddress) {
+        val session = connect { open(bluetooth, code.networkAddresses) { connector.pair(it, code) } }
+        val id = session.peer.deviceId
+        // What the code doesn't say may only be switched off on the PC now.
+        if (bluetooth != null) settings.setAddress(id, bluetooth)
+        if (code.networkAddresses.isNotEmpty()) settings.setNetwork(id, code.networkAddresses)
         reconcile(session)
     }
 
     suspend fun unpair(peer: Peer) {
         withContext(Dispatchers.IO) { wifi.unpair(peer) }
         settings.setAddress(peer.deviceId, null)
+        settings.setNetwork(peer.deviceId, emptyList())
         reconcile()
     }
 
@@ -231,14 +252,15 @@ class Devices(
         while (true) {
             var session = device.handover.tryReceive().getOrNull()
             if (session == null) {
-                combine(isActive, watched, dialer.radio, settings.stayConnected.state) { active, watched, radio, stay ->
-                    (active || watched) && radio == Radio.READY && stay
+                val bluetooth = settings.addressOf(peer.deviceId)
+                val network = settings.networkOf(peer.deviceId)
+                combine(isActive, watched, dialer.radio, wifiAllowed, settings.stayConnected.state) { active, watched, radio, wifi, stay ->
+                    val isPossible = (radio == Radio.READY && bluetooth != null) || (wifi && network.isNotEmpty())
+                    (active || watched) && stay && isPossible
                 }.first { it }
-                val address = settings.addressOf(peer.deviceId)
                 if (wifi.best(peer) == null) change(peer) { it.copy(status = Status.CONNECTING) }
                 try {
-                    if (address == null) throw IOException("no address")
-                    session = connect { connector.reconnect(dialer.dial(address), peer) }
+                    session = connect { open(bluetooth, network) { connector.reconnect(it, peer) } }
                 } catch (_: HandshakeFailed) {
                     refusals++ // once can also be a connection that broke at a bad moment
                 } catch (_: IOException) {
@@ -257,7 +279,7 @@ class Devices(
         }
     }
 
-    /** Until this Bluetooth link ends. */
+    /** Until this link ends. */
     private suspend fun stayWith(device: Device, session: LinkSession) {
         val ended = CompletableDeferred<Unit>()
         session.onLibraryChanged = { device.syncs.trySend(Unit) }
@@ -362,6 +384,32 @@ class Devices(
 
     // --- bookkeeping ---------------------------------------------------------------------------
 
+    /** Over Bluetooth if that works, or else at the first network address where the PC answers. Blocks. */
+    private fun open(bluetooth: String?, network: List<String>, link: (ByteStream) -> LinkSession): LinkSession {
+        var problem = IOException("no way to reach it")
+        if (bluetooth != null && dialer.radio.value == Radio.READY) {
+            try {
+                return link(dialer.dial(bluetooth))
+            } catch (e: HandshakeFailed) {
+                throw e
+            } catch (e: IOException) {
+                problem = e
+            } catch (e: SecurityException) {
+                problem = IOException("Bluetooth isn't allowed", e)
+            }
+        }
+        if (!wifi.isAllowed) throw problem
+        for (address in network) {
+            try {
+                return link(dialNetwork(address))
+            } catch (e: IOException) {
+                // Another PC can have this address by now, so a refusal isn't the last word.
+                if (problem !is HandshakeFailed) problem = e
+            }
+        }
+        throw problem
+    }
+
     /** Off the main thread, and never losing a link that opens just as the caller is cancelled. */
     private suspend fun connect(open: () -> LinkSession): LinkSession {
         var opened: LinkSession? = null
@@ -370,8 +418,6 @@ class Devices(
         } catch (e: CancellationException) {
             opened?.close()
             throw e
-        } catch (e: SecurityException) {
-            throw IOException("Bluetooth isn't allowed", e)
         }
     }
 
@@ -390,7 +436,7 @@ class Devices(
                 Device(peer).also { devices[peer.deviceId] = it }
             }
             if (first != null) devices[first.peer.deviceId]?.handover?.trySend(first) ?: first.close()
-            views.update { old -> peers.map { p -> old.find { it.peer == p } ?: DeviceView(p) } }
+            views.update { old -> peers.map { p -> old.find { it.peer == p } ?: DeviceView(p, hasNetwork = settings.networkOf(p.deviceId).isNotEmpty()) } }
             for (device in new) device.job = scope.launch { lookAfter(device) }
         }
     }
@@ -400,6 +446,8 @@ class Devices(
         it.copy(
             status = if (isThere) Status.CONNECTED else Status.AWAY,
             isOnWifi = wifi.isOnWifi(peer),
+            isOnBluetooth = wifi.isOnBluetooth(peer),
+            hasNetwork = settings.networkOf(peer.deviceId).isNotEmpty(),
             files = if (isThere) it.files else emptyMap(),
         )
     }

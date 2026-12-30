@@ -190,6 +190,12 @@ fun PlaylistPage(app: App, nav: Nav, id: String) {
             }
             val place = Place(id, playlist.name)
             item { PlayButtons(app, songs, place) }
+            item {
+                Toggle(
+                    "Exclude from library shuffle", "Its songs still play from a playlist, or when you pick them.",
+                    playlist.isExcluded, Modifier.padding(horizontal = room.margin).padding(bottom = 12.dp),
+                ) { app.excludePlaylist(id, it) }
+            }
             item { BatchLine(app, nav) }
             if (items.isEmpty()) item { Message("Nothing in here yet", "Use “Add to playlist” in a song's menu.") }
             itemsIndexed(items, { _, item -> item.id }) { i, item ->

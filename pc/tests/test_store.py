@@ -182,6 +182,24 @@ def test_other_device_may_pull_first_from_a_restored_backup(tmp_path, phone, son
     assert len(phone.tracks()) == songs_before + 3
 
 
+def test_excluding_a_playlist_syncs_and_ends_with_it():
+    a, b = Store(":memory:"), Store(":memory:")
+    p = a.create_playlist("Memes")
+    a.add_to_playlist(p, song(1))
+    a.add_track(song(2))
+    a.exclude_playlist(p, True)
+    a.rename_playlist(p, "Mic spam")
+    sync(a, b)
+    assert b.playlists()[0].excluded and [t.id for t in b.mix_tracks()] == [song(2).id]
+    b.delete_playlist(p)
+    assert len(b.mix_tracks()) == 2
+    b.restore_playlist(p)
+    assert len(b.mix_tracks()) == 1
+    b.exclude_playlist(p, False)
+    sync(a, b)
+    assert not a.excluded_ids() and len(a.mix_tracks()) == 2
+
+
 def test_newer_edit_wins_whatever_the_order():
     a, b = Store(":memory:", clock=lambda: 1000), Store(":memory:", clock=lambda: 2000)
     p = a.create_playlist("Old")

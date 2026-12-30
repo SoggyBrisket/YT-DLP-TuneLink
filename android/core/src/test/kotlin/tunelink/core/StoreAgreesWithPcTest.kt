@@ -66,6 +66,7 @@ class StoreAgreesWithPcTest {
             "add_track" -> store.addTrack(args[0] as Track)
             "create_playlist" -> store.createPlaylist(args[0] as String)
             "rename_playlist" -> store.renamePlaylist(args[0] as String, args[1] as String)
+            "exclude_playlist" -> store.excludePlaylist(args[0] as String, args[1] as Boolean)
             "delete_playlist" -> store.deletePlaylist(args[0] as String)
             "restore_playlist" -> store.restorePlaylist(args[0] as String)
             "add_to_playlist" -> store.addToPlaylist(args[0] as String, args[1] as Track)
@@ -79,7 +80,7 @@ class StoreAgreesWithPcTest {
         override fun view() = mapOf(
             "tracks" to store.tracks().map { listOf(it.id, it.title, it.artists) }.sortedBy { it[0] as String },
             "playlists" to store.playlists().map { p ->
-                listOf(p.id, p.name, p.trackCount.toLong(), store.items(p.id).map { listOf(it.id, it.track.id) })
+                listOf(p.id, p.name, p.trackCount.toLong(), p.isExcluded, store.items(p.id).map { listOf(it.id, it.track.id) })
             }.sortedBy { it[0] as String },
             "scores" to store.scores().mapValues { it.value.toLong() },
         )
@@ -110,7 +111,7 @@ class StoreAgreesWithPcTest {
     private fun playlists(l: Library) = l.view().asObject()!!["playlists"] as List<List<Any>>
 
     @Suppress("UNCHECKED_CAST")
-    private fun itemsOf(playlist: List<Any>) = (playlist[3] as List<List<String>>).map { it[0] }
+    private fun itemsOf(playlist: List<Any>) = (playlist[4] as List<List<String>>).map { it[0] }
 
     @ParameterizedTest
     @ValueSource(ints = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
@@ -136,7 +137,8 @@ class StoreAgreesWithPcTest {
                 action < 53 -> if (items.isNotEmpty()) l.edit("move_item", pick(items), random.nextInt(6))
                 action < 60 -> if (items.isNotEmpty()) pick(items).let { l.edit("remove_item", it); removed += "restore_item" to it }
                 action < 64 -> pick(lists)[0].let { l.edit("delete_playlist", it); removed += "restore_playlist" to it as String }
-                action < 67 -> l.edit("rename_playlist", pick(lists)[0], pick(names))
+                action < 66 -> l.edit("rename_playlist", pick(lists)[0], pick(names))
+                action < 67 -> l.edit("exclude_playlist", pick(lists)[0], random.nextBoolean())
                 action < 70 -> if (removed.isNotEmpty()) {
                     val (restore, id) = pick(removed)
                     if (records(l).keys.any { it.second == id }) l.edit(restore, id)
@@ -304,7 +306,7 @@ class StoreAgreesWithPcTest {
             record(fields = """{"title":"${"\\u00e9".repeat(8186)}"}"""),
             record(fields = """{"title":"${"\\/\\n\\u007f".repeat(4093)}"}"""),
             item("\"V\""),
-            record("\"playlist\"", fields = "{\"name\":\"\"}"),
+            record("\"playlist\"", fields = "{\"name\":\"\"}"), record("\"playlist\"", fields = "{\"excluded\":true}"),
             vote("100"), vote("-100"), vote("0"), vote("7,\"new\":1"),
         )
         val bad = listOf(
@@ -324,6 +326,7 @@ class StoreAgreesWithPcTest {
             record(writes = "{\"a\":-1}"), record(writes = "{\"\":1}"), record(writes = "null"),
             record(writes = "{\"${emoji.repeat(65)}\":0}"), record(writes = "{\"a\":${1L shl 62}}"),
             record(writes = (0..256).joinToString(",", "{", "}") { "\"a$it\":1" }),
+            record("\"playlist\"", fields = "{\"excluded\":1}"),
             vote("101"), vote("-101"), vote("null"), vote("true"), vote("1.0"), vote("\"1\""),
             record("\"vote\"", fields = """{"points":1}"""), record("\"vote\"", fields = """{"track_id":"","points":1}"""),
             item("\"\""), item("\"V0\""), item("\"é\""), item("null"),

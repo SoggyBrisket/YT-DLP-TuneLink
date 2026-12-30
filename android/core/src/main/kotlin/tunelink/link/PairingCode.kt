@@ -2,6 +2,7 @@ package tunelink.link
 
 import java.net.URLDecoder
 import java.util.Base64
+import tunelink.wifi.homeAddress
 
 /** What the PC's QR code says. Scan it inside the app; never accept one from a link or another app. */
 class PairingCode private constructor(
@@ -12,11 +13,14 @@ class PairingCode private constructor(
     internal val token: ByteArray,
     /** Like `AA:BB:CC:DD:EE:FF`. Null if the PC didn't say: let the person choose the device. */
     val bluetoothAddress: String?,
+    /** Where the PC listens on the home network, like `192.168.1.20:47800`. Empty if it doesn't. */
+    val networkAddresses: List<String>,
 ) {
     override fun toString() = "PairingCode(name=$name)"
 
     companion object {
         private const val START = "tunelink://pair?"
+        private const val MAX_HOSTS = 4
         private val ADDRESS = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
 
         /** Throws [InvalidPairingCode] if this is some other QR code. */
@@ -43,6 +47,7 @@ class PairingCode private constructor(
                 secret = bytes("s", KEY_BYTES),
                 token = bytes("t", 8),
                 bluetoothAddress = fields["a"]?.uppercase()?.takeIf(ADDRESS::matches),
+                networkAddresses = fields["w"].orEmpty().split(',').filter { homeAddress(it) != null }.take(MAX_HOSTS),
             )
         }
 

@@ -1,7 +1,7 @@
 # TuneLink
 
 Search YouTube and YouTube Music, keep songs in playlists, and share them between a Windows PC
-and an Android phone over Bluetooth.
+and an Android phone over Bluetooth, or over your home network.
 
 ## What works today
 
@@ -28,6 +28,8 @@ and an Android phone over Bluetooth.
   can turn that off. Tested between simulated devices only.
 - Optional Wi-Fi for copying songs, switched on from the Devices page, off at first. Tested on one
   machine only, not over real Wi-Fi.
+- Pairing and connecting over the home network, for a PC without Bluetooth: the Devices page offers it. Tested on one
+  machine only.
 - Bluetooth on Windows (`pc/src/tunelink/bluetooth`): written, tested with a simulated radio only.
   `bluetooth-speed-test.bat` measures the real speed to a paired phone, without the phone app.
 - Phone app: search, account pages, library and playlists, player, scores and smart shuffle, pairing with

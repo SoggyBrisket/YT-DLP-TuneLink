@@ -73,7 +73,7 @@ the phone.
 | Album, artist, playlist, mix | Cover, name, facts, Play, Smart shuffle, Save as playlist, songs; an artist also has albums and similar artists. Artists, albums, EPs and singles have Download all songs |
 | Download all songs | Number of songs, length and size, Download, Cancel, then every song with a ✕. For an artist: all albums, singles and EPs |
 | Library | Play, Smart shuffle, Import music, find, sort by title, artist, album or score, all songs |
-| A playlist of ours | The same, with rename, delete and moving songs, in its own order |
+| A playlist of ours | The same, with rename, delete, moving songs, in its own order, and the switch **Exclude from library shuffle** |
 | YouTube Music, YouTube | Two separate pages from the account: Your mixes, Your playlists, then what YouTube Music suggests. Refresh, with "Updated today at 14:05", "yesterday at" or "27 December" |
 | Podcasts (PC) | Channels, with Look now and Add channel, then To watch, Watched and Older episodes, all newest first. With one channel chosen, a card says which of its videos are episodes, with Change: a podcast, a playlist, words in the title, or all. If TuneLink had to guess, a notice asks once. An episode has its picture with a line for the position, title, channel, length and day, its state, and one button: Play, Resume, Stop, Download, Try again, Sign in or Use my account |
 | An episode (PC) | The video with its controls, then title, Mark as watched and Keep for ever. The player bar is hidden here |
@@ -179,6 +179,10 @@ lightest part needs: at most 38% lightness under the title and buttons, 22% unde
 - **Smart shuffle** follows `docs/data-model.md`. On a page it starts at once, and pressing it again draws
   another song. In the player bar it applies from the next song on. On pages from YouTube, songs that aren't
   downloaded can be drawn too, because nothing there is.
+- **An excluded playlist** keeps its songs out of what TuneLink picks from the whole library: smart shuffle there,
+  the saved song that fills a silence, and Play on the watch with nothing chosen. They still play when picked, in
+  the library's own order, and from any playlist they are in. The switch syncs; 0.7.0 and older keep it but
+  don't follow it.
 - **Like** on a song that isn't in the library adds it first. **Dislike** needs a song in the library.
 - **Episodes** go on where they were left, and count as watched at 90%, because many end with advertising. The
   message then says until when the episode stays, and has Undo. Playing one pauses the music, or stops waiting for a song, and leaving its page stops it.

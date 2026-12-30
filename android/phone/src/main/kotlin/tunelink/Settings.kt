@@ -72,10 +72,17 @@ class Settings(private val values: KeyValues) {
     internal val updateFound = Choice("update-found", { it ?: "" }, { it })
     val updateLater = Choice("update-later", { it ?: "" }, { it })
 
-    /** Where a paired PC was reached, by its device id. */
+    /** The Bluetooth address of a paired PC, by its device id. */
     fun addressOf(deviceId: String): String? = values["address-$deviceId"]
 
     fun setAddress(deviceId: String, address: String?) {
         values["address-$deviceId"] = address
+    }
+
+    /** Where a paired PC listens on the home network, from its pairing code. */
+    fun networkOf(deviceId: String): List<String> = values["network-$deviceId"].orEmpty().split(',').filter { it.isNotEmpty() }
+
+    fun setNetwork(deviceId: String, addresses: List<String>) {
+        values["network-$deviceId"] = addresses.joinToString(",").ifEmpty { null }
     }
 }

@@ -229,7 +229,7 @@ class LinkTest {
         assertEquals(500, (view["tracks"] as List<*>).size)
         assertEquals(
             store.playlists().associate { it.name to store.items(it.id).map { i -> listOf(i.id, i.track.id) } },
-            (view["playlists"] as List<*>).associate { (it as List<*>)[1] to it[3] },
+            (view["playlists"] as List<*>).associate { (it as List<*>)[1] to it[4] },
         )
     }
 
@@ -425,6 +425,9 @@ class LinkTest {
             assertThrows(InvalidPairingCode::class.java, { PairingCode.parse(bad) }, bad)
         }
         assertNull(PairingCode.parse(uri.substringBefore("&a=") + "&a=evil").bluetoothAddress)
+        assertEquals(emptyList<String>(), PairingCode.parse(uri).networkAddresses)
+        val network = "192.168.1.20:47800,8.8.8.8:47800,example.com:47800,10.0.0.300:47800,10.0.0.5:80,127.0.0.1:47800,10.0.0.5%3A47801"
+        assertEquals(listOf("192.168.1.20:47800", "10.0.0.5:47801"), PairingCode.parse("$uri&w=$network").networkAddresses)
     }
 
     @Test
