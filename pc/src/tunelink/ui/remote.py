@@ -99,7 +99,7 @@ class RemoteDesk(QObject):
             self._started = now
         self._part, self._quiet_at = part, None
 
-    def _now(self) -> dict[str, Any]:
+    def now(self) -> dict[str, Any]:
         page = self._episodes()
         now = self._episode(page) if page else self._music()
         started = self._started
@@ -161,7 +161,7 @@ class RemoteDesk(QObject):
         if not self._phones:
             self._timer.stop()
             return
-        now = self._now()
+        now = self.now()
         for key, phone in self._phones.items():
             if _is_news(phone, now, clock):
                 self._tell(key, phone, now)
@@ -176,19 +176,19 @@ class RemoteDesk(QObject):
             self._phones.pop(key, None)
             return
         if kind == "remote.do":
-            self._do(message)
+            self.do(message)
         elif kind != "remote.on":
             return
         phone = self._phones.setdefault(key, _Phone(0))
         phone.seen = time.monotonic()
         # Always an answer, so that the phone knows that this PC is still there.
-        self._tell(key, phone, self._now())
+        self._tell(key, phone, self.now())
         if not self._timer.isActive():
             self._timer.start()
 
     # --- its buttons ----------------------------------------------------------------
 
-    def _do(self, m: dict[str, Any]) -> None:
+    def do(self, m: dict[str, Any]) -> None:
         act, value = m.get("act"), m.get("value")
         value = value if type(value) is int else 0
         if page := self._episodes():

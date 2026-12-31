@@ -47,7 +47,10 @@ import tunelink.devices.Status
 import tunelink.link.HandshakeFailed
 import tunelink.link.InvalidPairingCode
 import tunelink.link.PairingCode
+import tunelink.update.Step
+import tunelink.update.isNewer
 import tunelink.watch.WatchDesk
+import tunelink.watch.WatchVersion
 import tunelink.watch.WatchView
 
 @Composable
@@ -91,7 +94,7 @@ fun DevicesPage(app: App, nav: Nav) {
                 else SideButton(text, Icons.Scan, canScan, scan)
             }
         }
-        item { app.watch?.let { WatchPanel(it) } }
+        item { app.watch?.let { WatchPanel(app, it) } }
     }
     leaving?.let { peer ->
         AlertDialog(
@@ -118,7 +121,7 @@ private fun RadioHint(radio: Radio, wifi: Boolean, allow: () -> Unit) {
         Radio.MISSING -> Panel {
             Text(
                 if (wifi) "This phone has no Bluetooth. It connects to a PC over Wi-Fi."
-                else "This phone has no Bluetooth. To connect to a PC, switch on “Use Wi-Fi too” in Settings.",
+                else "This phone has no Bluetooth. To connect to a PC, switch on “Use Wi-Fi too” in Settings, under Devices.",
                 color = look.text,
             )
         }
@@ -174,7 +177,7 @@ private fun DevicePanel(app: App, d: DeviceView, radio: Radio, onForget: () -> U
 
 /** Only on a phone that is set up for watches. */
 @Composable
-private fun WatchPanel(desk: WatchDesk) {
+private fun WatchPanel(app: App, desk: WatchDesk) {
     var watches by remember { mutableStateOf<List<WatchView>?>(null) }
     LaunchedEffect(desk) {
         while (true) {
@@ -183,6 +186,8 @@ private fun WatchPanel(desk: WatchDesk) {
         }
     }
     val all = watches ?: return
+    val found = app.updates?.view?.collectAsState()?.value?.found?.version
+    val mine = LocalPlatform.current.version
     for (w in all.ifEmpty { listOf(null) }) Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Devices, null, tint = if (w?.state == WatchView.State.OPEN) look.accent else look.muted)
@@ -191,7 +196,28 @@ private fun WatchPanel(desk: WatchDesk) {
                 Text(watchText(w), style = MaterialTheme.typography.bodySmall, color = look.muted)
             }
         }
+        w?.version?.let { WatchUpdate(it, listOfNotNull(it.newer, found, mine)) { desk.update(w.id) } }
     }
+}
+
+/** The watch app's version, and the button that has the watch fetch a newer one. */
+@Composable
+private fun WatchUpdate(on: WatchVersion, known: List<String>, onUpdate: () -> Unit) {
+    val newer = known.filter { isNewer(it, on.version) }.reduceOrNull { a, b -> if (isNewer(b, a)) b else a }
+    val text = when {
+        on.step == Step.CHECKING -> "The watch is asking GitHub"
+        on.step == Step.DOWNLOADING && on.bytes == 0L -> "The watch is looking for Wi-Fi, which is quicker than Bluetooth"
+        on.step == Step.DOWNLOADING -> "The watch is downloading, ${sizeText(on.bytes)} of ${sizeText(on.total)}"
+        on.step == Step.INSTALLING -> "Installing on the watch. If it takes longer than a minute, open TuneLink there: Android may have a question."
+        on.problem != null -> "On the watch: ${on.problem}"
+        newer != null -> "The watch has TuneLink ${on.version}, and $newer is out."
+        else -> "The watch has TuneLink ${on.version}."
+    }
+    Text(text, style = MaterialTheme.typography.bodySmall, color = look.muted)
+    if (on.step == Step.DOWNLOADING && on.total > 0) {
+        LinearProgressIndicator(on.bytes.toFloat() / on.total, Modifier.fillMaxWidth(), look.accent, look.raised)
+    }
+    if (on.step == Step.NONE && newer != null) MainButton("Update the watch", null, onClick = onUpdate)
 }
 
 private fun watchText(w: WatchView?) = when (w?.state) {
@@ -267,7 +293,7 @@ fun ScanPage(app: App, nav: Nav) {
                     c.networkAddresses.isEmpty() && app.devices.radio.value != Radio.READY ->
                         "This PC connects over Bluetooth. Switch that on here and allow it, then scan a new code."
                     c.networkAddresses.isEmpty() -> "The PC couldn't be reached. Is Bluetooth on there, and is it close by?"
-                    !app.devices.usesWifi.value -> "This PC connects over Wi-Fi. Switch on “Use Wi-Fi too” in Settings first."
+                    !app.devices.usesWifi.value -> "This PC connects over Wi-Fi. Switch on “Use Wi-Fi too” in Settings, under Devices, first."
                     app.homeNetwork.isOnVpn() -> "The PC couldn't be reached, and a VPN is on. Allow local network access in the " +
                         "VPN's settings, or switch it off to try. If that doesn't help, the firewall on the PC may be blocking " +
                         "TuneLink, which is called Python there."

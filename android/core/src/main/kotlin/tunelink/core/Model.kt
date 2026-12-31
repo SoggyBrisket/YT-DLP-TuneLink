@@ -85,6 +85,9 @@ data class Removals(val tracks: List<String>, val playlists: List<String>, val i
     val isLarge: Boolean get() = tracks.size >= 20 || playlists.size >= 3 || items >= 50
 }
 
+/** How much a backup brought back. */
+data class Restored(val tracks: Int = 0, val playlists: Int = 0, val items: Int = 0, val votes: Int = 0)
+
 class Peer(val publicKey: ByteArray, val deviceId: String, val name: String, val pairedAtSeconds: Long) {
     override fun equals(other: Any?) = other is Peer && publicKey.contentEquals(other.publicKey) &&
         deviceId == other.deviceId && name == other.name && pairedAtSeconds == other.pairedAtSeconds

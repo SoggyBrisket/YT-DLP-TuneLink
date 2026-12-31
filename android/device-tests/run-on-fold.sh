@@ -49,6 +49,10 @@ for posture in unfold fold; do
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
     sleep 1
+    # What lies over the apps, if anything: a dialog of Android's own would hide them from the tests.
+    adb shell dumpsys window windows >"$out/$posture-windows.txt" || true
+    grep -E "mCurrentFocus|mFocusedApp" "$out/$posture-windows.txt" || true
+    awk '/^ *Window #/ {w=$0} /DIM_BEHIND|dimAmount/ {print "dims:", w}' "$out/$posture-windows.txt" | sort -u || true
     echo "awake: $(adb shell dumpsys power | grep -m1 mWakefulness=)"
     echo "=== $posture: $(adb shell cmd device_state state | tr '\n' ' ') $(adb shell wm size | tr '\n' ' ')"
     adb shell screencap -p /data/local/tmp/screen.png >/dev/null && adb pull /data/local/tmp/screen.png "$out/$posture.png" >/dev/null || true

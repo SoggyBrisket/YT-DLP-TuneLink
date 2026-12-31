@@ -55,4 +55,8 @@ for _ in $(seq 30); do sleep 2; [ "$(version)" = "$before" ] || break; done
 adb shell screencap -p /data/local/tmp/s.png && adb pull /data/local/tmp/s.png "$out/update.png" >/dev/null || true
 echo "=== update: $before, then $(version)"
 [ "$(version)" != "$before" ] || failed=1
+
+# What was just installed is the small app, as people get it. It finds the newest release on GitHub, and gets it
+# as far as Android's own check, which refuses it: only the real key may update the real app.
+python3 "$(dirname "$0")/small-app.py" "$out" || failed=1
 exit $failed

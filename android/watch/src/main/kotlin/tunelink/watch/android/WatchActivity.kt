@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.abs
+import tunelink.phone.PackageUpdater
 import tunelink.ui.watch.LYRICS
 import tunelink.ui.watch.PAGES
 import tunelink.ui.watch.WatchRoot
@@ -53,6 +54,18 @@ class WatchActivity : ComponentActivity() {
         super.onStart()
         watch.isOnScreen.value = true
         watch.remote.open()
+    }
+
+    private val giveUpAsking = Runnable { watch.updater.giveUpAsking() }
+
+    override fun onResume() {
+        super.onResume()
+        window.decorView.postDelayed(giveUpAsking, PackageUpdater.UNANSWERED)
+    }
+
+    override fun onPause() {
+        window.decorView.removeCallbacks(giveUpAsking)
+        super.onPause()
     }
 
     override fun onStop() {

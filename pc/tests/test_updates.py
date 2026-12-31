@@ -12,6 +12,7 @@ from tunelink.ui.updates import UpdateBar, UpdatePart
 from tunelink.ui.window import MainWindow
 
 FOUND = Release("9.1.0", "https://files.test/setup", "https://files.test/sig", 10)
+NEWER = Release("9.2.0", "https://files.test/setup2", "https://files.test/sig2", 10)
 
 
 class FakeReleases:
@@ -19,14 +20,19 @@ class FakeReleases:
     found, error = FOUND, None
     checks = 0
     stopped = False
+    check_error = None
+
+    def __init__(self):
+        self.downloaded = []
 
     def check(self):
         self.checks += 1
-        if self.error:
-            raise self.error
+        if self.check_error or self.error:
+            raise self.check_error or self.error
         return self.found
 
     def download(self, release, progress):
+        self.downloaded.append(release.version)
         progress(5, 10)
         if self.error:
             raise self.error
@@ -73,6 +79,35 @@ def test_a_new_version_is_offered_and_installed_only_when_asked(app, window):  #
     assert ready == ["the installer"]
 
 
+def test_installs_the_newest_even_if_an_older_one_was_offered(app, window, releases):  # noqa: F811
+    ready = []
+    window.updates.ready.connect(ready.append)
+    bar = look_now(app, window)
+    bar.not_now.click()
+    releases.found = NEWER
+    window.updates.install()
+    wait_for(app, lambda: ready)
+    assert releases.downloaded == ["9.2.0"] and "9.2.0" in bar.text.text()
+
+
+def test_installs_the_known_one_if_github_gives_no_answer(app, window, releases):  # noqa: F811
+    ready = []
+    window.updates.ready.connect(ready.append)
+    bar = look_now(app, window)
+    releases.check_error = OSError()
+    bar.go.click()
+    wait_for(app, lambda: ready)
+    assert releases.downloaded == ["9.1.0"]
+
+
+def test_installs_nothing_if_the_offered_one_was_withdrawn(app, window, releases):  # noqa: F811
+    bar = look_now(app, window)
+    releases.found = None
+    bar.go.click()
+    wait_for(app, lambda: not window.updates.busy)
+    assert releases.downloaded == [] and not bar.isVisible()
+
+
 def test_later_hides_it_until_there_is_a_newer_one(app, window, releases):  # noqa: F811
     bar = look_now(app, window)
     bar.not_now.click()
@@ -116,8 +151,10 @@ def test_an_unzipped_copy_opens_the_page_instead(app, window, releases, monkeypa
     )
     releases.can_install = False
     bar = look_now(app, window)
+    releases.found = NEWER
     bar.go.click()
-    assert opened == [FOUND.page] and not window.updates.busy
+    wait_for(app, lambda: not window.updates.busy)
+    assert opened == [NEWER.page] and releases.downloaded == []
 
 
 def test_closing_stops_a_download(window, releases):

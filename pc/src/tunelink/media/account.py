@@ -260,7 +260,7 @@ class Account:
         self._pages = SavedPages(pages)
         self._reading: dict[Any, threading.Lock] = {}
         self._visitor: Any = None
-        self._components = components
+        self.components = components
         self._make_music, self._feed = music or _music_client, feed or self._run_feed
         self._lock = threading.Lock()  # held only briefly, never while asking YouTube
         self._preparing = threading.Lock()
@@ -664,7 +664,7 @@ class Account:
             self._save(self._sign_in)
 
     def _run_feed(self, s: SignIn, url: str, limit: int) -> list[dict[str, Any]]:
-        folder = self._components()
+        folder = self.components()
         process = subprocess.Popen(
             [python(), "-m", "tunelink.media.feed", *([str(folder)] if folder else [])],
             stdin=subprocess.PIPE,

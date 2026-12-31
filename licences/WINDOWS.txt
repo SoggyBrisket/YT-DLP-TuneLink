@@ -20,6 +20,7 @@ FFmpeg, copyright the FFmpeg developers, in the form that comes with Qt. TuneLin
 # Under the Python Software Foundation License
 
 Python, copyright the Python Software Foundation. The file in the Python folder also has the notices for OpenSSL, SQLite, zlib, bzip2, libffi, Expat and the other parts of Python. Source: https://www.python.org
+typing_extensions, copyright the Python Software Foundation. Source: https://github.com/python/typing_extensions
 
 # Under the Mozilla Public License, version 2.0
 
@@ -37,6 +38,7 @@ WebView2Loader, copyright Microsoft Corporation. Source: https://www.nuget.org/p
 PyAV, copyright its original committers. Source: https://github.com/PyAV-Org/PyAV
 Libraries that come with PyAV: dav1d, copyright VideoLAN and dav1d authors; Opus, copyright Xiph.Org, Skype Limited and others; libvpx and libwebp, copyright Google Inc.; SVT-AV1, copyright the Alliance for Open Media; VMAF, copyright Netflix, Inc.; oneVPL, copyright Intel Corporation; HarfBuzz, copyright its authors; FreeType, copyright The FreeType Project; libunibreak, copyright Wu Yongwei; zlib, copyright Jean-loup Gailly and Mark Adler; the runtime libraries of GCC and mingw-w64. Source: https://github.com/PyAV-Org/pyav-ffmpeg, which names each part's own source
 ytmusicapi, by sigma67. Source: https://github.com/sigma67/ytmusicapi
+PyWinRT, copyright Microsoft Corporation and David Lechner. Source: https://github.com/pywinrt/pywinrt
 noiseprotocol, by Piotr Lizończyk. Source: https://github.com/plizonczyk/noiseprotocol
 segno, by Lars Heuer. Source: https://github.com/heuer/segno
 websockets, by Aymeric Augustin and contributors. Source: https://github.com/python-websockets/websockets

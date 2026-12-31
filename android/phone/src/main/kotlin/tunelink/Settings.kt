@@ -3,6 +3,7 @@ package tunelink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tunelink.play.PlayedSongs
 
 /** Small values kept on this phone. Android's SharedPreferences in the app, a map in tests. */
 interface KeyValues {
@@ -12,13 +13,23 @@ interface KeyValues {
 
 /** What the person chose on this phone. The Wi-Fi switch is in WifiLinks, beside what it switches. */
 class Settings(private val values: KeyValues) {
-    inner class Choice<T>(private val key: String, read: (String?) -> T, private val write: (T) -> String) {
+    inner class Choice<T>(private val key: String, private val read: (String?) -> T, private val write: (T) -> String) {
         private val now = MutableStateFlow(read(values[key]))
         val state: StateFlow<T> = now.asStateFlow()
 
         fun set(value: T) {
             values[key] = write(value)
             now.value = value
+        }
+
+        /** What the person chose, as text, or null if they never did. */
+        internal val chosen: String? get() = values[key]
+
+        /** False, and nothing changes, if there is a choice already or [text] isn't one. */
+        internal fun restore(text: String): Boolean {
+            if (values[key] != null || write(read(text)) != text) return false
+            set(read(text))
+            return true
         }
     }
 
@@ -40,6 +51,9 @@ class Settings(private val values: KeyValues) {
     /** While the first song loads, a saved one plays. */
     val fillWaits = switch("fill-waits", true)
 
+    /** Play all songs about equally loud. */
+    val evenVolume = switch("even-volume", true)
+
     /** The person has read that songs they play aren't saved. */
     internal val knowsAboutSaving = switch("knows-about-saving", false)
 
@@ -55,8 +69,11 @@ class Settings(private val values: KeyValues) {
     /** The same as one number: 0 when the account isn't used for songs. */
     val accountLimit: Int get() = if (accountForSongs.state.value) accountSongsAnHour.state.value else 0
 
+    /** How many songs that were played without being saved stay on the phone. Change it with App.keepPlayed. */
+    val playedSongs = Choice("played-songs", { PlayedSongs.checked(it?.toIntOrNull()) }, Int::toString)
+
     /** How many bytes of pictures from the web to keep, or 0 for no limit. */
-    val pictureSpace = Choice("picture-space", { it?.toLongOrNull() ?: 1_000_000_000 }, Long::toString)
+    val pictureSpace = Choice("picture-space", { it?.toLongOrNull()?.takeIf { n -> n == 0L || n >= 100_000_000 } ?: 1_000_000_000 }, Long::toString)
 
     /** Copy songs from the PC by itself while connected. */
     val copyFromPc = switch("copy-from-pc", false)
@@ -71,6 +88,21 @@ class Settings(private val values: KeyValues) {
     internal val updateChecked = Choice("update-checked", { it?.toLongOrNull() ?: 0 }, Long::toString)
     internal val updateFound = Choice("update-found", { it ?: "" }, { it })
     val updateLater = Choice("update-later", { it ?: "" }, { it })
+
+    /** What goes into a backup file. Not the Wi-Fi switch, searches or anything about a PC. */
+    private val inBackup = mapOf(
+        "theme" to theme, "download-in-turn" to downloadInTurn, "fill-waits" to fillWaits,
+        "even-volume" to evenVolume, "played-songs" to playedSongs, "lrclib" to lrclib,
+        "account-for-songs" to accountForSongs, "account-songs-an-hour" to accountSongsAnHour,
+        "picture-space" to pictureSpace, "copy-from-pc" to copyFromPc, "stay-connected" to stayConnected,
+        "look-for-updates" to lookForUpdates,
+    )
+
+    fun backup(): Map<String, String> = inBackup.mapNotNull { (name, c) -> c.chosen?.let { name to it } }.toMap()
+
+    /** Only where nothing was chosen on this phone yet. Returns how many that were. */
+    fun restore(saved: Map<String, Any?>): Int =
+        inBackup.count { (name, c) -> (saved[name] as? String)?.let(c::restore) == true }
 
     /** The Bluetooth address of a paired PC, by its device id. */
     fun addressOf(deviceId: String): String? = values["address-$deviceId"]

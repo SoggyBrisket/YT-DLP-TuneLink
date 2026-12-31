@@ -78,7 +78,7 @@ the phone.
 | Podcasts (PC) | Channels, with Look now and Add channel, then To watch, Watched and Older episodes, all newest first. With one channel chosen, a card says which of its videos are episodes, with Change: a podcast, a playlist, words in the title, or all. If TuneLink had to guess, a notice asks once. An episode has its picture with a line for the position, title, channel, length and day, its state, and one button: Play, Resume, Stop, Download, Try again, Sign in or Use my account |
 | An episode (PC) | The video with its controls, then title, Mark as watched and Keep for ever. The player bar is hidden here |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
-| Settings | Theme, YouTube account, Playback, Podcasts (looking without the window, short videos, quality, days, room), Devices (copy saved songs from the phone, on at first), Storage, About with app updates and licences |
+| Settings | Tabs under the title, each with a few cards: Playback (songs, even volume, sleep timer, lyrics), Podcasts (PC: looking without the window, short videos, quality, days, room), Account, Devices (copy saved songs from the phone, on at first), Storage (songs, pictures, save and restore a backup), Appearance (themes), About (app updates, licences). It opens at the tab that was open last. What asks for a sign-in leads to Account |
 | Now playing | Large cover, title, artist, Save for a song that isn't saved, where it plays from, what is up next or the lyrics |
 
 **Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
@@ -86,12 +86,16 @@ again only when the page is opened with a copy over a day old, or on Refresh, wh
 and mixes also have. Never at start, on a timer, or when the window comes back. If asking fails or the sign-in
 has ended, the saved copy stays and the message goes above it.
 
+**Sleep timer.** 15, 30, 45, 60 or 90 minutes, or the end of what plays. It pauses that device once, says so, and is
+off again. It isn't kept over a restart.
+
 **PC.** Sidebar (232 wide): Home, Search, Library, Podcasts with the number of episodes to watch; *From your account* YouTube Music, YouTube; *This app*
 Devices, Settings; *Plugins* those that are installed, each with a switch, then Get plugins with the number of
 updates; *Playlists*. A plugin's switch works without opening its page. That page has the same switch, the
 plugin's own controls and what there is to know about it. The Plugins page is only for finding, installing,
-updating and removing.
- On top: back, forward and the search box, on every page. At the bottom the
+updating and removing. The plugin pages and Settings use at most 880 of the width. There, texts and switches
+wrap, long buttons and choices end in …, and below 640 a plugin's buttons go under its text.
+On top: back, forward and the search box, on every page. At the bottom the
 player bar (88 high). The queue opens on the right (320 wide), or over the page when the window is narrower
 than 1080. The smallest window is 780 by 560.
 
@@ -141,7 +145,7 @@ lightest part needs: at most 38% lightness under the title and buttons, 22% unde
   comes, but pulled out headphones do. Cancel leaves only the saved song. Settings has a switch, on at first.
 - **Playing isn't downloading.** A song starts as soon as its first part is here, and the rest keeps coming.
   YouTube holds a song back until the ads before it could have been watched. The line above the player counts that down.
-  Going to a place that hasn't arrived waits for it. The last 15 songs stay on the device for a while, so
+  Going to a place that hasn't arrived waits for it. The last 15 songs, or as many as the person chose (5 to 100, on each device), stay on the device for a while, so
   playing or saving one again doesn't ask YouTube twice; the oldest goes first, and never one that plays, comes
   next or is being saved. They aren't in the library, don't sync, and paired devices don't see them. Home shows
   them under Recently played. Settings says how much room they take and can clear them.
@@ -197,8 +201,11 @@ lightest part needs: at most 38% lightness under the title and buttons, 22% unde
 - **Loading**: show the page at once, and each part when it arrives. What has arrived doesn't move or lose
   its selection. A part that fails says so and leaves the others.
 - **Empty and failed pages** say why in a sentence, and offer the one thing that helps.
-- **Pictures** come only over https from ytimg.com, ggpht.com and googleusercontent.com, because a paired
-  device can send any address. Never wait for them. A cover saved on the device is used first. The others take
+- **Pictures** come only over https from ytimg.com, ggpht.com and googleusercontent.com, on the phone also from music.youtube.com/image/ (radios), because a paired
+  device can send any address. Never wait for them. A cover saved on the device is used first. On the phone, songs show a small one until they are played or
+  downloaded; then the large one is fetched and kept, for a song that was only played as long as its copy. One that
+  can't be loaded is asked for again after 2, 10, 30 and then every 60 seconds while it is in sight; meanwhile a
+  song shows the still of its video, or a coloured stand-in. The others take
   1 GB on disk, or what the person chose in Settings, up to no limit; the oldest go first. The PC keeps 64 MB in memory.
 - **Lyrics** open with the lyrics button of the player. On the PC they share the place of the queue in Now
   playing; on the phone they take the place of the cover. With times, the line being sung is in Text and the
@@ -213,6 +220,7 @@ Each button has a name for screen readers, and its tooltip on the PC says the sa
 the keyboard; what has the focus has an Accent ring or bar. Follow the phone's font size and its setting
 for less motion.
 
-PC keys: Ctrl+F search · Alt+Left and Alt+Right back and forward · Ctrl+P play or pause · Ctrl+Left and
+PC keys: the keyboard's own keys for playing, through Windows and so also behind other apps, once TuneLink has
+played · Ctrl+F search · Alt+Left and Alt+Right back and forward · Ctrl+P play or pause · Ctrl+Left and
 Ctrl+Right previous and next · in an episode Space or K play or pause,
 Left and Right or J and L jump, F full screen, M sound, Esc back · in a list Enter plays, Del removes, Alt+Up and Alt+Down move.

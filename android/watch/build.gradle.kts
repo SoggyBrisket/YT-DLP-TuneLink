@@ -18,9 +18,9 @@ android {
         applicationId = "app.tunelink"
         minSdk = 30 // Wear OS 3, the first on a Pixel Watch
         targetSdk = 36
-        versionCode = 15 + (if (providers.gradleProperty("newer").isPresent) 1 else 0) // together with the phone's
-        versionName = "0.11.0"
-        // "newer" makes the app that the test of updates installs.
+        versionCode = 16 + (if (providers.gradleProperty("newer").isPresent) 1 else 0) // together with the phone's
+        versionName = if (providers.gradleProperty("newer").isPresent) "0.1.0" else "0.12.0"
+        // "newer" makes the app that the test of updates installs. Its name is old, so that it then finds an update itself.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -38,7 +38,10 @@ android {
     buildTypes {
         debug { applicationIdSuffix = ".test" }
         release {
-            isMinifyEnabled = false // what the tests saw is then what is installed
+            // Without what it never uses, the app is a fraction of the size, and so is every update. The tests need parts
+            // that this takes out, so run-on-watch.sh also tries the small app by itself.
+            isMinifyEnabled = !isForVirtualWatch
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -58,7 +61,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    packaging { resources.excludes += listOf("META-INF/*.kotlin_module", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
+    packaging {
+        dex.useLegacyPackaging = true // compressed: less to download
+        resources.excludes += listOf("META-INF/*.kotlin_module", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+    }
 }
 
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }

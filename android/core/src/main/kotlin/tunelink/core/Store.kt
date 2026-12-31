@@ -348,6 +348,52 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         )
     }
 
+    // --- backup files ----------------------------------------------------------------------
+
+    /** Everything in the library, for a [BackupFile]. Without the counting that belongs to sync. */
+    fun backup(): List<Any?> = query("SELECT $COLUMNS FROM records WHERE alive=1 ORDER BY kind, id", read = ::record)
+        .map { it.toJson() - listOf("writes", "seen", "changes") }
+
+    /**
+     * Brings back what [backup] had and the library lacks. Changes and removes nothing that is there. All of
+     * it or nothing: one bad record throws [InvalidRecord]. The rules: docs/data-model.md, "Backup files".
+     */
+    fun restore(records: List<Any?>): Restored {
+        val none = emptyMap<String, Any?>()
+        // An item needs its playlist and its song, so those go first.
+        val found = records.map { Record.parse(it.asObject()?.plus(mapOf("writes" to none, "seen" to none, "changes" to none))) }
+            .sortedBy { KINDS.indexOf(it.kind) }
+        return transaction {
+            var newest = get("hlc") as Long
+            val latest = maxOf(newest, clock() shl 16)
+            val back = KINDS.associateWith { HashSet<String>() }
+            val used = LinkedHashSet<Pair<String, String>>()
+            for (r in found) {
+                if (isAlive(r.kind, r.id)) continue
+                if (r.kind == Record.ITEM) {
+                    val of = listOf(
+                        Record.PLAYLIST to r.fields["playlist_id"] as String, Record.TRACK to r.fields["track_id"] as String,
+                    )
+                    if (!of.all { (kind, id) -> isAlive(kind, id) }) continue
+                    used += of
+                }
+                if (load(r.kind, r.id) != null) touch(r.kind, r.id)
+                else {
+                    // The old stamp, so that newer edits on other devices win.
+                    val hlc = minOf(r.hlc, latest)
+                    newest = maxOf(newest, hlc)
+                    val change = mapOf(nextChange())
+                    save(r.copy(hlc = hlc, writes = change, changes = change))
+                }
+                back.getValue(r.kind) += r.id
+            }
+            for ((kind, id) in used) if (id !in back.getValue(kind)) touch(kind, id)
+            set("hlc", newest)
+            val (tracks, playlists, items, votes) = KINDS.map { back.getValue(it).size }
+            Restored(tracks, playlists, items, votes)
+        }
+    }
+
     // --- this device only: audio files and paired devices ----------------------------------
 
     fun setFile(f: AudioFile) = transaction {
@@ -385,6 +431,23 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         query("SELECT * FROM covers WHERE sha256=? LIMIT 1", sha256, read = ::coverFile).firstOrNull()
 
     internal fun covers(): List<CoverFile> = query("SELECT * FROM covers", read = ::coverFile)
+
+    /**
+     * Forgets the covers of songs that never were in the library, have no audio here and aren't in [keep].
+     * They can be looked for again.
+     */
+    internal fun dropCovers(keep: Set<String>) = transaction {
+        val loose = db.query(
+            "SELECT track_id FROM covers WHERE track_id LIKE 'yt:%'" +
+                " AND track_id NOT IN (SELECT id FROM records WHERE kind='track')" +
+                " AND track_id NOT IN (SELECT track_id FROM files)",
+        ) { it.string(0) }.filter { it !in keep }
+        for (id in loose) {
+            db.execute("DELETE FROM covers WHERE track_id=?", id)
+            db.execute("DELETE FROM looked WHERE track_id=? AND what='cover'", id)
+        }
+        loose.isNotEmpty()
+    }
 
     private fun coverFile(r: Database.Row) =
         CoverFile(r.string(0), r.string(1), r.long(2), r.string(3), r.string(4))
@@ -547,6 +610,7 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     private companion object {
         const val SCHEMA_VERSION = 1L
         const val COLUMNS = "kind,id,fields,hlc,hlc_actor,writes,seen,changes"
+        val KINDS = listOf(Record.TRACK, Record.PLAYLIST, Record.ITEM, Record.VOTE)
         val SPACES = Regex("[\\s\\p{Z}\\u001c-\\u001f\\u0085]+")
 
         // Android 8 has SQLite 3.18, so no generated columns, JSON functions or upserts.

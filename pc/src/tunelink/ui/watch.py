@@ -293,6 +293,7 @@ class WatchPage(QWidget):
             self._save(self.player.duration())
             self._desk.engine.set_position(self.episode.id, 0)  # Play begins it again
             self.video.setFullScreen(False)
+            self.app.sleep.ended()
 
     def _failed(self, _, text: str) -> None:
         self.app.say(f"This episode can't be played: {text}")

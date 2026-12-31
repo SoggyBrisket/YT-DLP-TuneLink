@@ -9,12 +9,14 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.use
+import com.sun.net.httpserver.HttpServer
 import java.awt.Color
 import java.awt.GradientPaint
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -24,6 +26,8 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -33,7 +37,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import tunelink.KeyValues
 import tunelink.PythonPeer
+import tunelink.Settings
 import tunelink.core.Lyrics
 import tunelink.link.ByteStream
 import tunelink.link.PairingCode
@@ -44,6 +50,11 @@ import tunelink.ui.watch.MORE
 import tunelink.ui.watch.PAGES
 import tunelink.ui.watch.PLAYER
 import tunelink.ui.watch.WatchRoot
+import tunelink.update.Installer
+import tunelink.update.Releases
+import tunelink.update.Step
+import tunelink.update.Updates
+import tunelink.update.WATCH_APP
 import tunelink.watch.Act
 import tunelink.watch.Cover
 import tunelink.watch.Line
@@ -54,6 +65,9 @@ import tunelink.watch.Paths
 import tunelink.watch.Player
 import tunelink.watch.Press
 import tunelink.watch.Reach
+import tunelink.watch.SelfUpdate
+import tunelink.watch.UpdateAsk
+import tunelink.watch.WatchVersion
 import tunelink.watch.Remote
 import tunelink.watch.WatchDesk
 import tunelink.watch.WatchView
@@ -66,10 +80,12 @@ class WatchTest {
     private lateinit var stage: Stage
     private lateinit var desk: WatchDesk
     private lateinit var remote: Remote
+    private lateinit var toPhone: Line
     private val said = CopyOnWriteArrayList<String>()
     @Volatile private var isNear = true
     @Volatile private var cover: ByteArray? = null
     @Volatile private var phoneAnswers = true
+    @Volatile private var onWatch: SelfUpdate? = null
 
     /** The PC's real link code in a process of its own, once a test pairs with it. */
     private var pc: PythonPeer? = null
@@ -95,7 +111,10 @@ class WatchTest {
             override suspend fun nodes() = if (isNear) listOf(Node("watch", "Pixel Watch 5")) else emptyList()
             override suspend fun send(node: String, path: String, data: ByteArray): Boolean {
                 said += path
-                if (isNear) remote.heard("phone", path, data)
+                if (isNear && path == Paths.UPDATE) {
+                    val ask = UpdateAsk.from(data)!!
+                    stage.scope.launch { onWatch?.run { if (ask.isGo) run() else tell("phone") } }
+                } else if (isNear) remote.heard("phone", path, data)
                 return isNear
             }
         }
@@ -108,6 +127,7 @@ class WatchTest {
         }
         desk = WatchDesk(stage.app, toWatch, loudness, { cover }, main) { System.nanoTime() / 1_000_000 + later }
         remote = Remote(stage.scope, toPhone)
+        this.toPhone = toPhone
     }
 
     @AfterEach fun tearDown() {
@@ -252,7 +272,7 @@ class WatchTest {
 
     @Test fun `the phone says what it knows of the watch`() = runBlocking {
         suspend fun state() = desk.look()!!.single().state
-        assertEquals(WatchView("Pixel Watch 5", WatchView.State.SILENT), desk.look()!!.single())
+        assertEquals(WatchView("watch", "Pixel Watch 5", WatchView.State.SILENT), desk.look()!!.single())
         play()
         assertEquals(WatchView.State.OPEN, state())
         remote.close()
@@ -260,6 +280,82 @@ class WatchTest {
         while (state() != WatchView.State.CLOSED) check(System.nanoTime() < end)
         isNear = false
         assertEquals(emptyList<WatchView>(), desk.look())
+    }
+
+    /** GitHub with one release of the watch app, on this computer. */
+    private fun watchUpdates(app: ByteArray, installer: Installer): Pair<HttpServer, Updates> {
+        val list = """[{"tag_name": "v9.0.0", "draft": false, "prerelease": false, "assets": [
+            {"name": "TuneLink-watch-9.0.0.apk", "state": "uploaded", "size": ${app.size}}]}]"""
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                val body = if (exchange.requestURI.path == "/list") list.toByteArray() else app
+                exchange.sendResponseHeaders(200, body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+        val address = "http://127.0.0.1:${server.address.port}"
+        val releases = Releases("$address/list", address, WATCH_APP)
+        val settings = Settings(object : KeyValues {
+            val values = java.util.concurrent.ConcurrentHashMap<String, String>()
+            override fun get(key: String) = values[key]
+            override fun set(key: String, value: String?) { if (value == null) values.remove(key) else values[key] = value }
+        })
+        return server to Updates(stage.scope, settings, "0.5.0", releases, installer, folder.resolve("watch").toFile())
+    }
+
+    @Test fun `the phone has the watch update itself, and hears how far it is`() = runBlocking {
+        val installed = CopyOnWriteArrayList<ByteArray>()
+        val installer = object : Installer {
+            override var isAllowed = false
+            override fun askToAllow() = Unit
+            override fun install(file: File, onEnd: (String?) -> Unit) { installed += file.readBytes() }
+        }
+        val app = ByteArray(300_000) { it.toByte() }
+        val (server, updates) = watchUpdates(app, installer)
+        suspend fun version() = desk.look()!!.single().version
+        suspend fun waitForVersion(what: String, condition: (WatchVersion?) -> Boolean) {
+            val end = System.nanoTime() + 10_000_000_000
+            while (!condition(version())) {
+                check(System.nanoTime() < end) { "waited for $what: ${version()}" }
+                delay(20)
+            }
+        }
+        try {
+            assertNull(version()) // an older watch app says nothing
+            delay(200)
+            assertNull(version())
+            later += 61_000
+            onWatch = SelfUpdate(toPhone, "0.5.0") { updates }
+            waitForVersion("the version") { it == WatchVersion("0.5.0") }
+            assertEquals(WatchView.State.CLOSED, desk.look()!!.single().state)
+
+            desk.update("watch")
+            assertEquals(Step.CHECKING, version()!!.step) // at once
+            waitForVersion("the reason") { it!!.step == Step.NONE && it.problem == Updates.NOT_ALLOWED && it.newer == "9.0.0" }
+            assertTrue(installed.isEmpty())
+
+            installer.isAllowed = true
+            desk.update("watch")
+            waitForVersion("the installing") { it!!.step == Step.INSTALLING && it.total == app.size.toLong() }
+            assertTrue(app.contentEquals(installed.single()))
+
+            onWatch = SelfUpdate(toPhone, "9.0.0") { null } // what Android starts after it
+            onWatch!!.tell()
+            assertEquals(WatchVersion("9.0.0"), version())
+
+            isNear = false
+            desk.update("watch")
+            delay(200)
+            isNear = true
+            waitForVersion("the problem") { it!!.problem != null && it.step == Step.NONE }
+            onWatch = null
+            desk.update("watch")
+            later += 121_000
+            assertNull(version()) // a watch that went silent in the middle
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test fun `survives nonsense`() {

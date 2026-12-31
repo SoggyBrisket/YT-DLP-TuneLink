@@ -29,6 +29,9 @@ class Nav {
     private val pages = mutableStateListOf<Route>(Route.Home)
     var isPlayerOpen by mutableStateOf(false)
 
+    /** Kept while the app runs, also when a page is opened from there. Set it before opening Route.Settings to lead to one. */
+    var settingsTab by mutableStateOf(SettingsTab.PLAYBACK)
+
     /** Kept while the person looks at a result and comes back. */
     val search = SearchState()
 

@@ -26,6 +26,7 @@ class PackageUpdater(
     private val show: (Intent) -> Unit,
 ) : Installer {
     private val waiting = AtomicReference<(String?) -> Unit>()
+    @Volatile private var isAsking = false
 
     override val isAllowed: Boolean get() = context.packageManager.canRequestPackageInstalls()
 
@@ -41,7 +42,9 @@ class PackageUpdater(
         params.setSize(file.length())
         prepare(params)
         try {
-            for (old in installer.mySessions) installer.abandonSession(old.sessionId)
+            // Not "old.sessionId": Kotlin would read the field, which real devices don't give to apps, and the app crashes.
+            @Suppress("UsePropertyAccessSyntax")
+            for (old in installer.mySessions) installer.abandonSession(old.getSessionId())
             val id = installer.createSession(params)
             installer.openSession(id).use { session ->
                 session.openWrite("TuneLink.apk", 0, file.length()).use { out ->
@@ -61,8 +64,10 @@ class PackageUpdater(
     fun answered(intent: Intent, question: Intent?) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            isAsking = question != null
             if (question != null) return show(question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
+        isAsking = false
         waiting.getAndSet(null)?.invoke(
             when (status) {
                 PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> null
@@ -71,5 +76,20 @@ class PackageUpdater(
                 else -> "Android refused the update. Your app and your library are unchanged."
             },
         )
+    }
+
+    /**
+     * Call it when the app has been in sight for [UNANSWERED], with nothing over it. Android says nothing if its
+     * question ended up behind the app, which would wait for ever. It doesn't stop an install that still runs.
+     */
+    fun giveUpAsking() {
+        if (!isAsking) return
+        isAsking = false
+        waiting.getAndSet(null)?.invoke(null)
+    }
+
+    companion object {
+        /** Milliseconds, longer than Android needs to begin after a yes. */
+        const val UNANSWERED = 8_000L
     }
 }

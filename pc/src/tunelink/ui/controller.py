@@ -14,6 +14,7 @@ from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
 from tunelink.media.fetch import Resting, checked_most, most_to_keep
 from tunelink.media.pages import Card, Catalog
+from tunelink.media.played import checked_keep
 from tunelink.media.podcasts import Podcasts
 from tunelink.media.service import MediaFolder, MediaService, Source
 
@@ -23,6 +24,7 @@ from .incoming import Imports
 from .player import Origin, Player
 from .plugin_desk import PluginDesk
 from .podcast_desk import PodcastDesk
+from .sleep import SleepTimer
 from .tasks import Tasks
 
 MAX_RECENT = 24
@@ -37,13 +39,14 @@ class Route:
     # home, search, library, playlist, card, mine, songs-of, account, devices, settings, playing,
     # podcasts, plugins, plugin or watch
     page: str
-    value: Any = None  # the query, an id, Card or Source; for playing "lyrics" or None
+    value: Any = None  # the query, an id, Card or Source; for playing "lyrics" or None,
+    # for settings the name of a tab or None
 
     @property
     def key(self) -> str:
         value = self.value
-        if self.page in ("playing", "watch"):
-            value = None  # one page, whichever of its sides or episodes is asked for
+        if self.page in ("playing", "watch", "settings"):
+            value = None  # one page, whichever of its sides, episodes or tabs is asked for
         elif isinstance(value, Card):
             value = f"{value.source.name}:{value.id}"
         elif isinstance(value, Source):
@@ -101,6 +104,7 @@ class Controller(QObject):
         self.downloads = Downloads(store, media, service, Tasks(self))
         self.imports = Imports(self, window)
         self.played = service.played
+        self.played.keep = checked_keep(store.setting("played_songs"))
         self.played.on_change = self.played_changed.emit  # comes from another thread
         self.played_changed.connect(self._play_what_came)
         self._to_fetch: Track | None = None
@@ -112,10 +116,12 @@ class Controller(QObject):
         self.player = Player(store, media, manager, self.played, self)
         self.player.fetches = store.setting("fetch") is not False
         self.player.fills = store.setting("fill_waits") is not False
+        self.player.set_evens(store.setting("even_volume") is not False)
         self.player.set_volume((store.setting("volume") or 80) / 100)
         self.player.wanted.connect(self._fetch)
         self.player.said.connect(self.say)
         self.player.changed.connect(self._note_recent)
+        self.sleep = SleepTimer(self.player, self.say, self)
         podcasts.songs_first = lambda: self.downloads.is_asking
         self.podcasts = PodcastDesk(podcasts, self)
         self.plugins = PluginDesk(self, media.root.parent / "plugins")
@@ -217,13 +223,13 @@ class Controller(QObject):
     def _downloads_ended(self) -> None:
         batch = self.downloads.batch
         if batch.sign_in:
-            self.offered.emit(str(batch), "Sign in", lambda: self.open("settings"))
+            self.offered.emit(str(batch), "Sign in", lambda: self.open("settings", "account"))
 
     def _gone(self, track: Track, e: Exception | None) -> None:
         self.player.gone(track, str(e) if e else None, getattr(e, "refused", False))
         if getattr(e, "sign_in", False):
             text = f"Couldn't get “{track.title}”: {e}"
-            self.offered.emit(text, "Sign in", lambda: self.open("settings"))
+            self.offered.emit(text, "Sign in", lambda: self.open("settings", "account"))
 
     def held_for(self, track: Track) -> float:
         """Seconds until YouTube starts to give a song that is on its way."""

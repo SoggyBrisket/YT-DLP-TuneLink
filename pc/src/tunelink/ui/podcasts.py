@@ -669,7 +669,7 @@ class PodcastsPage(ScrollPage):
         if engine.is_full:
             seen = [e for e in episodes if list_of(e) == WATCHED and not e.keep]
             text = "The room for episodes is used up. Nothing was deleted, and new ones wait."
-            buttons = [Button("Change the room", lambda: self.app.open("settings"))]
+            buttons = [Button("Change the room", lambda: self.app.open("settings", "podcasts"))]
             if seen:
                 many = f"Delete {len(seen)} watched"
                 buttons.insert(0, Button(many, lambda: self.desk.delete(seen), "primary"))

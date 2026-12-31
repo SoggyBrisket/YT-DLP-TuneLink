@@ -1,7 +1,7 @@
 """Songs that are played without being saved.
 
 A song plays while it is still arriving. Its copy stays here for a while, so that hearing it again
-or saving it doesn't ask YouTube a second time. The last `KEEP` are kept, also after a restart. They
+or saving it doesn't ask YouTube a second time. The last ones are kept, also after a restart. They
 are not in the library, no paired device sees them, and nothing here touches the saved songs.
 
 At most one song is fetched at a time for playing. One that nobody waits for any more is stopped.
@@ -25,13 +25,22 @@ from .ytdlp import Cancelled, Progress, Waits
 
 log = logging.getLogger(__name__)
 
-KEEP = 15
+KEEP = 15  # unless the person chose another number
+KEEP_CHOICE = (5, 100)  # in steps of KEEP_STEP. The same as in PlayedSongs.kt
+KEEP_STEP = 5
 START_BYTES = 192 * 1024  # about 12 seconds of music. With as much, it starts to play
 _LOOK_SECONDS = 0.1  # how often to look whether the file has grown
 
 # track, an empty folder, progress, cancel, waits. Writes "audio.<type>" there from its start to its
 # end, and tells its full size only if that is certain.
 Fetch = Callable[[Track, Path, Progress, threading.Event, Waits], Path]
+
+
+def checked_keep(value: object) -> int:
+    """A number that can be chosen, whatever was stored."""
+    if type(value) is not int:
+        return KEEP
+    return min(max(value, KEEP_CHOICE[0]), KEEP_CHOICE[1])
 
 
 class Copy:
@@ -141,6 +150,7 @@ class PlayedSongs:
         # track id, on any thread.
         self.on_change: Callable[[str], None] = lambda track_id: None
         self._root, self._fetch = root, fetch
+        self._keep = KEEP
         self._lock = threading.RLock()
         self._turn = threading.Condition(self._lock)
         self._copies: dict[str, Copy] = {}  # the one played last at the end
@@ -221,6 +231,17 @@ class PlayedSongs:
     def bytes(self) -> int:
         with self._lock:
             return sum(c.size or 0 for c in self._copies.values() if c.done)
+
+    @property
+    def keep(self) -> int:
+        """How many stay."""
+        return self._keep
+
+    @keep.setter
+    def keep(self, songs: int) -> None:
+        with self._lock:
+            self._keep = songs
+            self._trim()
 
     def clear(self) -> None:
         """All but what plays now and next."""
@@ -307,7 +328,8 @@ class PlayedSongs:
 
     # --- what stays -----------------------------------------------------------------
 
-    def _trim(self, keep: int = KEEP) -> None:
+    def _trim(self, keep: int | None = None) -> None:
+        keep = self._keep if keep is None else keep
         here = [id for id, c in self._copies.items() if c.done]
         free = [id for id in here if id not in self._wanted and not self._copies[id].savers]
         for id in free[: max(0, len(here) - keep)]:

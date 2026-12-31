@@ -36,6 +36,8 @@ import tunelink.media.MediaFailed
 import tunelink.media.Refused
 import tunelink.play.PlayedSongs
 import tunelink.media.SignInExpired
+import tunelink.media.largePicture
+import tunelink.media.picture
 import tunelink.media.safePicture
 import tunelink.media.Source
 
@@ -72,10 +74,30 @@ class MediaTest {
     }
 
     @Test fun `pictures only come from YouTube`() {
-        for (good in listOf("https://i.ytimg.com/vi/x.jpg", "https://lh3.googleusercontent.com/a")) assertEquals(good, safePicture(good))
-        for (bad in listOf("http://i.ytimg.com/x", "https://ytimg.com.evil.com/x", "https://evil.com/ytimg.com/", "https://a@evil.com/")) {
+        for (good in listOf("https://i.ytimg.com/vi/x.jpg", "https://lh3.googleusercontent.com/a", "https://music.youtube.com/image/radioart?r=x")) assertEquals(good, safePicture(good))
+        for (bad in listOf("http://i.ytimg.com/x", "https://ytimg.com.evil.com/x", "https://evil.com/ytimg.com/", "https://a@evil.com/", "https://music.youtube.com/logout")) {
             assertNull(safePicture(bad))
         }
+    }
+
+    @Test fun `pictures are small until the song is played`() {
+        val id = "abcdefghijk"
+        val still = "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+        val cover = "https://lh3.googleusercontent.com/a_b-c"
+        for ((given, small, large) in listOf(
+            Triple(null, still, still),
+            Triple("https://evil.com/x", still, still),
+            Triple("https://i.ytimg.com/vi/$id/hq720.jpg?sqp=x&rs=y", still, "https://i.ytimg.com/vi/$id/hq720.jpg?sqp=x&rs=y"),
+            Triple("$cover=w544-h544-l90-rj", "$cover=w226-h226-l90-rj", "$cover=w544-h544-l90-rj"),
+            Triple("$cover=w120-h120-l90-rj", "$cover=w120-h120-l90-rj", "$cover=w544-h544-l90-rj"),
+            Triple("https://i.ytimg.com/pl_c/x/y.jpg", "https://i.ytimg.com/pl_c/x/y.jpg", "https://i.ytimg.com/pl_c/x/y.jpg"),
+        )) {
+            val track = Track("yt:$id", "A song", thumbnailUrl = given)
+            assertEquals(small to large, track.picture to track.largePicture)
+        }
+        fun card(url: String) = Card(Kind.PLAYLIST, "x", "A list", thumbnailUrl = url).picture
+        assertEquals("$cover=w320-h320-l90-rj", card("$cover=w544-h544-l90-rj"))
+        assertEquals("$cover=s320", card("$cover=s1200"))
     }
 
     @Test fun `answers find their questions`() = runBlocking {

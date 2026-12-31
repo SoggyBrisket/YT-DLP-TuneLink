@@ -1,6 +1,8 @@
 package tunelink.ui
 
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -15,9 +17,13 @@ import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -35,6 +41,18 @@ import tunelink.play.Coming
 import tunelink.play.Meanwhile
 import tunelink.play.Place
 import tunelink.play.Repeat
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import tunelink.play.Sleep
+import tunelink.play.SleepTimer
+import tunelink.update.Step
+import tunelink.update.Updates
+import tunelink.watch.Line
+import tunelink.watch.Loudness
+import tunelink.watch.Node
+import tunelink.watch.Paths
+import tunelink.watch.WatchDesk
+import tunelink.watch.WatchVersion
 
 /** Draws every page as on the folded and the unfolded phone. The pictures are in build/pictures. */
 class ScreensTest {
@@ -98,6 +116,31 @@ class ScreensTest {
         for ((name, route) in mapOf("home" to Route.Home, "search" to Route.Search, "library" to Route.Library, "devices" to Route.Devices)) {
             nav.open(route)
             settle("$shape-empty-$name")
+        }
+    }
+
+    @Test fun `the watch's update on the devices page`() {
+        val line = object : Line {
+            override suspend fun nodes() = listOf(Node("watch", "Pixel Watch 5"))
+            override suspend fun send(node: String, path: String, data: ByteArray) = true
+        }
+        val loudness = object : Loudness {
+            override var volume = 1
+            override val loudest = 1
+        }
+        val desk = WatchDesk(stage.app, line, loudness, { null }, Dispatchers.Default)
+        stage.app.watch = desk
+        nav.open(Route.Devices)
+        both { shape ->
+            for ((name, version) in listOf(
+                "newer" to WatchVersion("0.5.0", "9.0.0"),
+                "downloading" to WatchVersion("0.5.0", "9.0.0", Step.DOWNLOADING, 1_500_000, 3_000_000),
+                "refused" to WatchVersion("0.5.0", "9.0.0", problem = Updates.NOT_ALLOWED),
+            )) {
+                desk.heard("watch", Paths.VERSION, version.toBytes())
+                Thread.sleep(2_200) // the page looks every two seconds
+                settle("$shape-watch-$name")
+            }
         }
     }
 
@@ -168,6 +211,11 @@ class ScreensTest {
                 nav.open(route)
                 settle("$shape-$name")
             }
+            nav.open(Route.Settings)
+            for (tab in SettingsTab.entries) {
+                nav.settingsTab = tab
+                settle("$shape-settings-${tab.name.lowercase()}")
+            }
             nav.search.words = "offline"
             nav.search.search(stage.app)
             nav.open(Route.Search)
@@ -199,6 +247,28 @@ class ScreensTest {
             assertTrue(stage.app.isUnsaved(songs[1].id))
             assertTrue(!stage.app.isUnsaved(songs[0].id))
         }
+    }
+
+    @Test fun `the large picture of a played song goes with its copy`() {
+        stage.addSongs(folder.toFile())
+        val app = stage.app
+        val played = (1..6).map { SONGS[0].copy(id = "yt:unsaved%04d".format(it)) }
+        fun until(what: () -> Boolean) = runBlocking { withTimeout(5000) { while (!what()) delay(5) } }
+        for (song in played) {
+            app.played.open(app.played.get(song)).close()
+            until { app.played.isHere(song.id) }
+            stage.audio.covers.adopt(song.id, byteArrayOf(-1, -40, -1, -64, 0, 17, 8, 0, 64, 0, 64))
+        }
+        stage.audio.covers.adopt(SONGS[0].id, byteArrayOf(-1, -40, -1, -64, 0, 17, 8, 0, 64, 0, 64))
+        runBlocking { app.extras.refresh() }
+        assertEquals(7, app.extras.pictures.value.size)
+        app.played.only(emptySet())
+        app.keepPlayed(5)
+        until { app.extras.pictures.value.size == 6 }
+        assertTrue(played[0].id !in app.extras.pictures.value)
+        app.played.clear()
+        until { app.extras.pictures.value.keys == setOf(SONGS[0].id) }
+        assertEquals(5, app.settings.playedSongs.state.value)
     }
 
     @Test fun `the songs to download can be looked through first`() {
@@ -256,6 +326,28 @@ class ScreensTest {
         assertTrue(stage.platform.pictures.any { it.startsWith("file:///") && it.endsWith(".jpg") })
     }
 
+    @Test fun `a picture that doesn't load is replaced, and tried again later`() {
+        val cover = "https://lh3.googleusercontent.com/x=w120-h120"
+        val still = "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"
+        stage.platform.broken[cover] = 0
+        stage.platform.broken[still] = 0
+        val scene = ImageComposeScene(100, 100, Density(1f), screenThread) {
+            CompositionLocalProvider(LocalPlatform provides stage.platform) { Picture(cover, "yt:abcdefghijk", Modifier) }
+        }
+        try {
+            scene.settle()
+            assertEquals(mapOf(cover to 1, still to 1), stage.platform.broken.toMap()) // both, and then it rests
+            stage.platform.broken.remove(cover) // the internet is back
+            val end = System.nanoTime() + 5_000_000_000
+            while (cover !in stage.platform.pictures && System.nanoTime() < end) scene.settle()
+            assertTrue(cover in stage.platform.pictures)
+            assertEquals(1, stage.platform.broken[still])
+        } finally {
+            scene.close()
+        }
+        assertEquals(listOf(2_000L, 10_000L, 30_000L, 60_000L, 60_000L), (1..5).map(::pauseAfter))
+    }
+
     @Test fun `a song that is on its way`() = both { shape ->
         stage.player.play(SONGS, 0, Place.LIBRARY)
         settle()
@@ -297,6 +389,7 @@ class ScreensTest {
             assertEquals(if (isOn) most else 0, stage.app.settings.accountLimit)
             ImageComposeScene(411 * 2, 2400 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
                 try {
+                    nav.settingsTab = SettingsTab.ACCOUNT
                     nav.open(Route.Settings)
                     settle("folded-settings-account-$most-$isOn")
                 } finally {
@@ -306,11 +399,51 @@ class ScreensTest {
         }
     }
 
-    @Test fun `the whole settings page, and an update`() {
-        ImageComposeScene(411 * 2, 2000 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
+    @Test fun `the sleep timer in settings`() {
+        stage.player.play(SONGS, 0, Place.LIBRARY)
+        val sleep = stage.app.sleep
+        ImageComposeScene(411 * 2, 1300 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
+            nav.open(Route.Settings)
+            sleep.after(30)
+            settle("folded-settings-sleep")
+            close()
+        }
+        assertTrue((sleep.state.value as Sleep.After).until > System.currentTimeMillis() + 29 * 60_000)
+        sleep.atSongEnd()
+        sleep.off()
+        assertEquals(null, stage.player.atEnd)
+        sleep.atSongEnd()
+        stage.player.atEnd!!()
+        assertEquals(Sleep.Off, sleep.state.value)
+        assertTrue("sleep timer" in stage.app.note.value!!.text)
+    }
+
+    @Test fun `the time of the sleep timer is up`() {
+        val clock = AtomicLong()
+        val said = CopyOnWriteArrayList<String>()
+        val timer = SleepTimer(CoroutineScope(Dispatchers.Default), stage.player, clock::get, lookEveryMillis = 5) { said += it }
+        fun upAt(time: Long) {
+            stage.player.play(SONGS, 0, Place.LIBRARY)
+            clock.set(0)
+            timer.after(15)
+            clock.set(14 * 60_000)
+            Thread.sleep(50)
+            assertTrue(stage.player.state.value.isPlaying && timer.state.value == Sleep.After(15, 15 * 60_000))
+            clock.set(time)
+            while (timer.state.value != Sleep.Off) Thread.sleep(5)
+        }
+        upAt(15 * 60_000)
+        assertTrue(!stage.player.state.value.isPlaying && said.size == 1)
+        upAt(9 * 3_600_000) // the phone slept in between: the music of the next morning goes on
+        assertTrue(stage.player.state.value.isPlaying && said.size == 1)
+    }
+
+    @Test fun `settings about the app, and an update`() {
+        ImageComposeScene(411 * 2, 1000 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
             try {
+                nav.settingsTab = SettingsTab.ABOUT
                 nav.open(Route.Settings)
-                settle("folded-settings-whole")
+                settle()
                 stage.app.updates!!.install() // Android wants the person's permission first
                 settle("folded-settings-update-not-allowed")
             } finally {
@@ -320,6 +453,50 @@ class ScreensTest {
         val updates = stage.app.updates!!
         updates.later()
         assertEquals("0.2.0", stage.app.settings.updateLater.state.value)
+    }
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val end = System.nanoTime() + 5_000_000_000
+        while (!condition()) {
+            assertTrue(System.nanoTime() < end, "timed out: $what")
+            Thread.sleep(5)
+        }
+    }
+
+    @Test fun `a backup is saved, asked about and brought back`() {
+        stage.addSongs(folder.toFile())
+        val app = stage.app
+        val file = folder.resolve("a.json").toFile()
+        fun note(begin: String) = waitFor(begin) { app.note.value?.text?.startsWith(begin) == true }
+        app.backups.save { file.outputStream() }
+        note("Saved a backup with 7 songs and 2 playlists")
+        assertEquals(setOf("theme", "look-for-updates"), app.settings.backup().keys) // both were set by Stage
+        app.remove(SONGS[1])
+        waitFor("the removal") { app.library.view.value.tracks.size == 6 }
+        app.settings.theme.set("plum")
+        ImageComposeScene(411 * 2, 2200 * 2, Density(2f), screenThread) { Root(app, stage.platform, nav) }.run {
+            try {
+                nav.open(Route.Settings)
+                nav.settingsTab = SettingsTab.STORAGE
+                app.backups.look { file.inputStream() }
+                waitFor("the question") { app.backups.question.value != null }
+                settle("folded-settings-restore")
+            } finally {
+                close()
+            }
+        }
+        app.backups.answer(false)
+        assertEquals(6, app.library.view.value.tracks.size)
+        app.backups.look { file.inputStream() }
+        waitFor("the question") { app.backups.question.value != null }
+        app.backups.answer(true)
+        note("Brought back 1 song")
+        assertEquals(7, app.library.view.value.tracks.size)
+        assertEquals("plum", app.settings.theme.state.value)
+        app.backups.look { "holiday photo".byteInputStream() }
+        note("That file isn't a TuneLink backup")
+        app.backups.save { throw java.io.FileNotFoundException() }
+        note("The backup couldn't be saved.")
     }
 
     @Test fun `every theme`() {

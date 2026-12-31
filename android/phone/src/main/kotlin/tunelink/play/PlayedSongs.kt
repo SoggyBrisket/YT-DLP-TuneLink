@@ -34,7 +34,7 @@ import tunelink.media.asObject
  * Songs that are played without being saved. The PC's twin is media/played.py.
  *
  * A song plays while it is still arriving. Its copy stays here for a while, so that hearing it again or
- * saving it doesn't ask YouTube a second time. The last [KEEP] are kept, also after a restart. They are
+ * saving it doesn't ask YouTube a second time. The last ones are kept, also after a restart. They are
  * not in the library, and the PC doesn't see them.
  *
  * At most one song is fetched at a time for playing. One that nobody waits for any more is stopped.
@@ -44,6 +44,8 @@ class PlayedSongs(
     private val root: File,
     /** While someone skips on faster than this, nothing is fetched. */
     private val settleMillis: Long = 800,
+    /** How many stay. After it has become less, call [trim]. */
+    private val keep: () -> Int = { KEEP },
     /**
      * Writes one file into the empty folder, from its start to its end, and returns it. Tells its full size
      * only if that is certain.
@@ -190,7 +192,7 @@ class PlayedSongs(
             synchronized(lock) {
                 copy.savers--
                 only(wanted, first)
-                trim()
+                dropAllBut(keep())
             }
         }
     }
@@ -200,8 +202,11 @@ class PlayedSongs(
         copies.values.filter { it.isDone }.let { here -> here.size to here.sumOf { it.size ?: 0 } }
     }
 
+    /** Drops the oldest of those that are too many. */
+    fun trim() = synchronized(lock) { dropAllBut(keep()) }
+
     /** All but what plays now and next. */
-    fun clear() = synchronized(lock) { trim(keep = 0) }
+    fun clear() = synchronized(lock) { dropAllBut(0) }
 
     // --- fetching ------------------------------------------------------------------------------
 
@@ -234,7 +239,7 @@ class PlayedSongs(
                     size = file.length()
                     isDone = true
                 }
-                trim()
+                dropAllBut(keep())
             }
         } catch (e: Exception) {
             withContext(NonCancellable) {
@@ -263,8 +268,8 @@ class PlayedSongs(
 
     // --- what stays ----------------------------------------------------------------------------
 
-    /** With [lock]. */
-    private fun trim(keep: Int = KEEP) {
+    /** With [lock]. The one played longest ago goes first, and never one that plays, comes next or is being saved. */
+    private fun dropAllBut(keep: Int) {
         val here = copies.values.filter { it.isDone }
         here.filter { it.track.id !in wanted && it.savers == 0 }.take(maxOf(0, here.size - keep)).forEach {
             copies -= it.track.id
@@ -342,7 +347,13 @@ class PlayedSongs(
     }
 
     companion object {
-        const val KEEP = 15
+        const val KEEP = 15 // unless the person chose another number
+
+        /** What can be chosen, in steps of [KEEP_STEP]. The same as in media/played.py. */
+        val KEEP_CHOICE = 5..100
+        const val KEEP_STEP = 5
+
+        fun checked(keep: Int?) = keep?.coerceIn(KEEP_CHOICE) ?: KEEP
 
         /** So many bytes sound for some 10 seconds, and arrive faster than that. */
         const val START = 192 * 1024L

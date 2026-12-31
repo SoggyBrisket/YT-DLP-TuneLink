@@ -101,7 +101,8 @@ $work = {
             $s.Text = 'Getting the newest TuneLink for the watch...'
             $releases = Invoke-RestMethod -UseBasicParsing 'https://api.github.com/repos/SoggyBrisket/YT-DLP-TuneLink/releases?per_page=30' -Headers @{ 'User-Agent' = 'TuneLink' }
             $file = $releases | Where-Object { -not $_.draft -and -not $_.prerelease } | ForEach-Object { $_.assets } |
-                Where-Object { $_.name -match '^TuneLink-watch-[0-9.]+\.apk$' } | Select-Object -First 1
+                Where-Object { $_.name -match '^TuneLink-watch-[0-9]+(\.[0-9]+){1,3}\.apk$' } |
+                Sort-Object { [version]($_.name -replace '^TuneLink-watch-|\.apk$') } | Select-Object -Last 1
             if (-not $file) { throw 'There is no watch app on GitHub yet.' }
             $apk = Join-Path $s.Work $file.name
             Get-File $file.browser_download_url $apk

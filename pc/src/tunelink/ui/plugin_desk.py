@@ -43,11 +43,15 @@ class PluginDesk(QObject):
         self._started: dict[str, float] = {}
         self._open: set[tuple[str, str]] = set()  # who asked whom, and has no answer yet
         self._hears: set[str] = set()  # those that get the music's sound
+        self._told: dict[str, dict[str, Any]] = {}  # what each knows of the song that plays
         self.featured: Featured | None = None
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
         self.note = ""
         app.player.sound.connect(self._give_sound)
         self.pause_wanted.connect(app.player.pause)
+        app.player.changed.connect(self._tell_song)
+        app.extras_changed.connect(self._tell_song)
+        app.library_changed.connect(self._tell_song)  # a paired device may have brought lyrics
 
     # --- state ----------------------------------------------------------------------
 
@@ -226,9 +230,9 @@ class PluginDesk(QObject):
 
     def _run(self, id: str) -> None:
         settings = self._app.store.setting(f"plugin:{id}")
-        host = Host(
-            self.here[id], self._root / id, settings if isinstance(settings, dict) else {}, self
-        )
+        components = getattr(self._app.account, "components", lambda: None)()
+        settings = settings if isinstance(settings, dict) else {}
+        host = Host(self.here[id], self._root / id, settings, self, components)
         self.hosts[id] = host
         self._started[id] = time.monotonic()
         host.changed.connect(lambda: self.panel_changed.emit(id))
@@ -236,11 +240,13 @@ class PluginDesk(QObject):
         host.said.connect(self._app.say)
         host.search_wanted.connect(lambda words: self._app.open("search", words))
         host.pause_wanted.connect(self.pause_wanted)
+        host.next_wanted.connect(self._app.player.next)
         host.asks.connect(lambda other, data: self._ask(id, other, data))
         host.answers.connect(lambda other, data: self._answer(id, other, data))
         host.saved.connect(lambda settings: self._save(id, settings))
         host.sound_wanted.connect(lambda on: self._let_hear(id, on))
         host.ended.connect(lambda broke: self._ended(id, host, broke))
+        self._tell_song()
 
     def _save(self, id: str, settings: dict[str, Any]) -> None:
         if len(repr(settings)) <= MAX_SETTINGS:
@@ -254,6 +260,35 @@ class PluginDesk(QObject):
         for id in self._hears & self.hosts.keys():
             self.hosts[id].sound(pcm)
 
+    def _tell_song(self, *_) -> None:
+        """Those that may know it, if something of it is new."""
+        curious = [i for i, h in self.hosts.items() if "song" in h.manifest.permissions]
+        if not curious:
+            return
+        song = self._song()
+        for id in curious:
+            if self._told.get(id) != song:
+                self._told[id] = song
+                self.hosts[id].send("song", **song)
+
+    def _song(self) -> dict[str, Any]:
+        app, track = self._app, self._app.player.track
+        if track is None:
+            return {"id": ""}
+        lyrics = app.store.lyrics(track.id)
+        if lyrics is None:
+            app.extras.ask(app.store.track(track.id) or track)
+        return {
+            "id": track.id,
+            "title": track.title,
+            "artists": list(track.artists),
+            "ms": track.duration_ms,
+            "playing": app.player.playing,
+            "looking": lyrics is None and app.extras.is_finding(track.id),
+            "lyrics": lyrics
+            and {"timed": lyrics.timed, "source": lyrics.source, "lines": lyrics.lines()},
+        }
+
     def _stop(self, id: str) -> None:
         if host := self.hosts.get(id):
             host.stop()
@@ -264,6 +299,7 @@ class PluginDesk(QObject):
         del self.hosts[id]
         host.deleteLater()
         self._let_hear(id, False)
+        self._told.pop(id, None)
         self._open = {pair for pair in self._open if id not in pair}
         if broke and time.monotonic() - self._started[id] > STEADY:
             self._run(id)

@@ -23,8 +23,10 @@ so the two apps may have different versions. Names and values below never change
 | `/tunelink/bye` | Watch | Empty. It was closed |
 | `/tunelink/do` | Watch | `act`, `song`, `value`, `player`: a button |
 | `/tunelink/words` | Watch | The id of a song as plain text. The phone answers with `lyrics` |
+| `/tunelink/version` | Watch | `version` of the app there, `newer` if it knows of one, `step` (none, checking, downloading, installing), `bytes`, `total`, `problem`: the answer to `update`, news while an update runs that the phone asked for, and once after an update |
 | `/tunelink/picture` | Watch | The id of a song in the queue as plain text. The phone answers with `cover` |
 | `/tunelink/now` | Phone | All that the watch shows, whenever it changes. Between two of them the watch lets the time run by itself |
+| `/tunelink/update` | Phone | `go`: true if the watch should update itself now, false if the phone only wants to know the version |
 | `/tunelink/lyrics` | Phone | `song`, `text` (null if there are none), `timed`, `source`, as in `docs/data-model.md` |
 | `/tunelink/cover` | Phone | Not JSON: the number of the cover, a line break, and a square JPEG of at most 80,000 bytes, or nothing if the phone can't get it |
 
@@ -62,13 +64,25 @@ watch and passes the buttons on (`Computers`; on the PC `tunelink/ui/remote.py`;
 The watch has no browser, so the first time `watch-install.bat` puts it there from a Windows PC with Google's adb. It opens a window (WPF,
 which every Windows has) with the steps; a worker behind it does the downloads and talks to the watch.
 After that the watch app looks at the same GitHub releases as the phone, for `TuneLink-watch-<version>.apk`, with the same
-code (`Updates`, `PackageUpdater`). Its connection is the phone's over Bluetooth, or its own Wi-Fi. Raise the version of both apps together.
+code (`Updates`, `PackageUpdater`). Raise the version of both apps together.
+
+- **The person starts it** on the watch's last page, or in the phone app under Devices, where the watch app's version is. The
+  phone only says so (`update`): the watch fetches and installs the file itself (`SelfUpdate`), as a job, because Android
+  stops an app that isn't in sight. An older watch app doesn't answer, and then the phone shows no button.
+- **Over Wi-Fi.** While the phone is near, Wear OS leaves Wi-Fi off and sends everything over Bluetooth through the phone,
+  which is slow. So the watch asks for Wi-Fi while it downloads (`WifiRoad`), and only uses the phone's connection if there
+  is none within 15 seconds or it doesn't lead to GitHub. Nothing goes from phone to watch over the home network, so a VPN
+  on the phone doesn't matter.
+- **Small.** R8 takes out what the watch app never uses, and the code in the APK is compressed. `keep.pro` keeps microG whole,
+  because it reads messages by the names of its fields.
 
 ## How it is checked
 
 - `WatchTest` connects the watch's code to the real phone app's code with a pretended radio, and draws every page.
 - `WatchAppTest` runs on a virtual watch on GitHub with a pretended phone: buttons, swipes, the crown, an update of itself. It also gets a message through the real Play
   services there, which can send to themselves.
+- `small-app.py` then uses the small app, as it is released: it finds the newest release on GitHub and gets it over the virtual watch's Wi-Fi, until
+  Android refuses it for its key. `WatchAppTest` runs on an app with everything in it, because the tests need parts that the small one lacks.
 - `test-watch-install.ps1` uses the install window on Windows with a pretended watch.
 - `WatchTest` also pairs with the PC's real link code in a process of its own, and `test_ui_remote.py` tests the PC's side with its real window.
 - **Not tried yet:** a real watch with a real phone, and controlling a PC over real Bluetooth. Two virtual devices can only be paired by hand, with a Google account.

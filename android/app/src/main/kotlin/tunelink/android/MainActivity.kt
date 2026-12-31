@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import tunelink.phone.PackageUpdater
 import tunelink.ui.Root
 
 class MainActivity : ComponentActivity() {
@@ -26,6 +27,18 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         application.isOnScreen.value = true
         application.dialer.refresh() // the permission can change in Android's settings
+    }
+
+    private val giveUpAsking = Runnable { application.updater.giveUpAsking() }
+
+    override fun onResume() {
+        super.onResume()
+        window.decorView.postDelayed(giveUpAsking, PackageUpdater.UNANSWERED)
+    }
+
+    override fun onPause() {
+        window.decorView.removeCallbacks(giveUpAsking)
+        super.onPause()
     }
 
     override fun onStop() {

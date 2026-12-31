@@ -20,6 +20,7 @@ class CoverFolder internal constructor(private val root: File, private val store
     }
 
     /** Keeps a picture. Throws [IOException] if it is too large or not a picture. */
+    @Synchronized // so that no picture is deleted just as another song takes it
     fun adopt(trackId: String, data: ByteArray): CoverFile {
         val mime = pictureType(data)
         if (mime == null || data.size > MAX_BYTES) throw IOException("not a picture that can be kept")
@@ -39,10 +40,24 @@ class CoverFolder internal constructor(private val root: File, private val store
     }
 
     /** Uses a picture that another song already has here. False if none has it. */
+    @Synchronized
     internal fun share(trackId: String, sha256: String): Boolean {
         val cover = store.coverByHash(sha256)
         if (cover == null || fileOf(cover) == null) return false
         store.setCover(cover.copy(trackId = trackId))
+        return true
+    }
+
+    /**
+     * Deletes the pictures of songs that were only played and aren't in [keep]. Those of the library and of
+     * songs with audio on this device stay. True if there were any.
+     */
+    @Synchronized
+    fun dropLoose(keep: Set<String>): Boolean {
+        val before = store.covers().mapTo(HashSet()) { it.path }
+        if (!store.dropCovers(keep)) return false
+        val left = store.covers().mapTo(HashSet()) { it.path }
+        for (path in before - left) File(root, path).delete()
         return true
     }
 

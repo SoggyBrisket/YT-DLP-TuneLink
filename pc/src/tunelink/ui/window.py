@@ -51,6 +51,7 @@ from .cards import label
 from .controller import Controller, Route
 from .devices import DevicesPage
 from .icons import IconButton, draw
+from .media_keys import MediaKeys, windows_controls
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
 from .plugins import SHORT, BadgeBar, PluginPage, PluginsPage, confirm_install, glyph_of
@@ -244,6 +245,16 @@ class MainWindow(QMainWindow):
         self.remote = RemoteDesk(
             self.app, manager, lambda: self._pages.get("watch:"), self.player_bar.volume, self
         )
+        self.media_keys = MediaKeys(
+            self.remote.now,
+            lambda act: self.remote.do({"act": act}),
+            lambda pressed: windows_controls(int(self.winId()), pressed),
+            self,
+        )
+        self.media_keys.started.connect(self._leave_media_keys)
+        self.app.player.changed.connect(self.media_keys.refresh)
+        self.app.episode_changed.connect(self.media_keys.refresh)
+        self.app.sleep.pause_episode = self._pause_episode
         self.background = self.app.background = Background(self, self.app)
         self.app.podcasts.changed.connect(self._refresh_places)
         self.open(Route("home"))
@@ -359,6 +370,7 @@ class MainWindow(QMainWindow):
         self._toast_timer.timeout.connect(self.toast.hide)
 
         player = self.app.player
+        self._play_keys: list[QAction] = []
         for keys, action in (
             (("Alt+Left", QKeySequence.StandardKey.Back), lambda: self._step(-1)),
             (("Alt+Right", QKeySequence.StandardKey.Forward), lambda: self._step(1)),
@@ -374,6 +386,13 @@ class MainWindow(QMainWindow):
             a.setShortcuts([QKeySequence(k) for k in keys])
             a.triggered.connect(lambda _=False, action=action: action())
             self.addAction(a)
+            if any("Media" in str(k) for k in keys):
+                self._play_keys.append(a)
+
+    def _leave_media_keys(self) -> None:
+        """Windows brings them from now on, and one press mustn't count twice."""
+        for a in self._play_keys:
+            a.setShortcuts([k for k in a.shortcuts() if "Media" not in k.toString()])
 
     def _playing_part(self, player: Any) -> Any:
         """What the keys for playing are about: the open episode, or the music."""
@@ -399,6 +418,8 @@ class MainWindow(QMainWindow):
                 self.page.search()
             elif route.page == "playing" and route.value:
                 self.page.show_side(route.value)
+            elif route.page == "settings" and route.value:
+                self.page.show_tab(route.value)
             elif route.page == "watch":
                 self._history[self._at] = route
                 self.page.show_episode(route.value)
@@ -426,6 +447,8 @@ class MainWindow(QMainWindow):
             page.refresh()  # it may have changed while it was out of sight
         elif route.page == "playing" and route.value:
             page.show_side(route.value)
+        elif route.page == "settings" and route.value:
+            page.show_tab(route.value)
         elif route.page == "watch":
             page.show_episode(route.value)
         self.player_bar.setVisible(route.page != "watch")
@@ -697,6 +720,7 @@ class MainWindow(QMainWindow):
             self.background.explain()
             return
         self.background.stop()
+        self.media_keys.close()
         if watch := self._pages.get("watch:"):
             watch.stop()
         app.plugins.stop()

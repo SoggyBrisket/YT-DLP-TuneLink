@@ -111,6 +111,16 @@ class Extra:
 
 
 @dataclass(frozen=True)
+class Restored:
+    """How much a backup brought back."""
+
+    tracks: int = 0
+    playlists: int = 0
+    items: int = 0
+    votes: int = 0
+
+
+@dataclass(frozen=True)
 class Removals:
     """What applying a peer's changes would take out of view on this device."""
 

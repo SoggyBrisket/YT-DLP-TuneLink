@@ -6,12 +6,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
+import java.io.InputStream
+import java.io.OutputStream
 import tunelink.media.Chosen
 
 /** What the screens need from Android. Drawings on a computer use a stand-in. */
 interface Platform {
-    /** Loads a picture from the web and fills the space. Draws nothing while there is none. */
-    @Composable fun WebPicture(url: String, modifier: Modifier)
+    /** Loads a picture and fills the space. Draws nothing while there is none. Says so if it can't be loaded. */
+    @Composable fun WebPicture(url: String, modifier: Modifier, onFailed: () -> Unit)
 
     /** The average colour of a picture, or null if it can't be loaded. */
     suspend fun averageColor(url: String): Color?
@@ -38,6 +40,12 @@ interface Platform {
 
     /** Shows Android's own page to choose music files, or with [folder] a folder. */
     @Composable fun rememberMusicPicker(folder: Boolean, onChosen: (Chosen) -> Unit): () -> Unit
+
+    /** Shows Android's own page to choose where a backup goes. The answer takes the name that it offers there. */
+    @Composable fun rememberBackupSaver(onChosen: (open: () -> OutputStream) -> Unit): (name: String) -> Unit
+
+    /** Shows Android's own page to choose a backup. */
+    @Composable fun rememberBackupPicker(onChosen: (open: () -> InputStream) -> Unit): () -> Unit
 
     /** Shows Android's own question to switch Bluetooth on. */
     fun switchBluetoothOn()

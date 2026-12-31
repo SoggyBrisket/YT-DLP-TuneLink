@@ -80,12 +80,30 @@ class Updates(QObject):
         self.changed.emit()
 
     def install(self) -> None:
+        """Asks GitHub once more first: since the last check a still newer version may be out."""
         if self.release is None or self.busy:
             return
+        self.put_off = False
+        self._set("checking")
+
+        def done(release: Release | None) -> None:
+            self.release = release
+            if release:
+                self._get(release)
+            else:
+                self._set(note="You have the newest version.")
+
+        def failed(_: Exception) -> None:
+            self._get(self.release)  # no answer, but this one is newer than what runs now
+
+        self._app.tasks.run(lambda _: self._releases.check(), done, failed)
+
+    def _get(self, release: Release) -> None:
         if not self.can_install:
-            QDesktopServices.openUrl(QUrl(self.release.page))
+            self._set()
+            QDesktopServices.openUrl(QUrl(release.page))
             return
-        release, self.percent, self.put_off = self.release, 0, False
+        self.percent = 0
         self._set("downloading")
 
         def done(path: Path) -> None:
@@ -116,6 +134,8 @@ class Updates(QObject):
     def action(self) -> str:
         if self.busy == "downloading":
             return f"Downloading {self.percent}%"
+        if self.busy == "checking":
+            return "Checking…"
         return "Update and restart" if self.can_install else "Open the download page"
 
 

@@ -164,6 +164,34 @@ class StoreAgreesWithPcTest {
         assertTrue(all[0].known()["vv"].asObject()!!.size <= 4) // nobody took this for a restore
     }
 
+    @Test
+    fun `a backup file goes from one kind of device to the other`(@TempDir folder: File) {
+        val pc = OnPc()
+        val phone = Store(TestDatabase())
+        val mine = phone.createPlaylist("Ünïcode 音楽 🎵")
+        for (n in 1..4) phone.addToPlaylist(mine, song(n))
+        phone.moveItem(phone.items(mine)[3].id, 0)
+        phone.like(song(1).id)
+        phone.dislike(song(2).id)
+        val file = File(folder, "phone.json")
+        file.outputStream().use(BackupFile(5, phone.backup(), mapOf("theme" to "ocean"))::write)
+        assertEquals(listOf(4L, 1L, 4L, 2L), python.call("restore_file", "store" to pc.id, "path" to file.path))
+
+        pc.edit("remove_track", song(1).id)
+        pc.edit("rename_playlist", mine, "Newer name")
+        val back = File(folder, "pc.json")
+        python.call("backup_file", "store" to pc.id, "path" to back.path)
+        val read = back.inputStream().use(BackupFile::read)
+        assertEquals("pc", read.madeOn)
+        assertEquals(3 to 1, read.songs to read.playlists)
+        assertEquals(Restored(), phone.restore(read.records))
+        assertEquals("Ünïcode 音楽 🎵", phone.playlists().single().name)
+        val new = Store(TestDatabase())
+        assertEquals(Restored(3, 1, 3, 2), new.restore(read.records))
+        assertEquals("Newer name", new.playlists().single().name)
+        assertEquals(listOf("Song 4", "Song 2", "Song 3"), new.items(mine).map { it.track.title })
+    }
+
     /** A device whose library file can be closed, backed up and put back. */
     private inner class Device(private val folder: File, private val isPc: Boolean) {
         private var files = 0

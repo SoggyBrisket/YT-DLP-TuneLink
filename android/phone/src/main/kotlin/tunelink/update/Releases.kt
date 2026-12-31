@@ -4,6 +4,8 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
+import java.net.URL
+import java.net.URLConnection
 import java.security.MessageDigest
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.ensureActive
@@ -53,12 +55,18 @@ private fun release(value: Any?, name: String): Release? {
 
 private fun fileName(name: String, version: String) = "$name-$version.apk"
 
+/** Chooses the network for a whole app. It may fetch a second time, over another one, after an [IOException]. */
+fun interface Road {
+    suspend fun travel(fetch: suspend (connect: (URL) -> URLConnection) -> Unit)
+}
+
 /** Asks GitHub. The addresses are made here, never taken from an answer. */
 class Releases(
     private val list: String = "https://api.github.com/repos/SoggyBrisket/YT-DLP-TuneLink/releases?per_page=30",
     private val files: String = "$SOURCE/releases/download",
     /** [PHONE_APP] or [WATCH_APP]. */
     private val name: String = PHONE_APP,
+    private val road: Road = Road { fetch -> fetch(URL::openConnection) },
 ) {
     /** Blocks. */
     fun newest(): Release? = open(list) { connection ->
@@ -80,12 +88,15 @@ class Releases(
     }
 
     /** Blocks. Leaves nothing behind unless the whole file arrived as GitHub described it. */
-    suspend fun download(release: Release, to: File, onProgress: (Long) -> Unit) {
+    suspend fun download(release: Release, to: File, onProgress: (Long) -> Unit) =
+        road.travel { connect -> fetch(release, to, connect, onProgress) }
+
+    private suspend fun fetch(release: Release, to: File, connect: (URL) -> URLConnection, onProgress: (Long) -> Unit) {
         val context = coroutineContext
         val hash = MessageDigest.getInstance("SHA-256")
         var isDone = false
         try {
-            open("$files/v${release.version}/${fileName(name, release.version)}") { connection ->
+            open("$files/v${release.version}/${fileName(name, release.version)}", connect) { connection ->
                 var total = 0L
                 connection.inputStream.use { input ->
                     to.outputStream().use { out ->
@@ -113,8 +124,8 @@ class Releases(
         }
     }
 
-    private inline fun <T> open(address: String, use: (HttpURLConnection) -> T): T {
-        val connection = URI(address).toURL().openConnection() as HttpURLConnection // follows redirects, but not out of https
+    private inline fun <T> open(address: String, connect: (URL) -> URLConnection = URL::openConnection, use: (HttpURLConnection) -> T): T {
+        val connection = connect(URI(address).toURL()) as HttpURLConnection // follows redirects, but not out of https
         try {
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000

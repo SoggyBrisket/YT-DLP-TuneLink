@@ -2,13 +2,21 @@ package tunelink.android
 
 import android.bluetooth.BluetoothManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.view.ViewGroup
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isSelected
@@ -18,6 +26,8 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -54,11 +64,17 @@ import tunelink.App
 import tunelink.core.Track
 import tunelink.link.IdentityFile
 import tunelink.phone.SecretFile
+import tunelink.phone.SongDecoder
 import tunelink.phone.WifiSockets
 import tunelink.play.Coming
 import tunelink.play.Meanwhile
 import tunelink.play.Place
+import tunelink.play.Sleep
+import tunelink.play.SongReader
+import tunelink.ui.LocalPlatform
+import tunelink.ui.Picture
 import tunelink.ui.Route
+import tunelink.ui.SettingsTab
 import tunelink.watch.Act
 import tunelink.watch.Paths
 import tunelink.watch.Press
@@ -250,6 +266,77 @@ class AppTest {
         }
     }
 
+    @Test fun theSleepTimerStopsAtTheEndOfTheSong() {
+        addSongs()
+        val songs = app.library.view.value.tracks.take(2)
+        fun now() = app.player.state.value
+        fun hears(track: Track) = now().let { it.track?.id == track.id && it.isPlaying && !it.isWaiting }
+        for (first in 0..1) { // in the middle of a list, and at its end
+            rule.runOnUiThread {
+                app.player.play(songs, first, Place.LIBRARY)
+                app.sleep.atSongEnd()
+            }
+            waitFor("song $first") { hears(songs[first]) }
+            waitFor("silence after it") { !now().isPlaying && app.sleep.state.value == Sleep.Off }
+            Thread.sleep(1500)
+            assertTrue("${now()}", !now().isPlaying && now().track?.id == songs[first].id)
+        }
+        rule.runOnUiThread { app.player.play(songs, 0, Place.LIBRARY) }
+        waitFor("the second song after the first, as always") { hears(songs[1]) }
+        app.player.pause()
+        waitFor("silence") { !now().isPlaying }
+    }
+
+    /** The PC's measure() says the same of these files. */
+    @Test fun hearsHowLoudEveryKindOfFileIs() {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        for ((name, lufs) in LEVELS) {
+            val file = File(rule.activity.cacheDir, name).apply { outputStream().use { assets.open(name).copyTo(it) } }
+            if (!hasDecoder(file)) continue
+            val data = file.readBytes()
+            val song = object : SongReader {
+                override val size = data.size.toLong()
+                override fun read(position: Long, into: ByteArray, offset: Int, length: Int): Int {
+                    val n = minOf(length, data.size - position.toInt())
+                    data.copyInto(into, offset, position.toInt(), position.toInt() + n)
+                    return n
+                }
+                override fun close() = Unit
+            }
+            assertEquals(name, lufs, SongDecoder.listen(song).loudness, 0.5)
+        }
+    }
+
+    @Test fun playsLoudAndQuietSongsAlike() {
+        val songs = listOf(24_000, 3_000).mapIndexed { i, peak ->
+            val track = Track("file:" + "%064d".format(70 + i), "Level $i", listOf("Mira Vale"), null, 20_000)
+            runBlocking {
+                app.library.edit { addTrack(track) }
+                app.audio.adopt(track.id, File(app.audio.root, "new-7$i").also { writeTone(it, 1000.0, seconds = 20, peak) }, "audio/wav")
+                app.library.reload()
+            }
+            track
+        }
+        fun volume() = rule.runOnUiThread<Float> { application.player.exo.volume }
+        try {
+            rule.runOnUiThread { app.player.play(songs, 0, Place.LIBRARY) }
+            waitQuietly("both levels") { songs.none { app.levels.needs(it.id) } }
+            val (loud, quiet) = songs.map { app.levels.gain(it.id) }
+            assertTrue("$loud $quiet", loud < 0.3f && quiet == 1f)
+            waitQuietly("the loud song's volume") { volume() == loud }
+            rule.runOnUiThread { app.player.next() }
+            waitQuietly("the quiet song") { app.player.state.value.track == songs[1] && volume() == quiet }
+            rule.runOnUiThread { app.player.jumpTo(0) }
+            waitQuietly("the loud song again") { app.player.state.value.track == songs[0] && volume() == loud }
+            app.settings.evenVolume.set(false)
+            waitQuietly("the switch") { volume() == 1f }
+        } finally {
+            app.settings.evenVolume.set(true)
+            rule.runOnUiThread { if (app.player.state.value.isPlaying) app.player.toggle() }
+            runBlocking { app.library.edit { songs.forEach { removeTrack(it.id) } } } // other tests count the songs
+        }
+    }
+
     @Test fun smartShuffleGoesOnByItself() {
         addSongs()
         rule.runOnUiThread { app.player.playSmart(Place.LIBRARY) }
@@ -274,7 +361,9 @@ class AppTest {
         rule.waitForIdle()
         val gear = rule.onAllNodes(hasContentDescription("Settings")).fetchSemanticsNodes()
         if (gear.isNotEmpty()) rule.onNodeWithContentDescription("Settings").performClick() else rule.onNodeWithText("Settings").performClick()
-        rule.onNodeWithText("Theme").assertExists()
+        rule.onNodeWithText("Play songs from YouTube when the queue reaches them").assertExists() // what is further down isn't made yet
+        rule.onNode(hasText("Storage") and !isSelected()).performClick()
+        rule.onNodeWithText("Space for pictures").assertExists()
         picture("settings")
     }
 
@@ -348,7 +437,12 @@ class AppTest {
         val before = originals()
         assertEquals("$before", 9, before.count { it.isNotBlank() })
         fun ours() = app.library.view.value.tracks.filter { it.id.startsWith("file:") && it.title.endsWith(" song") }
-        fun find(what: String, by: BySelector): UiObject2 = device.wait(Until.findObject(by), 30_000) ?: run {
+        fun find(what: String, by: BySelector): UiObject2 {
+            repeat(15) {
+                device.wait(Until.findObject(by), 2_000)?.let { return it }
+                // Android's own home screen can be too slow while the virtual phone starts, and that message covers all.
+                device.findObject(By.res("android:id/aerr_wait"))?.click()
+            }
             picture("import-lost")
             throw AssertionError("not on the screen: $what")
         }
@@ -400,6 +494,43 @@ class AppTest {
                 if (app.player.state.value.isPlaying) app.player.toggle()
             }
             runBlocking { app.library.edit { ours().forEach { removeTrack(it.id) } } } // other tests count the songs
+        }
+    }
+
+    /** Through Android's own pages for saving and choosing a file. */
+    @Test fun savesABackupAndBringsItBack() {
+        addSongs()
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        fun find(what: String, by: BySelector): UiObject2 = device.wait(Until.findObject(by), 30_000) ?: run {
+            picture("backup-lost")
+            throw AssertionError("not on the screen: $what")
+        }
+        fun said(begin: String) = waitQuietly(begin) { app.note.value?.text?.startsWith(begin) == true }
+        val song = app.library.view.value.tracks.first { it.title == "Copper Wires" }
+        try {
+            rule.runOnUiThread {
+                application.nav.settingsTab = SettingsTab.STORAGE
+                application.nav.open(Route.Settings)
+            }
+            rule.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasText("Songs and pictures")))
+                .performScrollToIndex(4) // the panel "Backup". Looking for its text loses the list once the heading is out of sight
+            picture("backup")
+            rule.onNodeWithText("Save a backup").performClick()
+            find("Save", By.res("android:id/button1")).click()
+            said("Saved a backup with")
+            app.remove(song)
+            waitQuietly("the removal") { song.id !in app.library.view.value.trackIds }
+            rule.onNodeWithText("Restore a backup").performClick()
+            find("the backup", By.textStartsWith("TuneLink 20")).click()
+            waitQuietly("the question") { app.backups.question.value != null }
+            rule.onNodeWithText("Restore the backup from", substring = true).assertExists() // UiAutomator doesn't see Compose's dialogs
+            picture("backup-question")
+            rule.onNode(hasText("Restore") and hasAnyAncestor(isDialog())).performClick()
+            said("Brought back 1 song")
+            assertTrue(song.id in app.library.view.value.trackIds)
+        } finally {
+            shell("find /sdcard/Download /sdcard/Documents -name *.tunelink.json -delete")
+            runBlocking { app.library.edit { addTrack(song) } }
         }
     }
 
@@ -474,6 +605,31 @@ class AppTest {
         }
     }
 
+    @Test fun aPictureThatFailedIsTriedAgain() {
+        val file = File(rule.activity.cacheDir, "late.png").also { it.delete() }
+        val activity = rule.activity
+        val view = ComposeView(activity)
+        rule.runOnUiThread {
+            view.setContent {
+                CompositionLocalProvider(LocalPlatform provides AndroidPlatform(activity)) { Picture("file://${file.path}", "x", Modifier.size(96.dp)) }
+            }
+            activity.addContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        try {
+            Thread.sleep(1_000) // it isn't there
+            val red = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+            file.outputStream().use { red.compress(Bitmap.CompressFormat.PNG, 90, it) }
+            waitFor("the picture") {
+                rule.mainClock.advanceTimeBy(500) // the test's clock runs the pause, and stands still during a screenshot
+                val at = IntArray(2).also(view::getLocationOnScreen)
+                val shot = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+                shot.copy(Bitmap.Config.ARGB_8888, false).getPixel(at[0] + view.width / 2, at[1] + view.height / 2) == Color.RED
+            }
+        } finally {
+            rule.runOnUiThread { (view.parent as ViewGroup).removeView(view) }
+        }
+    }
+
     @Test fun makesCoversSmallForAWatch() = runBlocking {
         val file = File(rule.activity.cacheDir, "wide.png")
         val wide = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
@@ -526,11 +682,11 @@ class AppTest {
         }
     }
 
-    private fun writeTone(file: File, hertz: Double, seconds: Int) = RandomAccessFile(file, "rw").use { out ->
+    private fun writeTone(file: File, hertz: Double, seconds: Int, peak: Int = 8000) = RandomAccessFile(file, "rw").use { out ->
         val rate = 22_050
         val sound = ByteArray(rate * seconds * 2)
         for (i in 0 until rate * seconds) {
-            val v = (sin(2 * PI * hertz * i / rate) * 8000).toInt()
+            val v = (sin(2 * PI * hertz * i / rate) * peak).toInt()
             sound[2 * i] = v.toByte()
             sound[2 * i + 1] = (v shr 8).toByte()
         }
@@ -543,6 +699,11 @@ class AppTest {
 
     private companion object {
         val TITLES = listOf("Paper Lanterns", "Glass Orchard", "Copper Wires", "Tangerine Sky", "Saltwater Radio", "Slow Tide")
+
+        /** In LUFS, by the PC's measure(). */
+        val LEVELS = mapOf(
+            "lossless.m4a" to -18.7, "tone.flac" to -18.7, "tone.m4a" to -18.4, "tone.mp3" to -19.2, "tone.ogg" to -18.7, "tone.opus" to -19.1, "tone.webm" to -19.1,
+        )
 
         val SLOW_YTDLP = """
             import sys, time

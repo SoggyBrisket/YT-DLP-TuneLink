@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+from tunelink.core import backup as backup_files
 from tunelink.core import rank
 from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Position, Track
@@ -44,6 +45,15 @@ def new_store(path=":memory:"):
 
 def backup(store, path):
     stores[store]._db.execute("VACUUM INTO ?", (path,))
+
+
+def backup_file(store, path):
+    backup_files.write(Path(path), backup_files.Backup(1, stores[store].backup()))
+
+
+def restore_file(store, path):
+    back = stores[store].restore(backup_files.read(Path(path)).records)
+    return [back.tracks, back.playlists, back.items, back.votes]
 
 
 def set_clock(store, ms):

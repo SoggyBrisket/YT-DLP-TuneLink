@@ -58,6 +58,14 @@ class RemoteAudio:
             self._disk.seek(offset)
             return self._disk.read(length)
 
+    def read_all(self) -> bytes:
+        """The whole file, once it is complete."""
+        parts, at = [], 0
+        while part := self.read(at, BLOCK):
+            parts.append(part)
+            at += len(part)
+        return b"".join(parts)
+
     def available(self, offset: int) -> int:
         """Bytes that can still be read from offset on, or 0 if none will ever come."""
         with self._changed:

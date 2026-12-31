@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+from array import array
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,6 +30,7 @@ from tunelink.core import score
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.link.manager import LinkManager
+from tunelink.media.loudness import TYPICAL, LoudnessBook
 from tunelink.media.played import PlayedSongs, Reading
 from tunelink.media.service import SUFFIX_BY_MIME, MediaFolder
 
@@ -46,6 +48,9 @@ MAX_FAILED = 3  # after as many failures in a row the queue stops: probably the 
 
 FILL_AFTER_MS = 2000  # a song that comes sooner needs nothing to fill the silence
 FILL_AT_LEAST = 4  # seconds. Nor one that YouTube gives so soon
+
+GLIDE_MS = 50  # one step, when a song that plays turns out louder or quieter than thought
+GLIDE = 1.03  # about a quarter of a decibel, so 6 dB take a good second
 
 _State = QMediaPlayer.PlaybackState
 _Status = QMediaPlayer.MediaStatus
@@ -88,12 +93,21 @@ _FIELDS = (
 _Place = dict[str, Any]
 
 
+def louder(sound: bytes, gain: float) -> bytes:
+    """Samples of 16 bits, multiplied."""
+    if gain == 1.0:
+        return sound
+    return array("h", [max(-32768, min(32767, int(n * gain))) for n in array("h", sound)]).tobytes()
+
+
 class Player(QObject):
     changed = Signal()  # the song, whether it plays, or a mode
     queue_changed = Signal()
     moved = Signal(int, int)  # position and length in ms
     said = Signal(str)
     sound = Signal(bytes)  # what plays, while share_sound is on: 48 kHz mono in 16 bits
+    ended = Signal()  # stops_at_end did its work
+    _measured = Signal(str)  # from another thread: a track id
     wanted = Signal(object)  # a Track to fetch; call arrived() or gone() afterwards
 
     def __init__(
@@ -129,6 +143,7 @@ class Player(QObject):
         self._hushed = False  # paused while a song only filled in, so the coming one waits too
         self._picking = False  # a person is choosing, so what plays may go on meanwhile
         self._outcome = ""  # of that: "started", "waits", "refused" or nothing happened
+        self.stops_at_end = False  # of the song that plays, for the sleep timer
         self._fill_timer = QTimer(self)
         self._fill_timer.setSingleShot(True)
         self._fill_timer.setInterval(FILL_AFTER_MS)
@@ -137,6 +152,15 @@ class Player(QObject):
         self.queue_changed.connect(self._look_again)
         self._audio = QAudioOutput(self)
         self._shared: QAudioBufferOutput | None = None
+        self._volume = self._audio.volume()  # what the person chose
+        self._evens = True
+        self._gain = self._gain_to = 1.0  # for the song that plays, to make all about equally loud
+        self._loudness = LoudnessBook(media.root.parent / "loudness.txt")
+        self._loudness.on_found = self._measured.emit
+        self._measured.connect(self._on_measured)
+        self._glide = QTimer(self)
+        self._glide.setInterval(GLIDE_MS)
+        self._glide.timeout.connect(self._glide_on)
         self._media_player = QMediaPlayer(self)
         self._media_player.setAudioOutput(self._audio)
         self._media_player.playbackStateChanged.connect(lambda _: self.changed.emit())
@@ -259,6 +283,7 @@ class Player(QObject):
         self._coming, self.filling = self._place(), True
         self.track = songs[id]
         self._show_queue_of_coming()
+        self._even_out(at_once=True)
         self._media_player.setSource(QUrl.fromLocalFile(str(path)))
         self._media_player.play()
         self.queue_changed.emit()
@@ -472,6 +497,7 @@ class Player(QObject):
             return
         self._failed.clear()
         self.played = [*self.played, track.id][-score.MAX_RECENT :]
+        self._even_out(at_once=True)
         if path:
             self._media_player.setSource(QUrl.fromLocalFile(str(path)))
         elif copy:
@@ -487,6 +513,7 @@ class Player(QObject):
 
     def arrived(self, track: Track) -> None:
         """It was wanted, and can be played now."""
+        self._measure(track)
         if self._coming and self._coming["track"].id == track.id:
             # Paused means silence. But a song that only filled in is paused to get rid of it.
             self._switch(play=self.playing or (self.filling and not self._hushed))
@@ -594,13 +621,67 @@ class Player(QObject):
 
     @property
     def volume(self) -> float:
-        return self._audio.volume()
+        return self._volume
 
     def set_volume(self, volume: float) -> None:
-        self._audio.setVolume(min(1.0, max(0.0, volume)))
+        self._volume = min(1.0, max(0.0, volume))
+        self._use_volume()
+
+    # --- all songs about equally loud ------------------------------------------------
+
+    @property
+    def evens(self) -> bool:
+        """The person's switch. Only how loud a song is played changes, never its file."""
+        return self._evens
+
+    def set_evens(self, on: bool) -> None:
+        self._evens = on
+        self._even_out()
+
+    def _measure(self, track: Track) -> None:
+        """Find out how loud it is, once all of it is here."""
+        if not self._evens or not self._loudness.needs(track.id):
+            return
+        path = self._media.find(track.id)
+        if path is None and (copy := self._copies.find(track.id)) and copy.done:
+            path = copy.path
+        if path:
+            self._loudness.ask(track.id, path.read_bytes)
+        elif track == self.track and self._stream and self._stream.audio.is_complete:
+            self._loudness.ask(track.id, self._stream.audio.read_all)
+
+    def _on_measured(self, track_id: str) -> None:
+        if self.track and self.track.id == track_id:
+            self._even_out()
+
+    def _even_out(self, at_once: bool = False) -> None:
+        """For the song that plays, or starts now."""
+        self._gain_to = 1.0
+        if self._evens and self.track:
+            self._measure(self.track)
+            self._gain_to = (self._loudness.find(self.track.id) or TYPICAL).gain
+        if at_once:
+            self._gain = self._gain_to
+            self._use_volume()
+        self._glide.start()
+
+    def _glide_on(self) -> None:
+        """A jump in the middle of a song would be heard."""
+        if self._gain < self._gain_to:
+            self._gain = min(self._gain * GLIDE, self._gain_to)
+        else:
+            self._gain = max(self._gain / GLIDE, self._gain_to)
+        if self._gain == self._gain_to:
+            self._glide.stop()
+        self._use_volume()
+
+    def _use_volume(self) -> None:
+        # A quiet song can only get louder than its file as far as the person's volume leaves room.
+        self._audio.setVolume(min(1.0, self._volume * self._gain))
 
     def share_sound(self, on: bool) -> None:
-        """Also hand out the sound of the music. The volume here doesn't change it."""
+        """Also hand out the sound of the music, all songs about equally loud if that is on. The
+        volume here doesn't change it."""
         if on == (self._shared is not None):
             return
         if not on:
@@ -618,10 +699,17 @@ class Player(QObject):
 
     def _share(self, buffer: QAudioBuffer) -> None:
         if buffer.isValid():
-            self.sound.emit(bytes(buffer.constData()))
+            self.sound.emit(louder(bytes(buffer.constData()), self._shared_gain()))
+
+    def _shared_gain(self) -> float:
+        """No volume leaves room here, so a quiet song only gets as loud as its peaks allow."""
+        known = self._loudness.find(self.track.id) if self.track else None
+        return min(self._gain, max(1.0, 1 / known.peak if known and known.peak else 1.0))
 
     def stop(self) -> None:
         self._end_stream()
+        self._glide.stop()
+        self._loudness.stop()
         self._media_player.stop()
 
     # --- what the media player reports ----------------------------------------------
@@ -636,6 +724,8 @@ class Player(QObject):
                 "a song sounds %.1f s after it was asked for", time.monotonic() - self._asked_at
             )
             self._asked_at = None
+        if self.track and (self._stream is None or self._stream.audio.is_complete):
+            self._measure(self.track)
         # So that there is no silence between them. Only one song is fetched at a time, so this one
         # has to be here first.
         if not self._look_ahead or self._coming:
@@ -667,6 +757,8 @@ class Player(QObject):
         if id == self._asked_ahead:
             return
         self._asked_ahead = id
+        if after:
+            self._measure(after)
         self.changed.emit()  # stops one that was asked for before, and doesn't follow any more
         if after and after.video_id and not self.is_ready(after):
             self.wanted.emit(after)
@@ -679,9 +771,14 @@ class Player(QObject):
             self.seek(ms)
         if status != _Status.EndOfMedia:
             return
-        if self._coming:
+        broke_off = self._stream is not None and self._stream.audio.error
+        if self.stops_at_end and not broke_off:
+            self.stops_at_end = False
+            self.stop_waiting()
+            self.ended.emit()
+        elif self._coming:
             self._switch()
-        elif self._stream and self._stream.audio.error:
+        elif broke_off:
             self._lose_stream()
         elif self.repeat is Repeat.ONE:
             self.seek(0)

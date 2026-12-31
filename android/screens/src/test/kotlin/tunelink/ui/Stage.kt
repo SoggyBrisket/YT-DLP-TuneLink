@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +13,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -147,6 +150,9 @@ class FakePlayer : Player {
     override fun jumpTo(index: Int) = state.update { it.copy(index = index) }
     override fun removeAt(index: Int) = Unit
     override fun toggle() = state.update { it.copy(isPlaying = !it.isPlaying) }
+    override fun pause() = state.update { it.copy(isPlaying = false) }
+    var atEnd: (() -> Unit)? = null
+    override fun stopAtEnd(then: (() -> Unit)?) { atEnd = then }
     override fun next() = jumpTo(state.value.index + 1)
     override fun previous() = jumpTo(state.value.index - 1)
     override fun seekTo(positionMs: Long) { this.positionMs = positionMs }
@@ -242,8 +248,11 @@ class FakePlatform : Platform {
 
     val pictures = ConcurrentHashMap.newKeySet<String>()
 
-    @Composable override fun WebPicture(url: String, modifier: Modifier) {
-        pictures += url
+    /** Addresses that can't be loaded now, and how often each was tried. */
+    val broken = ConcurrentHashMap<String, Int>()
+
+    @Composable override fun WebPicture(url: String, modifier: Modifier, onFailed: () -> Unit) {
+        LaunchedEffect(url) { if (broken.computeIfPresent(url) { _, n -> n + 1 } == null) pictures += url else onFailed() }
         if (url.startsWith("file:")) Box(modifier.background(Color(0xFF2E7D6B)))
     }
     override suspend fun averageColor(url: String): Color? = null
@@ -255,5 +264,10 @@ class FakePlatform : Platform {
     @Composable override fun OnBack(isEnabled: Boolean, back: () -> Unit) { if (isEnabled) goBack = back }
     @Composable override fun rememberPermission(which: Permission, onAnswer: (Boolean) -> Unit): () -> Unit = { onAnswer(true) }
     @Composable override fun rememberMusicPicker(folder: Boolean, onChosen: (Chosen) -> Unit): () -> Unit = {}
+    var saved: File? = null
+    @Composable override fun rememberBackupSaver(onChosen: (open: () -> OutputStream) -> Unit): (String) -> Unit =
+        { name -> onChosen { File(saved, name).outputStream() } }
+    @Composable override fun rememberBackupPicker(onChosen: (open: () -> InputStream) -> Unit): () -> Unit =
+        { onChosen { saved!!.listFiles()!!.single().inputStream() } }
     override fun switchBluetoothOn() = Unit
 }

@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QCheckBox,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
 
 from tunelink.media.pages import Card, Kind
 
@@ -38,11 +47,22 @@ def label(text: str, style: str = "", wrap: bool = False) -> QLabel:
     return role(made, style)
 
 
+def breakable(text: str) -> str:
+    """Lets a line also end inside a very long word, such as an address. It would push the whole
+    page past its edge otherwise."""
+    return re.sub(r"\S{12}(?=\S{12})", lambda m: m[0] + "\u200b", text)
+
+
 class Switch(QCheckBox):
     """A check box that looks like an on and off switch."""
 
-    def __init__(self, text: str):
+    def __init__(self, text: str, wrap: bool = False):
         super().__init__(text)
+        self._wrap = wrap
+        if wrap:
+            policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+            policy.setHeightForWidth(True)
+            self.setSizePolicy(policy)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         look.changed.connect(self.update)
 
@@ -50,7 +70,14 @@ class Switch(QCheckBox):
         return QSize(56 + self.fontMetrics().horizontalAdvance(self.text()), 30)
 
     def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
+        return QSize(180, 30).boundedTo(self.sizeHint()) if self._wrap else self.sizeHint()
+
+    def heightForWidth(self, width: int) -> int:
+        if not self._wrap:
+            return super().heightForWidth(width)
+        words = QRect(0, 0, max(1, width - 54), 10_000)
+        flags = Qt.TextFlag.TextWordWrap
+        return max(30, self.fontMetrics().boundingRect(words, flags, self.text()).height() + 12)
 
     def hitButton(self, at: QPoint) -> bool:
         return self.rect().contains(at)
@@ -73,7 +100,8 @@ class Switch(QCheckBox):
             p.drawRoundedRect(track.adjusted(-1, -2, 1, 2), 13, 13)
         p.setPen(QColor(t.text))
         words = QRectF(54, 0, self.width() - 54, self.height())
-        p.drawText(words, Qt.AlignmentFlag.AlignVCenter, self.text())
+        flags = Qt.AlignmentFlag.AlignVCenter | (Qt.TextFlag.TextWordWrap if self._wrap else 0)
+        p.drawText(words, flags, self.text())
 
 
 @dataclass(frozen=True)

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QSize, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -21,10 +22,10 @@ from PySide6.QtWidgets import (
 from tunelink.plugins.featured import Offer
 from tunelink.plugins.package import PERMISSIONS, Manifest, Need, Package
 
-from .cards import Picture, Switch, label
+from .cards import Picture, Switch, breakable, label
 from .controller import Controller
-from .pages import Button, Choice, ScrollPage, empty
-from .playerbar import LineSlider
+from .pages import Button, Choice, ScrollPage, ShortButton, empty
+from .playerbar import Elided, LineSlider
 from .plugin_desk import PluginDesk
 
 LEFT, WIDE = Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag(0)
@@ -33,10 +34,12 @@ RUNS_CODE = (
     " made it."
 )
 
-WIDEST = 880
+WIDEST, CONTROL = 880, 420
+NARROW = 640  # below that, a plugin's buttons are under its text
 # The pictures of those that TuneLink features. Any other gets a plug.
 GLYPHS = {
     "music-mic": "mic", "noise-filter": "wave", "song-finder": "ear", "world-radio": "globe",
+    "music-video": "video",
 }  # fmt: skip
 
 
@@ -55,7 +58,7 @@ class BadgeBar(QFrame):
         super().__init__()
         self.setObjectName("waiting")
         self._desk = desk
-        self.text = label("", "strong")
+        self.text = Elided(15, 600)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(16, 5, 16, 5)
         layout.addWidget(self.text)
@@ -75,14 +78,25 @@ class _Slider(LineSlider):
         event.ignore()
 
 
+class _Choice(Choice):
+    """As wide as what can be chosen, such as a microphone's long name, if the page has the room."""
+
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        return QSize(max(CONTROL, size.width() + 24), size.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(160, super().minimumSizeHint().height())
+
+
 def _open(url: str) -> None:
     QDesktopServices.openUrl(QUrl(url))
 
 
 def _need(need: Need) -> list[QWidget]:
-    parts: list[QWidget] = [label(need.text, wrap=True)]
+    parts: list[QWidget] = [label(breakable(need.text), wrap=True)]
     if need.link:
-        parts.append(Button(need.link_text or need.link, lambda: _open(need.link)))
+        parts.append(ShortButton(need.link_text or need.link, lambda: _open(need.link)))
     return parts
 
 
@@ -120,10 +134,10 @@ class _Panel(QWidget):
             if kind in ("text", "warning"):
                 w = label("", "strong" if kind == "warning" else "muted", wrap=True)
             elif kind == "switch":
-                w = Switch("")
+                w = Switch("", wrap=True)
                 w.toggled.connect(lambda on, id=id: self._send("set", id=id, value=on))
             elif kind in ("button", "link"):
-                w = Button("", lambda id=id: self._press(id))
+                w = ShortButton("", lambda id=id: self._press(id))
             else:
                 w = self._with_name(i)
             self._widgets[id] = w
@@ -141,11 +155,12 @@ class _Panel(QWidget):
             inner.setTextVisible(False)
             inner.setFixedHeight(8)
         else:
-            inner = Choice()
+            inner = _Choice()
             for value, text in i["options"]:
                 inner.addItem(text, value)
             inner.activated.connect(lambda _: self._send("set", id=id, value=inner.currentData()))
-        inner.setMaximumWidth(420)
+        if i["kind"] != "choice":
+            inner.setMaximumWidth(CONTROL)
         inner.setAccessibleName(i["text"])
         w = QWidget()
         w.inner, w.name = inner, label("", wrap=True)
@@ -153,15 +168,16 @@ class _Panel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         layout.addWidget(w.name)
-        layout.addWidget(inner)
+        layout.addWidget(inner, 0, LEFT if i["kind"] == "choice" else WIDE)
         return w
 
     def _fill(self, i: dict) -> None:
         w = self._widgets[i["id"]]
         w.setEnabled(i["enabled"])
         name = getattr(w, "name", w)
-        if name.text() != i["text"]:
-            name.setText(i["text"])
+        text = i["text"] if isinstance(w, ShortButton) else breakable(i["text"])
+        if name.text() != text:
+            name.setText(text)
             name.updateGeometry()
         if "value" in i:
             self._show_value(w, i["value"])
@@ -207,7 +223,6 @@ class _Panel(QWidget):
 def _box() -> tuple[QFrame, QVBoxLayout]:
     box = QFrame()
     box.setObjectName("card")
-    box.setMaximumWidth(WIDEST)
     layout = QVBoxLayout(box)
     layout.setContentsMargins(20, 16, 20, 18)
     layout.setSpacing(12)
@@ -217,12 +232,14 @@ def _box() -> tuple[QFrame, QVBoxLayout]:
 class PluginPage(ScrollPage):
     """One plugin that is here: its switch, what it shows, and what there is to know about it."""
 
+    widest = WIDEST
+
     def __init__(self, app: Controller, id: str):
         super().__init__(app)
         self.desk, self.id = app.plugins, id
         self.picture = Picture(app.art, 96, glyph_of(id), radius=16)
         self.picture.show_picture(None, id)
-        self.name, self.about = label("", "heading"), label("", "muted", wrap=True)
+        self.name, self.about = label("", "heading", wrap=True), label("", "muted", wrap=True)
         self.on = Switch("")
         self.on.toggled.connect(lambda on: self.desk.switch(id, on))
         self.update_it = Button("", self._update, "primary")
@@ -274,8 +291,8 @@ class PluginPage(ScrollPage):
         if have is None:
             return  # it was removed, and the window drops this page
         on, blocked, newer = desk.is_on(id), desk.is_blocked(id), desk.update_for(id)
-        self.name.setText(have.name)
-        self.about.setText(have.about)
+        self.name.setText(breakable(have.name))
+        self.about.setText(breakable(have.about))
         self.on.setText("On" if on else "Off")
         self.on.setAccessibleName(have.name)
         self.on.setEnabled(on or not blocked)
@@ -309,7 +326,7 @@ class PluginPage(ScrollPage):
             empty(self.askers)
             self._asking = {}
             for a in askers:
-                w = Switch(f"Let {self.desk.here[a].name} {have.offers}")
+                w = Switch(breakable(f"Let {self.desk.here[a].name} {have.offers}"), wrap=True)
                 w.toggled.connect(lambda on, a=a: self.desk.allow(self.id, a, on))
                 self._asking[a] = w
                 self.askers.addWidget(w, 0, LEFT)
@@ -335,10 +352,9 @@ class PluginRow(QFrame):
         super().__init__()
         self._app, self._desk, self._id = app, app.plugins, id
         self.setObjectName("card")
-        self.setMaximumWidth(WIDEST)
         picture = Picture(app.art, 64, glyph_of(id), radius=12)
         picture.show_picture(None, id)
-        self.name, self.about = label("", "strong"), label("", "muted", wrap=True)
+        self.name, self.about = label("", "strong", wrap=True), label("", "muted", wrap=True)
         self.kind = label("", "small", wrap=True)
         self.open = Button("Open", lambda: app.open("plugin", id))
         self.get = Button("Install", self._get, "primary")
@@ -347,13 +363,24 @@ class PluginRow(QFrame):
         words.setSpacing(4)
         for w in (self.name, self.about, self.kind):
             words.addWidget(w)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(16, 14, 16, 14)
-        row.setSpacing(16)
-        row.addWidget(picture, 0, Qt.AlignmentFlag.AlignTop)
-        row.addLayout(words, 1)
+        shown = QHBoxLayout()
+        shown.setSpacing(16)
+        shown.addWidget(picture, 0, Qt.AlignmentFlag.AlignTop)
+        shown.addLayout(words, 1)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
         for b in (self.remove, self.get, self.open):
-            row.addWidget(b)
+            buttons.addWidget(b)
+        self._row = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._row.setContentsMargins(16, 14, 16, 14)
+        self._row.setSpacing(12)
+        self._row.addLayout(shown, 1)
+        self._row.addLayout(buttons)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        ways = QBoxLayout.Direction
+        self._row.setDirection(ways.TopToBottom if self.width() < NARROW else ways.LeftToRight)
 
     @property
     def _offer(self) -> Offer | None:
@@ -363,8 +390,8 @@ class PluginRow(QFrame):
         desk, id = self._desk, self._id
         have, newer = desk.here.get(id), desk.update_for(id)
         shown = have or self._offer
-        self.name.setText(shown.name)
-        self.about.setText(shown.about)
+        self.name.setText(breakable(shown.name))
+        self.about.setText(breakable(shown.about))
         self.kind.setText(f"Runs code · {_origin(desk, id).rstrip('. ') or 'Not from TuneLink'}"
                           f" · Version {shown.version}")  # fmt: skip
         self.open.setVisible(have is not None)
@@ -389,6 +416,8 @@ class PluginRow(QFrame):
 
 class PluginsPage(ScrollPage):
     """Where plugins are found, installed, updated and removed. They are used from the sidebar."""
+
+    widest = WIDEST
 
     def __init__(self, app: Controller):
         super().__init__(app)

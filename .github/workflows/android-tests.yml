@@ -148,6 +148,12 @@ jobs:
         run: |
           $python = "$env:RUNNER_TEMP/built/TuneLink/app/python/python.exe"
           & $python packaging/test_signin_window.py "$env:RUNNER_TEMP/results/sign-in.png"
+      - name: Try the keyboard's keys for playing
+        if: always()
+        working-directory: pc
+        run: |
+          $python = "$env:RUNNER_TEMP/built/TuneLink/app/python/python.exe"
+          & $python packaging/test_media_keys.py
       - name: Test the app's code
         if: always()
         working-directory: pc

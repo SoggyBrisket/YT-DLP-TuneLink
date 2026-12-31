@@ -4,6 +4,8 @@ import tunelink.core.Json
 import tunelink.core.JsonException
 import tunelink.core.Lyrics
 import tunelink.play.Repeat
+import tunelink.update.Step
+import tunelink.update.numbers
 
 /** What the watch and the phone tell each other: docs/watch.md. Both sides must know the same words. */
 object Paths {
@@ -13,11 +15,13 @@ object Paths {
     const val DO = "/tunelink/do"
     const val WORDS = "/tunelink/words"
     const val PICTURE = "/tunelink/picture"
+    const val VERSION = "/tunelink/version"
 
     /** Phone to watch. */
     const val NOW = "/tunelink/now"
     const val LYRICS = "/tunelink/lyrics"
     const val COVER = "/tunelink/cover"
+    const val UPDATE = "/tunelink/update"
 }
 
 data class Node(val id: String, val name: String)
@@ -173,6 +177,42 @@ class Cover(val number: Long, val jpeg: ByteArray) {
             if (end !in 1..20 || data.size - end > MAX_BYTES + 1) return null
             val number = String(data, 0, end, Charsets.US_ASCII).toLongOrNull() ?: return null
             return Cover(number, data.copyOfRange(end + 1, data.size))
+        }
+    }
+}
+
+/** What the phone wants to hear about the watch app's version. With [isGo] the watch also updates itself. */
+data class UpdateAsk(val isGo: Boolean) {
+    fun toBytes(): ByteArray = bytes("go" to isGo)
+
+    companion object {
+        fun from(data: ByteArray): UpdateAsk? = fields(data)?.let { UpdateAsk(it["go"] == true) }
+    }
+}
+
+/** The version of the watch app, and how far its update is. */
+data class WatchVersion(
+    val version: String,
+    /** A newer one that the watch knows of. */
+    val newer: String? = null,
+    val step: Step = Step.NONE,
+    val bytes: Long = 0,
+    val total: Long = 0,
+    /** What went wrong, for the person. */
+    val problem: String? = null,
+) {
+    fun toBytes(): ByteArray = bytes(
+        "version" to version, "newer" to newer, "step" to step.name.lowercase(), "bytes" to bytes, "total" to total, "problem" to problem,
+    )
+
+    companion object {
+        fun from(data: ByteArray): WatchVersion? = fields(data)?.let { f ->
+            val version = f.text("version")?.takeIf { numbers(it) != null } ?: return null
+            val total = f.number("total", 0).coerceAtLeast(0)
+            WatchVersion(
+                version, f.text("newer")?.takeIf { numbers(it) != null }, Step.entries.find { it.name.lowercase() == f["step"] } ?: Step.NONE,
+                f.number("bytes", 0).coerceIn(0, total), total, f.text("problem"),
+            )
         }
     }
 }

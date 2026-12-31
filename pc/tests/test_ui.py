@@ -367,12 +367,28 @@ def test_themes_apply_and_are_kept(app, window):
     assert look.choice == "system"
 
 
+def test_settings_has_tabs(app, window):
+    window.open(Route("settings"))
+    page = window.page
+    assert page.tab == "playback" and page.fetch.isVisible() and not page.window_way.isVisible()
+    page._tabs["account"][1].click()
+    assert page.window_way.isVisible() and not page.fetch.isVisible()
+    window.open(Route("home"))
+    window.open(Route("settings"))
+    assert window.page is page and page.tab == "account"  # as it was left
+    window.app.open("settings", "podcasts")
+    assert page.tab == "podcasts" and page.keep_days.isVisible()
+    window.app.open("settings", "no such tab")
+    assert page.tab == "podcasts"
+    assert [b.isChecked() for _, b in page._tabs.values()].count(True) == 1
+
+
 # --- account ------------------------------------------------------------------------
 
 
 def test_signing_in_with_the_window(app, window):
     account = window.app.account
-    window.open(Route("settings"))
+    window.open(Route("settings", "account"))
     page = window.page
     page.window_way.click()
     app.processEvents()
@@ -398,7 +414,7 @@ def test_signing_in_with_the_window(app, window):
 
 def test_a_sign_in_can_be_cancelled_at_once(app, window):
     account = window.app.account
-    window.open(Route("settings"))
+    window.open(Route("settings", "account"))
     page = window.page
     page.window_way.click()
     page.cancel.click()
@@ -417,7 +433,7 @@ def test_a_slow_check_ends_with_a_message(app, window, monkeypatch):
     monkeypatch.setattr(settings, "_CHECK_SECONDS", 0)
     hold, account = threading.Event(), window.app.account
     account.sign_in_window = lambda checking: (checking(), hold.wait(10))
-    window.open(Route("settings"))
+    window.open(Route("settings", "account"))
     page = window.page
     page.window_way.click()
     wait_for(app, lambda: "too long" in page.problem.text())
@@ -624,7 +640,7 @@ def test_a_song_that_needs_a_sign_in_offers_it(app, window):
     assert (window.action.text(), window.message.text()) == ("Sign in", shown)
     assert window.app.player.track == other(0) and not window.app.player.loading
     window.action.click()
-    assert window.route == Route("settings")
+    assert window.route.page == "settings" and window.page.tab == "account"
 
 
 def test_the_player_stops_asking_when_youtube_refuses(app, window):
@@ -711,7 +727,7 @@ def test_signed_out_a_long_list_offers_the_sign_in_once(app, window, at_once):
     assert len(offers) == len(window.app.service.saved) == 1 and offers[0][1] == "Sign in"
     assert text in offers[0][0] and line(window).sign_in.isVisible()
     line(window).sign_in.click()
-    assert window.route == Route("settings")
+    assert window.route.page == "settings" and window.page.tab == "account"
 
 
 def test_the_list_says_when_the_account_may_be_used(app, window):
@@ -735,6 +751,19 @@ def test_the_choices_about_account_and_pictures_are_kept(app, window):
     assert window.app.store.setting("account_downloads") is False
     assert window.app.store.setting("picture_bytes") == 0
     assert window.app.art._disk.maximumCacheSize() > 10**15
+
+
+def test_how_many_played_songs_stay(app, window):
+    window.open(Route("settings"))
+    page, played = window.page, window.app.played
+    assert page.kept.value() == played.keep == 15
+    page.kept.setValue(38)  # a click can land between two steps
+    assert page.kept.value() == played.keep == window.app.store.setting("played_songs") == 40
+    page.kept.setSliderDown(True)
+    page.kept.setValue(5)
+    assert "last 5 played" in page.kept_text.text() and played.keep == 40  # nothing goes yet
+    page.kept.setSliderDown(False)
+    assert played.keep == window.app.store.setting("played_songs") == 5
 
 
 def test_the_slider_for_songs_with_the_account(app, window):
@@ -1450,6 +1479,10 @@ def test_every_page_fits_the_window(app, window, width):
         inside = window.page.widget() if hasattr(window.page, "widget") else window.page
         assert inside.width() <= window.stack.width(), route
         assert window.width() == width, route
+        for tab in getattr(window.page, "_tabs", ()):
+            window.page.show_tab(tab)
+            app.processEvents()
+            assert inside.width() <= window.stack.width(), tab
 
 
 def test_a_large_library_opens_quickly(app, window):

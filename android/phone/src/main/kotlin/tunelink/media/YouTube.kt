@@ -25,16 +25,48 @@ data class Card(
 /** A titled row of a page. */
 data class Shelf(val title: String, val cards: List<Card> = emptyList(), val tracks: List<Track> = emptyList())
 
+/** YouTube Music draws those of radios and mixes itself. */
+private const val RADIO_PICTURES = "https://music.youtube.com/image/"
 private val PICTURE_SITES = listOf("ytimg.com", "ggpht.com", "googleusercontent.com")
 
 /** The address, if pictures may come from there. A paired device could send any address. */
 fun safePicture(url: String?): String? = url?.takeIf {
+    if (it.startsWith(RADIO_PICTURES)) return it
     val host = Regex("https://([a-z0-9.-]+)/.*").matchEntire(it)?.groupValues?.get(1)
     host != null && PICTURE_SITES.any { site -> host == site || host.endsWith(".$site") }
 }
 
+/**
+ * A small picture of the song on the web, which loads fast. The large one is fetched once the song is played
+ * or downloaded: see Extras.
+ */
 val Track.picture: String?
-    get() = safePicture(thumbnailUrl) ?: videoId?.let { "https://i.ytimg.com/vi/$it/mqdefault.jpg" }
+    get() = safePicture(thumbnailUrl)?.let { smallPicture(it) } ?: videoId?.let(::stillOf)
+
+/** The same in full size, for the song that plays. */
+val Track.largePicture: String?
+    get() = safePicture(thumbnailUrl)?.let { url -> SIZE.replace(url) { sized(it, LARGE_SIDE) } } ?: videoId?.let(::stillOf)
+
+/** The small still that every video has. */
+fun stillOf(videoId: String) = "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
+
+/** For a tile in a row. The page that it opens has the large one. */
+val Card.picture: String?
+    get() = safePicture(thumbnailUrl)?.let { smallPicture(it, CARD_SIDE) }
+
+/** The addresses of YouTube's pictures say which size to send. Any other address stays as it is. */
+private fun smallPicture(url: String, side: Int = SMALL_SIDE): String {
+    STILL.matchEntire(url)?.let { return stillOf(it.groupValues[1]) }
+    return SIZE.replace(url) { if (it.groupValues[1].toInt() > side) sized(it, side) else it.value }
+}
+
+private fun sized(old: MatchResult, side: Int) = if (old.value.startsWith("=s")) "=s$side" else "=w$side-h$side"
+
+private const val SMALL_SIDE = 226
+private const val CARD_SIDE = 320
+private const val LARGE_SIDE = 544 // as finder.py asks for
+private val STILL = Regex("https://i\\.ytimg\\.com/vi(?:_webp)?/([A-Za-z0-9_-]{11})/.*")
+private val SIZE = Regex("=[ws](\\d{1,5})(?:-h\\d{1,5})?")
 
 data class Page(
     val title: String,

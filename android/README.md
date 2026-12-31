@@ -112,7 +112,7 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
   screens take saved covers from `LocalPictures`, as `file://` addresses.
 - The queue holds songs that aren't here yet. `SongDataSource` finds each one when the player opens it: on
   this phone, on a connected PC, or on YouTube. From there it plays while
-  it arrives, into `PlayedSongs`, which keeps the last 15 and gives `Downloads` its copy when one is saved.
+  it arrives, into `PlayedSongs`, which keeps the last few and gives `Downloads` its copy when one is saved.
 - `Imports` copies chosen files into the library. `ChosenMusic.kt` reads them through Android's own file picker, so the app
   needs no permission for storage.
 - `Updates` asks GitHub for the releases at most every 6 hours, and takes the highest finished version with a

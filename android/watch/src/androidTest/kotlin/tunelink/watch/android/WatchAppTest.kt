@@ -30,6 +30,7 @@ import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import tunelink.core.Lyrics
+import tunelink.update.Step
 import tunelink.watch.Act
 import tunelink.watch.Cover
 import tunelink.watch.Line
@@ -38,6 +39,8 @@ import tunelink.watch.Now
 import tunelink.watch.Paths
 import tunelink.watch.Press
 import tunelink.watch.Song
+import tunelink.watch.UpdateAsk
+import tunelink.watch.WatchVersion
 import tunelink.watch.Words
 import tunelink.wear.PlayLine
 
@@ -51,6 +54,7 @@ class WatchAppTest {
     private object Phone : Line {
         lateinit var application: WatchApplication
         val presses = CopyOnWriteArrayList<Press>()
+        val versions = CopyOnWriteArrayList<WatchVersion>()
         @Volatile var now = Now()
 
         /** What the phone says then goes through this watch's real Play services, which can also send to itself. */
@@ -61,6 +65,7 @@ class WatchAppTest {
             real?.let { (line, self) -> return path != Paths.HELLO || line.send(self, Paths.NOW, now.toBytes()) }
             when (path) {
                 Paths.HELLO -> tell()
+                Paths.VERSION -> versions += WatchVersion.from(data)!!
                 Paths.DO -> presses += Press.from(data)!!
                 Paths.PICTURE -> application.remote.heard("phone", Paths.COVER, Cover(7, COVER).toBytes())
                 Paths.WORDS -> application.remote.heard("phone", Paths.LYRICS, Words(SONG.id, LYRICS).toBytes())
@@ -182,6 +187,25 @@ class WatchAppTest {
         } finally {
             Phone.real = null
         }
+    }
+
+    /** The button on the phone, with the app closed here. The app is the newest, or GitHub refuses to answer its own
+     *  machines, as it often does: the phone hears either. */
+    @Test fun looksForAnUpdateWhenThePhoneSaysSo() {
+        waitForText("Paper Lanterns")
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        Phone.versions.clear()
+        val line = PlayLine(application)
+        val self = runBlocking { line.self()!! }
+        assertTrue(runBlocking { line.send(self, Paths.UPDATE, UpdateAsk(isGo = true).toBytes()) })
+        val end = SystemClock.elapsedRealtime() + 40_000
+        while (Phone.versions.none { it.step == Step.CHECKING } || Phone.versions.last().step != Step.NONE) {
+            assertTrue("the phone only heard ${Phone.versions}", SystemClock.elapsedRealtime() < end)
+            Thread.sleep(100)
+        }
+        println("TuneLink watch: ${Phone.versions}")
+        assertEquals(BuildConfig.VERSION_NAME, Phone.versions.last().version)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     }
 
     @Test fun hearsWhyTheWatchRefusesAnUpdate() {

@@ -85,6 +85,30 @@ old actor had written its record.
 Known limit: with three or more devices, two of them can hold different changes under one number if the
 restored device syncs with a device that had seen less of its history before one that had seen more.
 
+## Backup files
+
+A file the person saves and can bring back on any PC or phone. It is not a copy of the library's database, so
+nothing under "Restored backups" applies to it. UTF-8 JSON, at most 64 MB:
+
+    {"tunelink_backup": 1, "from": "pc" or "phone", "made_at": ms,
+     "records": [{"kind", "id", "fields", "stamp"}, ...],
+     "settings": {name: value}, "channels": [podcast channels, from a PC only]}
+
+- `records` are all alive ones. `writes`, `seen`, `changes`, actor and version vector stay out.
+- **Never in the file**: the YouTube sign-in, link keys and paired devices, the network and Wi-Fi switches,
+  plugins and what they may do, searches, songs that were only played. Audio, covers and lyrics aren't in it either.
+- Refuse a file with a higher number than you know, and the whole file if any record breaks a limit below.
+- Bringing back is a change made on this device. For each record, tracks and playlists first:
+  1. Alive here: leave it as it is.
+  2. Deleted here: **touch** it, so it keeps this library's fields.
+  3. Unknown here: save it with the next seq in `writes` and `changes`, and with the **stamp from the file**, so
+     that newer edits on other devices win. Lower a stamp from the future to the current time.
+  Leave out an item whose playlist or track is not alive afterwards. An item that comes back touches both.
+- Settings count only for the kind of device that wrote them, and only where nothing was chosen here yet.
+  Check each like any other input.
+
+So nothing here is removed or replaced. What was deleted since the backup comes back, on synced devices too.
+
 ## Limits
 
 Refuse a whole batch if any record breaks one of these.
@@ -145,6 +169,7 @@ songs played stays on the device. Both platforms must pass `protocol/score-vecto
 | One removes a song, the other had put it in a playlist meanwhile | The song stays |
 | A new, wiped or reinstalled device | Receives everything, deletes nothing |
 | A library restored from an old backup | Starts as a new actor; may bring back a deleted song |
+| A backup file is brought back | What is missing returns, also songs deleted since. Nothing is removed or replaced |
 | A sync would remove 20 songs, 3 playlists or 50 playlist entries | Stops, changes nothing, and asks |
 | Both like or dislike the same song | Every vote counts once, within -100 to 100 |
 | Any removal through sync | Audio files stay on the device |
@@ -163,7 +188,8 @@ came from YouTube keeps its `yt:` id, also if its audio on one device comes from
 
 ## Kept on one device only
 
-Songs that were only played, up to 15 (`docs/design.md`): they have no record at all until they are saved.
+Songs that were only played, 15 unless the person chose another number (`docs/design.md`): they have no record at
+all until they are saved. On the phone their covers go with them.
 
 Audio files (path, size, SHA-256, type) and paired devices. Files are named by a hash of the track id.
 

@@ -18,8 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -53,7 +55,14 @@ import tunelink.Storage
 import tunelink.media.AccountInfo
 import tunelink.media.MediaFailed
 import tunelink.play.PlayedSongs
+import tunelink.play.Sleep
+import tunelink.play.SleepTimer
 
+enum class SettingsTab(val title: String) {
+    PLAYBACK("Playback"), ACCOUNT("Account"), DEVICES("Devices"), STORAGE("Storage"), APPEARANCE("Appearance"), ABOUT("About")
+}
+
+/** Each tab is a few panels. Give a panel a [Heading] only if its tab has more than one. */
 @Composable
 fun SettingsPage(app: App, nav: Nav) {
     val theme by app.settings.theme.state.collectAsState()
@@ -61,78 +70,111 @@ fun SettingsPage(app: App, nav: Nav) {
     val stays by app.settings.stayConnected.state.collectAsState()
     val inTurn by app.settings.downloadInTurn.state.collectAsState()
     val fills by app.settings.fillWaits.state.collectAsState()
+    val evens by app.settings.evenVolume.state.collectAsState()
     val looks by app.settings.lookForUpdates.state.collectAsState()
     val lrclib by app.settings.lrclib.state.collectAsState()
     val wifi by app.devices.usesWifi.collectAsState()
+    val tab = nav.settingsTab
+    val names = rememberLazyListState(maxOf(0, tab.ordinal - 1))
+    LaunchedEffect(tab) { names.animateScrollToItem(maxOf(0, tab.ordinal - 1)) }
     Column {
         PageBar(nav, "Settings")
-        LazyColumn {
-            item { Heading("Theme") }
-            item {
-                LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val isMatching = LOOKS.none { it.id == theme }
-                    item { Swatch("Match phone", LOOKS.take(2), isMatching) { app.settings.theme.set(MATCH_PHONE) } }
-                    items(LOOKS) { l -> Swatch(l.name, listOf(l), theme == l.id) { app.settings.theme.set(l.id) } }
-                }
-            }
-            item { Heading("YouTube account") }
-            item { AccountPanel(app, nav) }
-            item { Heading("Playback") }
-            item {
-                Panel {
-                    Toggle(
-                        "Play songs from YouTube when the queue reaches them",
-                        "Off, songs that aren't on this phone or a connected PC are skipped.", inTurn,
-                    ) { app.settings.downloadInTurn.set(it) }
-                    Toggle(
-                        "Play a saved song while the first one loads",
-                        "A song from YouTube can take up to 40 seconds to start. If nothing plays meanwhile, a song you saved " +
-                            "does. A song that already plays always goes on until the one you picked can start.", fills,
-                    ) { app.settings.fillWaits.set(it) }
-                    Toggle(
-                        "Also look for lyrics on LRCLIB",
-                        "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site, is sent the " +
-                            "song's title, artist, album and length. Nothing about you or your YouTube account is sent.", lrclib,
-                    ) { app.extras.setLrclib(it) }
-                }
-            }
-            item { Heading("Your PC") }
-            item {
-                Panel {
-                    Toggle("Connect by itself", "Looks for your PC while the app is open or playing.", stays) {
-                        app.settings.stayConnected.set(it)
-                    }
-                    Toggle("Use Wi-Fi too", "Faster than Bluetooth when both are on the same network, and just as private. A PC without Bluetooth needs it.", wifi) {
-                        app.scope.launch { app.devices.setUsesWifi(it) }
-                    }
-                    Toggle("Copy songs from the PC", "Every song in your library is copied to this phone while connected.", copies) {
-                        app.settings.copyFromPc.set(it)
-                        if (it) app.devices.syncNow()
-                    }
-                }
-            }
-            item { Heading("Storage") }
-            item { StoragePanel(app) }
-            app.updates?.let { updates ->
-                item { Heading("Updates") }
-                item {
-                    Panel {
-                        Toggle("Look for new versions", "Asks GitHub a few times a day. Nothing is installed until you press Update.", looks) {
-                            app.settings.lookForUpdates.set(it)
+        LazyRow(state = names, contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(SettingsTab.entries) { t -> Chip(t.title, t == tab) { nav.settingsTab = t } }
+        }
+        // By tab, so that each one starts at its top.
+        LazyColumn(state = remember(tab) { LazyListState() }) {
+            when (tab) {
+                SettingsTab.PLAYBACK -> {
+                    item { Heading("Songs") }
+                    item {
+                        Panel {
+                            Toggle(
+                                "Play songs from YouTube when the queue reaches them",
+                                "Off, songs that aren't on this phone or a connected PC are skipped.", inTurn,
+                            ) { app.settings.downloadInTurn.set(it) }
+                            Toggle(
+                                "Play a saved song while the first one loads",
+                                "A song from YouTube can take up to 40 seconds to start. If nothing plays meanwhile, a song you saved " +
+                                    "does. A song that already plays always goes on until the one you picked can start.", fills,
+                            ) { app.settings.fillWaits.set(it) }
                         }
-                        UpdateStatus(updates)
+                    }
+                    item { Heading("Even volume") }
+                    item {
+                        Panel {
+                            Toggle(
+                                "Play all songs about equally loud",
+                                "Loud songs are turned down to the level of quieter ones. Your music files are never changed.", evens,
+                            ) { app.settings.evenVolume.set(it) }
+                        }
+                    }
+                    item { Heading("Sleep timer") }
+                    item { SleepPanel(app) }
+                    item { Heading("Lyrics") }
+                    item {
+                        Panel {
+                            Toggle(
+                                "Also look for lyrics on LRCLIB",
+                                "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site, is sent the " +
+                                    "song's title, artist, album and length. Nothing about you or your YouTube account is sent.", lrclib,
+                            ) { app.extras.setLrclib(it) }
+                        }
                     }
                 }
-            }
-            item { Heading("About") }
-            item {
-                Panel {
-                    Text("TuneLink ${LocalPlatform.current.version}", color = look.text, style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "Songs come from YouTube through yt-dlp. Your library stays on your own devices.",
-                        color = look.muted, style = MaterialTheme.typography.bodySmall,
-                    )
-                    PanelButton("Licences") { nav.open(Route.Licences) }
+                SettingsTab.ACCOUNT -> item { AccountPanel(app, nav) }
+                SettingsTab.DEVICES -> item {
+                    Panel {
+                        Toggle("Connect by itself", "Looks for your PC while the app is open or playing.", stays) {
+                            app.settings.stayConnected.set(it)
+                        }
+                        Toggle("Use Wi-Fi too", "Faster than Bluetooth when both are on the same network, and just as private. A PC without Bluetooth needs it.", wifi) {
+                            app.scope.launch { app.devices.setUsesWifi(it) }
+                        }
+                        Toggle("Copy songs from the PC", "Every song in your library is copied to this phone while connected.", copies) {
+                            app.settings.copyFromPc.set(it)
+                            if (it) app.devices.syncNow()
+                        }
+                    }
+                }
+                SettingsTab.STORAGE -> {
+                    item { Heading("Songs and pictures") }
+                    item { StoragePanel(app) }
+                    item { Heading("Backup") }
+                    item { BackupPanel(app) }
+                }
+                SettingsTab.APPEARANCE -> {
+                    item { Heading("Theme") }
+                    item {
+                        LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            val isMatching = LOOKS.none { it.id == theme }
+                            item { Swatch("Match phone", LOOKS.take(2), isMatching) { app.settings.theme.set(MATCH_PHONE) } }
+                            items(LOOKS) { l -> Swatch(l.name, listOf(l), theme == l.id) { app.settings.theme.set(l.id) } }
+                        }
+                    }
+                }
+                SettingsTab.ABOUT -> {
+                    item {
+                        Panel {
+                            Text("TuneLink ${LocalPlatform.current.version}", color = look.text, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Songs come from YouTube through yt-dlp. Your library stays on your own devices.",
+                                color = look.muted, style = MaterialTheme.typography.bodySmall,
+                            )
+                            PanelButton("Licences") { nav.open(Route.Licences) }
+                        }
+                    }
+                    app.updates?.let { updates ->
+                        item { Heading("Updates") }
+                        item {
+                            Panel {
+                                Toggle("Look for new versions", "Asks GitHub a few times a day. Nothing is installed until you press Update.", looks) {
+                                    app.settings.lookForUpdates.set(it)
+                                }
+                                UpdateStatus(updates)
+                            }
+                        }
+                    }
                 }
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -151,6 +193,30 @@ fun Toggle(title: String, text: String, isOn: Boolean, modifier: Modifier = Modi
             Text(text, style = MaterialTheme.typography.bodySmall, color = look.muted)
         }
         Switch(isOn, onChange)
+    }
+}
+
+@Composable
+private fun SleepPanel(app: App) {
+    val sleep by app.sleep.state.collectAsState()
+    Panel {
+        Text(
+            when (val s = sleep) {
+                Sleep.Off -> "Fall asleep to music"
+                is Sleep.After -> "Stops at " + "%tH:%<tM".format(s.until)
+                Sleep.AtSongEnd -> "Stops when this song ends"
+            },
+            style = MaterialTheme.typography.bodyLarge, color = look.text,
+        )
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Off", sleep == Sleep.Off) { app.sleep.off() }
+            for (n in SleepTimer.MINUTES) Chip("$n min", (sleep as? Sleep.After)?.minutes == n) { app.sleep.after(n) }
+            Chip("End of song", sleep == Sleep.AtSongEnd) { app.sleep.atSongEnd() }
+        }
+        Text(
+            "Pauses the music on this phone when the time is up. Tap the time again to start it over. It works once, then it's off.",
+            style = MaterialTheme.typography.bodySmall, color = look.muted,
+        )
     }
 }
 
@@ -185,6 +251,8 @@ private fun StoragePanel(app: App) {
     val library by app.library.view.collectAsState()
     val played by app.played.state.collectAsState()
     val storage by produceState<Storage?>(null, library, played) { value = withContext(Dispatchers.IO) { app.storage() } }
+    val kept by app.settings.playedSongs.state.collectAsState()
+    var chosen by remember(kept) { mutableStateOf(kept) } // counts once the finger is lifted
     val space by app.settings.pictureSpace.state.collectAsState()
     val s = storage
     Panel {
@@ -198,9 +266,17 @@ private fun StoragePanel(app: App) {
             PanelButton("Delete those songs") { app.clearLoose() }
         }
         Text("${songsText(s.played)} played but not saved, ${sizeText(s.playedBytes)}", style = MaterialTheme.typography.bodyLarge, color = look.text)
+        Text("Keep the last $chosen played songs", style = MaterialTheme.typography.bodyLarge, color = look.text)
+        Slider(
+            chosen.toFloat(), { chosen = (it / PlayedSongs.KEEP_STEP).roundToInt() * PlayedSongs.KEEP_STEP },
+            Modifier.semantics { contentDescription = "Played songs to keep" },
+            valueRange = PlayedSongs.KEEP_CHOICE.run { first.toFloat()..last.toFloat() },
+            steps = PlayedSongs.KEEP_CHOICE.run { (last - first) / PlayedSongs.KEEP_STEP - 1 },
+            onValueChangeFinished = { if (chosen != kept) app.keepPlayed(chosen) },
+        )
         Text(
-            "The last ${PlayedSongs.KEEP} songs you played without saving stay here for a while, so that playing them again " +
-                "or saving them doesn't load them twice. They aren't in your library and don't go to your PC.",
+            "The last $chosen songs you played without saving stay here for a while, so that playing them again " +
+                "or saving them doesn't load them twice. With more, the oldest go. They aren't in your library and don't go to your PC.",
             style = MaterialTheme.typography.bodySmall, color = look.muted,
         )
         if (s.played > 0) PanelButton("Clear played songs") { app.scope.launch(Dispatchers.IO) { app.played.clear() } }

@@ -84,10 +84,7 @@ class Updates(
     private fun check(byHand: Boolean) {
         if (!enter(Step.CHECKING)) return
         try {
-            val newest = releases.newest()
-            settings.updateChecked.set(clock())
-            val found = newest?.takeIf { isNewer(it.version, version) }
-            settings.updateFound.set(found?.let { "${it.version} ${it.bytes} ${it.sha256.orEmpty()}" }.orEmpty())
+            val found = ask()
             now.value = UpdateView(found, isNewest = byHand && found == null)
         } catch (_: IOException) {
             // By itself it just tries again later.
@@ -95,17 +92,36 @@ class Updates(
         }
     }
 
-    /** Downloads the version that was found and installs it. */
+    /** Asks GitHub and remembers the answer. Null if nothing is newer than this app. */
+    private fun ask(): Release? {
+        val newest = releases.newest()
+        settings.updateChecked.set(clock())
+        val found = newest?.takeIf { isNewer(it.version, version) }
+        settings.updateFound.set(found?.let { "${it.version} ${it.bytes} ${it.sha256.orEmpty()}" }.orEmpty())
+        return found
+    }
+
+    /** Downloads the newest version and installs it. Asks GitHub again first, because what was found may be hours old. */
     fun install() {
-        val release = now.value.found ?: return
+        val known = now.value.found ?: return
         if (!installer.isAllowed) {
             now.update { it.copy(problem = NOT_ALLOWED) }
             return installer.askToAllow()
         }
-        if (!enter(Step.DOWNLOADING)) return
+        if (!enter(Step.CHECKING)) return
         job = scope.launch(Dispatchers.IO) {
             val file = File(folder, "TuneLink.apk")
             try {
+                val release = try {
+                    ask()
+                } catch (_: IOException) {
+                    known // no answer, but this one is newer than what runs now
+                }
+                if (release == null) {
+                    now.value = UpdateView(isNewest = true)
+                    return@launch
+                }
+                now.update { it.copy(found = release, step = Step.DOWNLOADING) }
                 folder.mkdirs()
                 releases.download(release, file) { n -> now.update { it.copy(bytes = n) } }
                 now.update { it.copy(step = Step.INSTALLING) }
@@ -152,7 +168,7 @@ class Updates(
 
     companion object {
         private val EVERY = TimeUnit.HOURS.toMillis(6)
-        private const val NO_ANSWER = "Couldn't ask GitHub. Is this phone connected to the internet?"
+        private const val NO_ANSWER = "Couldn't ask GitHub. Is there an internet connection?"
         private const val NO_DOWNLOAD = "The download didn't work. Try again when the connection is better."
         const val NOT_ALLOWED =
             "Android asks once whether TuneLink may install its updates. Turn on “Allow from this source”, come back and press Update."

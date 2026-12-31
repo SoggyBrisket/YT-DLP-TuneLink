@@ -1,6 +1,7 @@
 package tunelink.watch
 
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
@@ -14,6 +15,7 @@ import tunelink.core.Lyrics
 import tunelink.core.Track
 import tunelink.play.Place
 import tunelink.play.Repeat
+import tunelink.update.Step
 
 /** How loud the phone plays. */
 interface Loudness {
@@ -28,7 +30,13 @@ fun interface Shrinker {
 }
 
 /** What the phone knows of a watch, for the person. */
-data class WatchView(val name: String, val state: State) {
+data class WatchView(
+    val id: String,
+    val name: String,
+    val state: State,
+    /** Null until the watch app says it. Older ones never do. */
+    val version: WatchVersion? = null,
+) {
     enum class State {
         /** Connected to the phone, but TuneLink there hasn't been heard since this app started. */
         SILENT,
@@ -85,6 +93,38 @@ class WatchDesk(
         }
     }
 
+    /** What the watches said last about their version, and when. Used from any thread. */
+    private val versions = ConcurrentHashMap<String, Pair<WatchVersion, Long>>()
+    private val askedAt = ConcurrentHashMap<String, Long>()
+
+    /** Has TuneLink on the watch [node] update itself, also while it is closed there. */
+    fun update(node: String) {
+        val before = versions[node]?.first ?: return
+        versions[node] = before.copy(step = Step.CHECKING, bytes = 0, problem = null) to clock()
+        askedAt[node] = clock()
+        app.scope.launch {
+            if (!line.send(node, Paths.UPDATE, UpdateAsk(isGo = true).toBytes())) {
+                versions[node] = before.copy(step = Step.NONE, problem = "The watch can't be reached. Is it close to the phone?") to clock()
+            }
+        }
+    }
+
+    /** Asks for it now and then, and more often while an update runs: the new app answers after the old one ended. */
+    private fun versionOf(node: String): WatchVersion? {
+        val time = clock()
+        val (known, at) = versions[node] ?: (null to time)
+        val isBusy = known != null && known.step != Step.NONE
+        if (askedAt[node].let { it == null || time - it > if (isBusy) ASK_BUSY else ASK }) {
+            askedAt[node] = time
+            app.scope.launch { line.send(node, Paths.UPDATE, UpdateAsk(isGo = false).toBytes()) }
+        }
+        if (isBusy && time - at > LOST) {
+            versions.remove(node)
+            return null
+        }
+        return known
+    }
+
     /** The PC that the watch is about, or null for this phone. */
     private fun shown(): Computers.Pc? {
         val pcs = computers.all()
@@ -110,7 +150,7 @@ class WatchDesk(
                 id in heardOf -> WatchView.State.CLOSED
                 else -> WatchView.State.SILENT
             }
-            WatchView(name, state)
+            WatchView(id, name, state, versionOf(id))
         }
     }
 
@@ -119,6 +159,10 @@ class WatchDesk(
         when (path) {
             Paths.HELLO -> greet(node, isFresh = true)
             Paths.BYE -> synchronized(watches) { watches.remove(node) }
+            Paths.VERSION -> WatchVersion.from(data)?.let {
+                versions[node] = it to clock()
+                synchronized(watches) { heardOf += node }
+            }
             Paths.DO -> Press.from(data)?.let { press ->
                 app.scope.launch(main) {
                     press(press)
@@ -285,5 +329,10 @@ class WatchDesk(
         const val EVERY = 500L
         const val JUMP = 1_500L
         const val BREATH = 2_000L
+        const val ASK = 60_000L
+        const val ASK_BUSY = 10_000L
+
+        /** An updating watch that is silent for so long won't say more. */
+        const val LOST = 120_000L
     }
 }

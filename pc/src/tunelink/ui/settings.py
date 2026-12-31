@@ -1,4 +1,4 @@
-"""The settings page."""
+"""The settings page: a few tabs, each with its cards."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -23,16 +24,18 @@ from shiboken6 import isValid
 from tunelink.core.podcasts import State
 from tunelink.media.account import AccountError, SignInCancelled, firefox_available
 from tunelink.media.fetch import LEAST_CHOICE, MOST_CHOICE, STEP, most_to_keep, risk_text
-from tunelink.media.played import KEEP
+from tunelink.media.played import KEEP_CHOICE, KEEP_STEP
 from tunelink.media.podcasts import KEEP_DAYS
 from tunelink.media.video import HEIGHTS
 
 from .art import DISK_BYTES, NO_LIMIT
+from .backup import BackupPart
 from .cards import Switch, label
 from .controller import Controller, songs
 from .icons import draw
 from .pages import Button, Choice, ScrollPage, empty
 from .playerbar import LineSlider
+from .sleep import AT_END, MINUTES
 from .theme import BY_ID, SYSTEM, THEMES, Theme, look
 from .updates import UpdatePart, Updates
 
@@ -135,18 +138,100 @@ class _Slider(LineSlider):
         event.ignore()  # it scrolls the page, and must not raise the limit on the way
 
 
+class _Tabs(QWidget):
+    """The names of the tabs, on as many lines as they need."""
+
+    GAP = 8
+
+    def __init__(self):
+        super().__init__()
+        self.group = QButtonGroup(self)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def add(self, name: str, action: Callable[[], None]) -> Button:
+        b = Button(name, action, "chip")
+        b.setParent(self)
+        b.setCheckable(True)
+        self.group.addButton(b)
+        return b
+
+    def _places(self, width: int) -> list[QRect]:
+        x = y = 0
+        places = []
+        for b in self.group.buttons():
+            size = b.sizeHint()
+            if x and x + size.width() > width:
+                x, y = 0, y + size.height() + self.GAP
+            places.append(QRect(x, y, size.width(), size.height()))
+            x += size.width() + self.GAP
+        return places
+
+    def heightForWidth(self, width: int) -> int:
+        return max((place.bottom() + 1 for place in self._places(width)), default=0)
+
+    def sizeHint(self) -> QSize:
+        width = sum(b.sizeHint().width() + self.GAP for b in self.group.buttons())
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(100, 34)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        for b, place in zip(self.group.buttons(), self._places(self.width()), strict=True):
+            b.setGeometry(place)
+
+
 class SettingsPage(ScrollPage):
+    """Open a tab with Route("settings", its name in small letters)."""
+
+    widest = 880
+
     def __init__(self, app: Controller, updates: Updates):
         super().__init__(app)
         self._busy: object = None  # the attempt to sign in that is running
         self.body.addWidget(label("Settings", "heading"))
-        self._themes()
-        self._account_part()
-        self._playback()
-        self._podcasts()
-        self._devices()
-        self._storage()
-        about = self._part("About")
+        self._names = _Tabs()
+        self.body.addWidget(self._names)
+        self._tabs: dict[str, tuple[QWidget, Button]] = {}
+        self.tab = ""  # the open one
+        for name, fill in (
+            ("Playback", self._playback),
+            ("Podcasts", self._podcasts),
+            ("Account", self._account_part),
+            ("Devices", self._devices),
+            ("Storage", self._storage),
+            ("Appearance", self._themes),
+            ("About", lambda: self._about(updates)),
+        ):
+            self._add_tab(name)
+            fill()
+        self._show_sizes()
+        self.show_tab("playback")
+
+    def _add_tab(self, name: str) -> None:
+        """What `_part` makes from now on is in this one."""
+        holder, key = QWidget(), name.lower()
+        self._cards = QVBoxLayout(holder)
+        self._cards.setContentsMargins(0, 0, 0, 0)
+        self._cards.setSpacing(16)
+        holder.hide()
+        self.body.addWidget(holder)
+        self._tabs[key] = holder, self._names.add(name, lambda: self.show_tab(key))
+
+    def show_tab(self, key: str) -> None:
+        if key not in self._tabs or key == self.tab:
+            return
+        self.tab = key
+        for name, (holder, button) in self._tabs.items():
+            holder.setVisible(name == key)
+            button.setChecked(name == key)
+        self.verticalScrollBar().setValue(0)
+
+    def _about(self, updates: Updates) -> None:
+        about = self._part("TuneLink")
         about.addWidget(UpdatePart(updates))
         text = (
             "yt-dlp, which finds and downloads the music, updates itself. Only download music you"
@@ -163,12 +248,11 @@ class SettingsPage(ScrollPage):
     def _part(self, title: str) -> QVBoxLayout:
         card = QFrame()
         card.setObjectName("card")
-        card.setMaximumWidth(880)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(20, 16, 20, 18)
         layout.setSpacing(10)
         layout.addWidget(label(title, "section"))
-        self.body.addWidget(card)
+        self._cards.addWidget(card)
         return layout
 
     # --- themes ---------------------------------------------------------------------
@@ -388,7 +472,7 @@ class SettingsPage(ScrollPage):
     # --- playback and storage -------------------------------------------------------
 
     def _playback(self) -> None:
-        part = self._part("Playback")
+        part = self._part("Songs")
         self.fetch = Switch("Play songs from YouTube when the queue reaches them")
         self.fetch.setChecked(self.app.player.fetches)
         self.fetch.toggled.connect(self._set_fetch)
@@ -411,10 +495,22 @@ class SettingsPage(ScrollPage):
         )
         part.addWidget(label(text, "muted", wrap=True))
 
+        part = self._part("Even volume")
+        self.evens = Switch("Play all songs about equally loud")
+        self.evens.setChecked(self.app.player.evens)
+        self.evens.toggled.connect(self._set_evens)
+        part.addWidget(self.evens)
+        text = (
+            "Loud songs are turned down and quiet ones up a little, also for plugins like Music"
+            " through my mic. Your music files are never changed."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+
+        self._sleep_part()
+        part = self._part("Lyrics")
         self.lrclib = Switch("Also look for lyrics on LRCLIB")
         self.lrclib.setChecked(self.app.extras.uses_lrclib)
         self.lrclib.toggled.connect(self.app.extras.set_lrclib)
-        part.addSpacing(6)
         part.addWidget(self.lrclib)
         text = (
             "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site,"
@@ -423,13 +519,50 @@ class SettingsPage(ScrollPage):
         )
         part.addWidget(label(text, "muted", wrap=True))
 
+    def _sleep_part(self) -> None:
+        part, sleep = self._part("Sleep timer"), self.app.sleep
+        row = QHBoxLayout()
+        self.sleep_text = label("", wrap=True)
+        self.sleep = Choice()
+        self.sleep.addItem("Off", None)
+        for minutes in MINUTES:
+            self.sleep.addItem(f"{minutes} minutes", minutes)
+        self.sleep.addItem("When this ends", AT_END)
+        self.sleep.setAccessibleName("Sleep timer")
+        self.sleep.activated.connect(lambda: sleep.set(self.sleep.currentData()))
+        row.addWidget(self.sleep_text, 1)
+        row.addWidget(self.sleep)
+        part.addLayout(row)
+        text = (
+            "Pauses songs and episodes on this PC when the time is up. Choose the time again to"
+            " start it over. It works once, then it's off."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+        sleep.changed.connect(self._show_sleep)
+        self._show_sleep()
+
+    def _show_sleep(self) -> None:
+        sleep = self.app.sleep
+        self.sleep.setCurrentIndex(self.sleep.findData(sleep.choice))
+        if sleep.until:
+            text = f"Stops at {sleep.until:%H:%M}"
+        elif sleep.choice == AT_END:
+            text = "Stops when this song or episode ends"
+        else:
+            text = "Fall asleep to music or a podcast"
+        self.sleep_text.setText(text)
+
     def _set_fetch(self, on: bool) -> None:
         self.app.player.fetches = on
         self.app.store.set_setting("fetch", on)
         self.app.player.queue_changed.emit()
 
+    def _set_evens(self, on: bool) -> None:
+        self.app.player.set_evens(on)
+        self.app.store.set_setting("even_volume", on)
+
     def _podcasts(self) -> None:
-        part = self._part("Podcasts")
+        part = self._part("New episodes")
         desk, now = self.app.podcasts, self.app.podcasts.engine.settings
         background = self.app.background
         self.background = Switch("Keep looking when the window is closed")
@@ -459,6 +592,7 @@ class SettingsPage(ScrollPage):
         row.addWidget(self.quality)
         part.addLayout(row)
 
+        part = self._part("Space")
         self.keep_text = label("", wrap=True)
         self.keep_days = _Slider("Days that watched episodes stay")
         self.keep_days.setRange(*KEEP_DAYS)
@@ -484,7 +618,6 @@ class SettingsPage(ScrollPage):
         )
         part.addWidget(label(text, "muted", wrap=True))
         self._episodes = self._line(part, Button("Open folder", self._open_episodes))
-        self._show_podcasts()
 
     def _set_keep_days(self, days: int) -> None:
         self.app.podcasts.set(keep_days=days)
@@ -511,7 +644,7 @@ class SettingsPage(ScrollPage):
         self.app.store.set_setting("fill_waits", on)
 
     def _devices(self) -> None:
-        part = self._part("Devices")
+        part = self._part("Songs from your phone")
         manager = self.app.manager
         self.copies = Switch("Copy songs saved on your phone to this PC")
         self.copies.setChecked(manager.copies_saved)
@@ -525,16 +658,23 @@ class SettingsPage(ScrollPage):
         part.addWidget(label(text, "muted", wrap=True))
 
     def _storage(self) -> None:
-        part = self._part("Storage")
+        part = self._part("Songs")
         self._music = self._line(part, Button("Open folder", self._open_folder))
         self._played = self._line(part, Button("Clear played songs", self._clear_played))
-        text = (
-            f"The last {KEEP} songs you played without saving stay here for a while, so that"
-            " playing them again or saving them doesn't load them twice. They aren't in your"
-            " library and don't go to your devices."
-        )
-        part.addWidget(label(text, "muted", wrap=True))
-        part.addSpacing(6)
+        self.kept = _Slider("Played songs to keep")
+        self.kept.setRange(*KEEP_CHOICE)
+        self.kept.setSingleStep(KEEP_STEP)
+        self.kept.setPageStep(KEEP_STEP)
+        self.kept.setValue(self.app.played.keep)
+        self.kept.setMaximumWidth(420)
+        self.kept.valueChanged.connect(self._choose_kept)
+        self.kept.sliderReleased.connect(self._set_kept)
+        self.kept_text = label("", wrap=True)
+        self.kept_about = label("", "muted", wrap=True)
+        for w in (self.kept_text, self.kept, self.kept_about):
+            part.addWidget(w)
+        self._show_kept()
+        part = self._part("Pictures")
         self._pictures = self._line(part, Button("Clear pictures", self._clear_pictures))
         row = QHBoxLayout()
         title = label("Space for pictures")
@@ -554,6 +694,32 @@ class SettingsPage(ScrollPage):
             " don't count here and are never removed."
         )
         part.addWidget(label(text, "muted", wrap=True))
+        self._part("Backup").addWidget(BackupPart(self.app))
+
+    def _show_kept(self) -> None:
+        keep = self.kept.value()
+        self.kept_text.setText(f"Keep the last {keep} played songs")
+        self.kept_about.setText(
+            f"The last {keep} songs you played without saving stay here for a while, so that"
+            " playing them again or saving them doesn't load them twice. With more, the oldest"
+            " go. They aren't in your library and don't go to your devices."
+        )
+
+    def _choose_kept(self, value: int) -> None:
+        keep = round(value / KEEP_STEP) * KEEP_STEP
+        if keep != value:
+            self.kept.setValue(keep)  # comes back here
+            return
+        self._show_kept()
+        if not self.kept.isSliderDown():  # on the way to a number, no song may be deleted
+            self._set_kept()
+
+    def _set_kept(self) -> None:
+        keep = self.kept.value()
+        if keep == self.app.played.keep:
+            return
+        self.app.store.set_setting("played_songs", keep)
+        self.app.played.keep = keep
         self._show_sizes()
 
     def _set_space(self) -> None:

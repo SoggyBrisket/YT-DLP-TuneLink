@@ -6,11 +6,16 @@ in 16 bits. The plugin answers on its standard output with one JSON object on a 
 ends, a plugin has to end too.
 
 To the plugin, by `t`:
-    hello   v (this version of the messages), settings (what it saved last, or {})
+    hello   v (this version of the messages), settings (what it saved last, or {}), components (the
+            folder with a newer yt-dlp and ytmusicapi than Python's own, or "") (4)
     set     id, value: the person changed something on its panel
     press   id: the person pressed a button there
     asked   by (a plugin's id), name, data: another plugin asks for what this one offers (2)
     answer  by, data: from the plugin that was asked, or with `refused` in place of data (2)
+    song    the song in the player bar, whenever something of this changes: id, title, artists,
+            ms (its length or null), playing, looking (for lyrics), and lyrics: null, or timed,
+            source and lines, each with its time in ms or null. Without a song, id is "".
+            Only with the permission `song` (4)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them
@@ -23,7 +28,8 @@ From the plugin:
     answer  plugin, data: to one that asked (2)
     search  text: open TuneLink's search with it, just after the person pressed a button there (2)
     pause   stop TuneLink's own sound, because the plugin plays something itself (3)
-(2) and (3) came with that version of the messages. Anything else is passed over, so
+    next    go on to the next song. Only with the permission `song` (4)
+(2), (3) and (4) came with that version of the messages. Anything else is passed over, so
 that both sides can learn new words.
 """
 
@@ -94,11 +100,19 @@ class Host(QObject):
     sound_wanted = Signal(bool)
     search_wanted = Signal(str)
     pause_wanted = Signal()
+    next_wanted = Signal()
     asks = Signal(str, object)  # another plugin's id, and data for it
     answers = Signal(str, object)
     ended = Signal(bool)  # whether it ended by itself, which it shouldn't
 
-    def __init__(self, manifest: Manifest, folder: Path, settings: dict, parent: QObject):
+    def __init__(
+        self,
+        manifest: Manifest,
+        folder: Path,
+        settings: dict,
+        parent: QObject,
+        components: Path | None = None,
+    ):
         super().__init__(parent)
         self.manifest, self.folder = manifest, folder
         self.items: list[dict[str, Any]] = []
@@ -113,7 +127,7 @@ class Host(QObject):
         self._process.errorOccurred.connect(self._failed)
         # -I also keeps Python from loading anything that lies beside main.py.
         self._process.start(python(), ["-I", "-u", str(folder / PROGRAM)])
-        self.send("hello", v=API, settings=settings)
+        self.send("hello", v=API, settings=settings, components=str(components or ""))
         self._second = QTimer(self, interval=1000)
         self._second.timeout.connect(self._new_second)
         self._second.start()
@@ -191,6 +205,8 @@ class Host(QObject):
                 self.search_wanted.emit(words)
         elif t == "pause":
             self.pause_wanted.emit()
+        elif t == "next" and "song" in self.manifest.permissions:
+            self.next_wanted.emit()
         elif t == "say" and isinstance(text, str):
             self.said.emit(" ".join(text.split())[:200])
 

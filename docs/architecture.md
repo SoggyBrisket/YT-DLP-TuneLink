@@ -30,7 +30,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             guest.py  a yt-dlp that is kept ready for playing
             saved_pages.py  the last account pages
             finder.py  looks up covers, details, lyrics    extras.py  does so for the whole library
-            played.py  songs that play while they arrive, and the last 15
+            played.py  songs that play while they arrive, and the last few
             incoming.py  music files that the person already has
             covers.py  saved pictures               tags.py  writes them into new m4a files
             channels.py  what a channel has published    video.py  gets one episode
@@ -45,6 +45,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
     ui/     window.py  sidebar, history, messages    controller.py  what a person can do with songs
             pages.py, settings.py, devices.py        player.py  queue, shuffle, repeat
             theme.py, icons.py, art.py  the look     devices_stream.py  plays from a device
+            backup.py  the backup file's part of Settings
             podcasts.py, watch.py, podcast_desk.py  episodes    background.py  without the window
             playerbar.py  the player at the bottom   waiting.py  the line about the song that comes
             plugins.py, plugin_desk.py  the Plugins page, and what is on
@@ -84,6 +85,12 @@ leaves the PC. Checked against the real Shazam, but **the PC's own sound is not 
 `world-radio` has a window of its own with a map, and plays the stations itself. Its stations come from Radio Browser and
 are asked for only once the map is near and stands still. **Not yet tried on real Windows with sound.**
 
+`music-video` has a window of its own. It finds the artist's video on YouTube Music by the song's name, asks yt-dlp as
+a guest where it is, and reads picture and sound in pieces of 1 MB, a few seconds ahead. PyAV joins them in memory,
+and nothing is written to disk. **Only tried with made-up videos**: YouTube isn't reachable where it was built.
+
+- **Version 4 of the messages** has a permission `song`: which song plays, whether it plays, and its lyrics. A plugin
+  with it can also go on to the next song. It also says where TuneLink keeps its newer yt-dlp.
 - **Version 3 of the messages** lets a plugin with sound of its own pause TuneLink's.
 - **Version 2 of the messages** (TuneLink 0.10) lets a plugin open TuneLink's search within 3 seconds of a press on its
   card, and ask another plugin for what that one `offers` in its `plugin.json`. A plugin that needs it says
@@ -163,6 +170,14 @@ two things that Wine lacks and Windows 10 has: `icuuc.dll`, and colour profiles 
 `media/played.py` and the phone's `PlayedSongs.kt` keep these files in `played/`, beside the folder with the
 music, with `played.json` for the next start. Playing loads each song once, as it is listened to. Nothing is
 done to look like another program.
+
+### All songs about equally loud
+
+`media/loudness.py` and the phone's `play/Levels.kt` measure each song once (EBU R 128), as soon as all of it is here,
+and keep the result in `loudness.txt` on that device. The player then turns the song down or up to -16 LUFS. Only the
+volume it is played with changes, never the file. A song that isn't measured yet is taken for -10 LUFS, and glides
+to its own volume. The next song is measured ahead. On the phone a song never gets louder than its file, on the PC
+only as far as the person's volume leaves room. Sound that plugins get (`Player.sound`) is evened out too.
 
 ### Why a song takes a while to start
 

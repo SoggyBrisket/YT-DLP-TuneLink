@@ -7,7 +7,7 @@ import pytest
 from tunelink.core.model import Track
 from tunelink.core.store import Store
 from tunelink.media import played
-from tunelink.media.played import KEEP, PlayedSongs, Reading
+from tunelink.media.played import KEEP, PlayedSongs, Reading, checked_keep
 from tunelink.media.service import MediaFolder, MediaService
 from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
 
@@ -171,6 +171,22 @@ def test_keeps_the_last_songs_also_after_a_restart(songs, tap, tmp_path):
     again.only({song(5).id})  # it plays
     again.clear()
     assert again.tracks() == [song(5)]
+
+
+def test_keeps_as_many_as_the_person_chose(songs):
+    def hear(n):
+        songs.only({song(n).id})
+        copy = songs.get(song(n))
+        wait_for(lambda: copy.done)
+
+    for n in range(8):
+        hear(n)
+    songs.only({song(1).id})  # plays again, so it isn't touched
+    songs.keep = 5
+    assert songs.tracks() == [song(n) for n in (7, 6, 5, 4, 1)]
+    hear(8)
+    assert len(songs.tracks()) == 5
+    assert [checked_keep(v) for v in (None, "9", True, 0, 40, 999)] == [15, 15, 15, 5, 40, 100]
 
 
 @pytest.mark.parametrize("text", ["", "{", "[1]", '[{"id": "x"}]', json.dumps({"a": 1})])

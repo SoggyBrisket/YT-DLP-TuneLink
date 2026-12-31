@@ -9,8 +9,12 @@ and an Android phone over Bluetooth, or over your home network.
   (create, rename, reorder, undo), download, a player with queue and repeat, like and dislike songs, and
   a smart shuffle that favours the ones you like. Seven themes. Tested with made-up search results,
   **not yet against the real YouTube**.
-- In both apps a song plays as soon as its first part is here, without being saved. The last 15 stay for a
+- In both apps a song plays as soon as its first part is here, without being saved. The last 15 (or 5 to 100) stay for a
   while, and Save keeps one.
+- In both apps songs play about equally loud without changing the files, a sleep timer stops the music, and Settings
+  has tabs. In the PC app the keyboard's keys for playing also work behind other windows.
+- Both apps save the library, scores and settings to a backup file, and bring back what is missing. The music itself
+  isn't in it. Tested with made-up libraries.
 - Both apps save each song's cover, details and, where there are any, lyrics, and pass them on when they
   sync. They work offline, and new m4a files carry them inside. Lyrics come from YouTube Music, then from
   [LRCLIB](https://lrclib.net), which is sent the song's title, artist, album and length; Settings can turn

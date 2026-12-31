@@ -85,6 +85,9 @@ class Extras(
     /** The saved cover, or else where it is on the web. */
     fun pictureOf(track: Track): String? = pictures.value[track.id] ?: track.picture
 
+    /** The same for Android's own controls, which show it large and keep what they got first. */
+    fun largePictureOf(track: Track): String? = pictures.value[track.id] ?: track.largePicture
+
     suspend fun lyrics(trackId: String): Lyrics? = withContext(Dispatchers.IO) { store.lyrics(trackId) }
 
     /** After covers or lyrics came from anywhere. */
@@ -93,6 +96,11 @@ class Extras(
             picturesNow.value = covers.all().mapValues { (_, file) -> "file://${file.path}" }
             revNow.value = store.extrasRev()
         }
+    }
+
+    /** Only songs that are saved, or in [played], keep their large picture. The others show the small one again. */
+    suspend fun dropLoose(played: Set<String>) {
+        if (withContext(Dispatchers.IO) { covers.dropLoose(played) }) refresh()
     }
 
     /** Saves what was found. Blocks. True if the song's details changed. */

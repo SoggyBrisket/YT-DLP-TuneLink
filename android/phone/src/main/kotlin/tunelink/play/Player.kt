@@ -64,6 +64,12 @@ interface Player {
     fun jumpTo(index: Int)
     fun removeAt(index: Int)
     fun toggle()
+
+    /** Silence, also from a song that is still on its way. Can be called on any thread. */
+    fun pause()
+
+    /** Stops when this song ends, and then calls [then]. Null takes that back. */
+    fun stopAtEnd(then: (() -> Unit)?)
     fun next()
     fun previous()
     fun seekTo(positionMs: Long)

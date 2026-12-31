@@ -17,6 +17,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
+    QStyleOptionComboBox,
+    QStylePainter,
     QVBoxLayout,
     QWidget,
 )
@@ -35,7 +40,7 @@ from .icons import pixmap as icon_pixmap
 from .incoming import ImportLine
 from .player import Origin, library_origin
 from .playerbar import Elided
-from .theme import PAGE_MARGIN, look
+from .theme import PAGE_MARGIN, look, plain
 from .tracklist import TrackList
 
 FEW_SONGS = 6
@@ -62,6 +67,39 @@ class Button(QPushButton):
             self.setIcon(QIcon(icon_pixmap(self._icon, colour, 18, 2.0)))
 
 
+class ShortButton(Button):
+    """A button that ends its text in … when there is no room for all of it."""
+
+    def __init__(self, text: str, action: Callable[[], Any]):
+        super().__init__(text, action)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setAccessibleName(text)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(80, super().minimumSizeHint().height()).boundedTo(self.sizeHint())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        short = self.width() < self.sizeHint().width()
+        self.setToolTip(plain(self.text()) if short else "")
+
+    def paintEvent(self, event) -> None:
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        room = self.width() - (self.sizeHint().width() - self._wide(self.text()))
+        if self._wide(self.text()) > room:
+            option.text = self.fontMetrics().elidedText(
+                self.text(), Qt.TextElideMode.ElideRight, room
+            )
+        QStylePainter(self).drawControl(QStyle.ControlElement.CE_PushButton, option)
+
+    def _wide(self, text: str) -> int:
+        return self.fontMetrics().horizontalAdvance(text)
+
+
 def empty(layout: QVBoxLayout, keep: int = 0) -> None:
     """Remove all but the first few things in it."""
     while layout.count() > keep:
@@ -81,6 +119,11 @@ def length_text(tracks: list[Track]) -> str:
 class ScrollPage(QScrollArea):
     """A page that scrolls as one, like a web page."""
 
+    # The most that its contents take, for pages of text. Boxes in it mustn't have a maximum width
+    # of their own: Qt then works out their height as if they were as wide as the page, and cuts
+    # their texts off.
+    widest: int | None = None
+
     def __init__(self, app: Controller):
         super().__init__()
         self.app = app
@@ -89,12 +132,24 @@ class ScrollPage(QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         inside = QWidget()
         inside.setObjectName("page")
-        self.body = QVBoxLayout(inside)
+        # Not body.setAlignment(AlignTop): that never gives it more height than its texts would need
+        # on a wide page, and cuts them off on a narrow one.
+        whole = QVBoxLayout(inside)
+        whole.setContentsMargins(0, 0, 0, 0)
+        whole.setSpacing(0)
+        self.body = QVBoxLayout()
+        whole.addLayout(self.body)
+        whole.addStretch(1)
         self.body.setContentsMargins(PAGE_MARGIN, 24, PAGE_MARGIN, 32)
         self.body.setSpacing(20)
-        self.body.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.setWidget(inside)
         self.into = self.body  # where shelves and notices are added
+
+    def resizeEvent(self, event) -> None:
+        if self.widest:
+            spare = self.viewport().width() - PAGE_MARGIN - self.widest
+            self.body.setContentsMargins(PAGE_MARGIN, 24, max(PAGE_MARGIN, spare), 32)
+        super().resizeEvent(event)
 
     def tint(self) -> Any:
         """The colour at the top of the page, or None."""
@@ -194,9 +249,16 @@ class Choice(QComboBox):
         event.ignore()  # it scrolls the page, and must not change the choice on the way
 
     def paintEvent(self, event) -> None:
-        super().paintEvent(event)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = self.fontMetrics().elidedText(
+            self.currentText(), Qt.TextElideMode.ElideRight, self.width() - 46
+        )
+        p = QStylePainter(self)
+        p.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        p.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
         middle = (self.height() - 16) // 2
-        draw(QPainter(self), "down", look.theme.muted, self.width() - 26, middle, 16)
+        draw(p, "down", look.theme.muted, self.width() - 26, middle, 16)
 
 
 class _Glyph(QWidget):
@@ -534,7 +596,7 @@ class BatchLine(QWidget):
         super().__init__()
         self._app = app
         self.text = label("", "strong", wrap=True)
-        self.sign_in = Button("Sign in", lambda: app.open("settings"), "primary")
+        self.sign_in = Button("Sign in", lambda: app.open("settings", "account"), "primary")
         self.button = Button("Stop", self._press)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
@@ -918,7 +980,7 @@ class AccountPage(ScrollPage):
         line = QHBoxLayout(self.trouble)
         line.setContentsMargins(0, 0, 0, 0)
         self.trouble_text = label("", "strong", wrap=True)
-        self.sign_in = Button("Open Settings", lambda: app.open("settings"), "primary")
+        self.sign_in = Button("Open Settings", lambda: app.open("settings", "account"), "primary")
         line.addWidget(self.trouble_text, 1)
         line.addWidget(self.sign_in)
         self.trouble.hide()
@@ -981,7 +1043,7 @@ class AccountPage(ScrollPage):
             " downloading work without it."
         )
         self.notice("playlist", "See your mixes and playlists", text,
-                    Button("Open Settings to sign in", lambda: self.app.open("settings"),
+                    Button("Open Settings to sign in", lambda: self.app.open("settings", "account"),
                            "primary"))  # fmt: skip
 
     def _still_theirs(self) -> bool:

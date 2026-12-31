@@ -6,8 +6,10 @@ import java.io.File
 import java.io.IOException
 import javax.imageio.ImageIO
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import tunelink.TestDatabase
@@ -36,6 +38,27 @@ class CoverFolderTest {
         for ((data, isGood) in webps) assertEquals("image/webp".takeIf { isGood }, CoverFolder.pictureType(data))
         for (bad in listOf("<svg/>", "", "RIFF", "\u0089PNG")) assertNull(CoverFolder.pictureType(bad.toByteArray(Charsets.ISO_8859_1)))
         assertNull(CoverFolder.pictureType(picture("jpg", 100, 100).copyOf(30)))
+    }
+
+    @Test
+    fun `only played songs lose their picture, and can be looked up again`(@TempDir folder: File) {
+        val store = Store(TestDatabase())
+        val audio = AudioFolder(folder, store)
+        val ids = listOf("saved", "removed", "here", "played", "gone", "gone too").associateWith { "yt:$it" } + ("file" to "file:x")
+        val shared = picture("jpg", 50, 50)
+        for (id in ids.values) audio.covers.adopt(id, if (id == "yt:gone too") picture("jpg", 60, 60) else shared)
+        for (id in ids.values) store.setLooked(id, setOf("cover", "lyrics"))
+        for (name in listOf("saved", "removed")) store.addTrack(Track(ids.getValue(name), name))
+        store.removeTrack("yt:removed") // Undo brings it back
+        audio.adopt("yt:here", File(folder, "new").apply { writeText("sound") }, "audio/mp4")
+
+        assertTrue(audio.covers.dropLoose(setOf("yt:played")))
+        val left = ids.values.toSet() - "yt:gone" - "yt:gone too"
+        assertEquals(left, audio.covers.all().keys)
+        assertEquals(1, File(folder, "covers").list()!!.size)
+        assertEquals(left, store.looked(60_000).filter { it.second == "cover" }.map { it.first }.toSet())
+        assertTrue(("yt:gone" to "lyrics") in store.looked(60_000))
+        assertFalse(audio.covers.dropLoose(setOf("yt:played")))
     }
 
     @Test

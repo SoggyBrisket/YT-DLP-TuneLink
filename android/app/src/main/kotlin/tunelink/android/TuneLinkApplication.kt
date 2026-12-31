@@ -33,6 +33,7 @@ import tunelink.media.HelperSongFiles
 import tunelink.media.HelperYouTube
 import tunelink.phone.BluetoothDialer
 import tunelink.phone.PreferenceValues
+import tunelink.phone.SongDecoder
 import tunelink.phone.WifiSockets
 import tunelink.phone.shrinkCover
 import tunelink.ui.Nav
@@ -103,6 +104,7 @@ class TuneLinkApplication : Application() {
                     scope, settings, BuildConfig.VERSION_NAME, Releases(), updater, File(cacheDir, "update"),
                 ),
                 homeNetwork = HomeNetwork(wifi::open, wifi::isOnVpn),
+                listening = SongDecoder,
                 makePlayer = { player.also { p -> p.use(it) } },
             )
             app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)

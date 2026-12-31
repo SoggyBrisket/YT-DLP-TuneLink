@@ -36,6 +36,7 @@ from .model import (
     PlaylistItem,
     Position,
     Removals,
+    Restored,
     Track,
     VersionVector,
 )
@@ -604,6 +605,52 @@ class Store:
             if removals.is_large and not allow_large_removal:
                 raise LargeRemoval(removals)  # rolls back
             return removals
+
+    # --- backup files ---------------------------------------------------------------
+
+    def backup(self) -> list[dict[str, Any]]:
+        """Everything in the library, for a file. Without the counting that belongs to sync."""
+        rows = map(self._decode, self._query("SELECT * FROM records WHERE alive ORDER BY kind, id"))
+        return [{k: r[k] for k in ("kind", "id", "fields", "stamp")} for r in rows]
+
+    def restore(self, records: Iterable[Any]) -> Restored:
+        """Bring back what backup() had and the library lacks. Changes and removes nothing that is
+        there. All of it or nothing. The rules: docs/data-model.md, "Backup files"."""
+        none = {"writes": {}, "seen": {}, "changes": {}}
+        found = [_validated({**r, **none} if isinstance(r, dict) else r) for r in records]
+        found.sort(key=lambda r: KINDS.index(r["kind"]))  # an item needs its playlist and song
+        back: dict[str, set[str]] = {kind: set() for kind in KINDS}
+        used = set()
+        with self._tx():
+            newest = self._get("hlc")
+            latest = max(newest, self._clock() << 16)
+            for r in found:
+                kind, id = r["kind"], r["id"]
+                if self._is_alive(kind, id):
+                    continue
+                if kind == "item":
+                    of = {
+                        ("playlist", r["fields"]["playlist_id"]),
+                        ("track", r["fields"]["track_id"]),
+                    }
+                    if not all(self._is_alive(*o) for o in of):
+                        continue
+                    used |= of
+                if self._load(kind, id):
+                    self._touch(kind, id)
+                else:
+                    # The old stamp, so that newer edits on other devices win.
+                    r["stamp"] = [min(r["stamp"][0], latest), r["stamp"][1]]
+                    newest = max(newest, r["stamp"][0])
+                    actor, seq = self._next_seq()
+                    r["writes"], r["changes"] = {actor: seq}, {actor: seq}
+                    self._save(r)
+                back[kind].add(id)
+            for kind, id in sorted(used):
+                if id not in back[kind]:
+                    self._touch(kind, id)
+            self._set("hlc", newest)
+        return Restored(*(len(back[kind]) for kind in KINDS))
 
     # --- this device only: audio files and paired devices ---------------------------
 

@@ -70,7 +70,7 @@ class PodcastDesk(QObject):
     def use_account(self, e: Episode) -> None:
         account = self._app.account
         if account.state != "signed_in":
-            self._app.open("settings")
+            self._app.open("settings", "account")
             self._app.say("Sign in to YouTube here first. Then the episode can be downloaded.")
             return
         # Its row shows how it goes, and why it failed.

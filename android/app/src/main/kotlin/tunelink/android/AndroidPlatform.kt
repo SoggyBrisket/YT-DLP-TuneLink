@@ -17,6 +17,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -49,6 +50,9 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import tunelink.media.Chosen
@@ -63,8 +67,9 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
     override val version: String get() = BuildConfig.VERSION_NAME
 
     @Composable
-    override fun WebPicture(url: String, modifier: Modifier) =
-        AsyncImage(model = url, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
+    override fun WebPicture(url: String, modifier: Modifier, onFailed: () -> Unit) = AsyncImage(
+        model = url, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop, onError = { onFailed() },
+    )
 
     override suspend fun averageColor(url: String): ComposeColor? {
         val request = ImageRequest.Builder(activity).data(url).size(16).allowHardware(false).build()
@@ -139,6 +144,31 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
                 // A device without Android's file picker.
             }
         }
+    }
+
+    @Composable
+    override fun rememberBackupSaver(onChosen: (open: () -> OutputStream) -> Unit): (String) -> Unit {
+        val resolver = activity.applicationContext.contentResolver
+        val place = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { chosen ->
+            // "wt" also cuts off the rest of a longer file that was there.
+            if (chosen != null) onChosen { resolver.openOutputStream(chosen, "wt") ?: throw IOException("no such file") }
+        }
+        return { name -> launch(place, name) }
+    }
+
+    @Composable
+    override fun rememberBackupPicker(onChosen: (open: () -> InputStream) -> Unit): () -> Unit {
+        val resolver = activity.applicationContext.contentResolver
+        val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { chosen ->
+            if (chosen != null) onChosen { resolver.openInputStream(chosen) ?: throw IOException("no such file") }
+        }
+        return { launch(file, arrayOf("*/*")) } // places differ in what they call a JSON file
+    }
+
+    private fun <T> launch(page: ActivityResultLauncher<T>, with: T) = try {
+        page.launch(with)
+    } catch (_: ActivityNotFoundException) {
+        // A device without Android's file picker.
     }
 
     private fun openAppSettings() {

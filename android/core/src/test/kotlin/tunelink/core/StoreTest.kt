@@ -37,6 +37,59 @@ class StoreTest {
     private fun view(s: Store) = s.tracks() to s.playlists().map { it to s.items(it.id) }
 
     @Test
+    fun `a backup brings back only what is missing`() {
+        val p = pc.createPlaylist("Mix")
+        for (n in 0..2) pc.addToPlaylist(p, song(n))
+        pc.like(song(0).id)
+        val saved = pc.backup()
+        assertEquals(setOf("kind", "id", "fields", "stamp"), saved.flatMap { it.asObject()!!.keys }.toSet())
+        assertEquals(Restored(3, 1, 3, 1), phone.restore(saved))
+        assertEquals(view(pc) to pc.scores(), view(phone) to phone.scores())
+        assertEquals(saved, phone.backup()) // also the old stamps
+        pc.renamePlaylist(p, "Newer")
+        pc.moveItem(pc.items(p)[0].id, 2)
+        val now = view(pc)
+        val known = pc.known()
+        assertEquals(Restored(), pc.restore(saved))
+        assertEquals(now to known, view(pc) to pc.known())
+        pc.removeTrack(song(1).id)
+        pc.deletePlaylist(p)
+        assertEquals(Restored(1, 1, 1, 0), pc.restore(saved))
+        assertEquals(now, view(pc))
+        sync(phone, pc) // the phone has only the old name and order
+        assertEquals(now, view(phone))
+        assertEquals(now, view(pc))
+    }
+
+    @Test
+    fun `one bad record stops the whole backup, and the future is cut short`() {
+        pc.addTrack(song(1))
+        val good = pc.backup().single().asObject()!!
+        for (bad in listOf(null, emptyMap(), good + ("kind" to "peer"), good + ("stamp" to listOf(-1L, "a")))) {
+            assertThrows(InvalidRecord::class.java) { phone.restore(listOf(good, bad)) }
+            assertTrue(phone.tracks().isEmpty())
+        }
+        val early = Store(TestDatabase()) { 1000 }
+        early.restore(listOf(good + ("stamp" to listOf((1L shl 62) - 1, "a"))))
+        assertEquals(listOf(1000L shl 16, "a"), early.backup().single().asObject()!!["stamp"])
+        pull(phone, early)
+        assertEquals(1, phone.tracks().size)
+    }
+
+    @Test
+    fun `files that are no backup`() {
+        fun read(text: String) = BackupFile.read(text.byteInputStream())
+        val others = listOf(
+            "", "[]", "{}", "[".repeat(100_000), "\u0000",
+            """{"tunelink_backup": 1, "made_at": 1, "from": "pc"}""",
+            """{"tunelink_backup": 1, "made_at": 1, "from": "pc", "records": [], "settings": []}""",
+        )
+        for (text in others) assertTrue("isn't a TuneLink" in assertThrows(NoBackup::class.java) { read(text) }.message!!, text.take(80))
+        assertThrows(NoBackup::class.java) { BackupFile.read(byteArrayOf(0x7b, -1).inputStream()) }
+        assertTrue("Update" in assertThrows(NoBackup::class.java) { read("""{"tunelink_backup": 2}""") }.message!!)
+    }
+
+    @Test
     fun `playlist order and moves`() {
         val p = pc.createPlaylist("  My \u00a0 mix\n")
         assertEquals("My mix", pc.playlists().single().name)

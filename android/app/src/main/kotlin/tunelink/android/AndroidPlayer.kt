@@ -28,6 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -67,8 +68,34 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
     /** The song the person picked, until another one plays. If it fails, it stays, so that Play tries again. */
     private var chosen: String? = null
 
+    /** The song that the volume was last set for. */
+    private var evenFor: String? = null
+    private var gliding: Job? = null
+
     fun use(app: App) {
         this.app = app
+        scope.launch(Dispatchers.Main) {
+            combine(app.levels.known, app.settings.evenVolume.state) { _, _ -> }.collect { evenOut() }
+        }
+    }
+
+    /** All songs about equally loud. A new song starts right; in the middle of one a jump would be heard. */
+    private fun evenOut() {
+        val id = now.value.track?.id ?: return // before the first song there is no player yet
+        val to = if (app.settings.evenVolume.state.value) app.levels.gain(id) else 1f
+        gliding?.cancel()
+        if (id != evenFor) {
+            evenFor = id
+            exo.volume = to
+            return
+        }
+        if (exo.volume == to) return
+        gliding = scope.launch(Dispatchers.Main) {
+            while (exo.volume != to) {
+                delay(50)
+                exo.volume = if (exo.volume < to) minOf(exo.volume * 1.03f, to) else maxOf(exo.volume / 1.03f, to)
+            }
+        }
     }
 
     /** Made at first use, on the main thread. */
@@ -181,6 +208,33 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         exo.play()
     }
 
+    override fun pause() {
+        scope.launch(Dispatchers.Main) {
+            if (waiting.isFilling) waiting.cancel() // or the song it fills in for would still start
+            exo.pause()
+        }
+    }
+
+    /** For the sleep timer. */
+    private var atEnd: (() -> Unit)? = null
+    private var waitsAtEnd = false
+
+    override fun stopAtEnd(then: (() -> Unit)?) {
+        atEnd = then
+        aimEnd()
+    }
+
+    private fun aimEnd() {
+        exo.pauseAtEndOfMediaItems = waitsAtEnd || atEnd != null
+    }
+
+    private fun stopNow(then: () -> Unit) {
+        stopAtEnd(null)
+        waiting.cancel()
+        exo.pause()
+        then()
+    }
+
     override fun next() = waiting.next(repeats = exo.repeatMode == MediaPlayer.REPEAT_MODE_ALL)
 
     override fun previous() {
@@ -224,7 +278,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
             .setTitle(track.title)
             .setArtist(track.artists.joinToString(", "))
             .setAlbumTitle(track.album)
-            .setArtworkUri(app.extras.pictureOf(track)?.let(Uri::parse))
+            .setArtworkUri(app.extras.largePictureOf(track)?.let(Uri::parse))
             .setDurationMs(track.durationMs)
             .build()
         return MediaItem.Builder()
@@ -250,9 +304,10 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         override val isSounding get() = exo.isPlaying
         override val isOn get() = exo.playWhenReady
         override var stopsAfterThis
-            get() = exo.pauseAtEndOfMediaItems
+            get() = waitsAtEnd
             set(value) {
-                exo.pauseAtEndOfMediaItems = value
+                waitsAtEnd = value
+                aimEnd()
             }
 
         override fun start(plan: Plan, play: Boolean) {
@@ -353,8 +408,11 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val sleeps = atEnd
             if (reason != MediaPlayer.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
                 waiting.turned(playWhenReady, reason == MediaPlayer.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            } else if (sleeps != null) {
+                stopNow(sleeps)
             } else if (waiting.isOn) {
                 waiting.ended()
             } else {
@@ -363,7 +421,9 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == MediaPlayer.STATE_ENDED) waiting.ended()
+            if (playbackState != MediaPlayer.STATE_ENDED) return
+            val sleeps = atEnd ?: return waiting.ended()
+            if (exo.playWhenReady) stopNow(sleeps) // else onPlayWhenReadyChanged is next, and does it
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -415,6 +475,7 @@ class AndroidPlayer(private val context: Context, private val scope: CoroutineSc
                     problem = if (player.isPlaying) null else old.problem,
                 )
             }
+            if (now.value.track?.id != evenFor) evenOut()
             waiting.loads(now.value.isWaiting)
             getNextReady()
         }

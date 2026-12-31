@@ -10,6 +10,7 @@ import stat
 import sys
 import time
 import zipfile
+from dataclasses import replace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -17,11 +18,15 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QWidget
 from test_ui import app, window  # noqa: F401
 from test_ui_podcasts import until
 
+from tunelink.core.lyrics import Lyrics
+from tunelink.core.model import Track
 from tunelink.plugins import featured, package
-from tunelink.plugins.package import BadPlugin
+from tunelink.plugins.host import checked_items
+from tunelink.plugins.package import API, BadPlugin, Need
 from tunelink.ui.cards import Switch
 from tunelink.ui.controller import Route
 from tunelink.ui.plugins import PluginPage
@@ -64,6 +69,11 @@ while True:
         tell(t="search", text="more words")
     elif m["t"] == "press" and m["id"] == "ask":
         tell(t="ask", plugin="other", data={"n": 1})
+    elif m["t"] == "press" and m["id"] == "next":
+        tell(t="next")
+    elif m["t"] == "song":
+        words = m.get("lyrics") and m["lyrics"]["lines"]
+        tell(t="badge", text=json.dumps([m["id"], m.get("title"), m.get("playing"), words]))
     elif m["t"] == "press":
         raise SystemExit(3)
     elif m["t"] == "asked":
@@ -161,7 +171,7 @@ def test_links_bombs_and_damage_are_refused(monkeypatch):
 
 @pytest.mark.parametrize(
     "change",
-    [{"tunelink_plugin": 4}, {"tunelink_plugin": True},
+    [{"tunelink_plugin": API + 1}, {"tunelink_plugin": True},
      {"id": "../x"}, {"id": "Big"}, {"version": "1"}, {"name": 5},
      {"name": ""}, {"permissions": ["files"]}, {"permissions": "sound"},
      {"need": {"text": "x", "link": "http://example.com/"}},
@@ -193,7 +203,7 @@ def entry(raw, **more):
 
 
 def test_list_has_to_be_signed():
-    raw, public = signed([entry(packed()), entry(b"", api=4), entry(b"", id="../x")])
+    raw, public = signed([entry(packed()), entry(b"", api=API + 1), entry(b"", id="../x")])
     assert [o.id for o in featured.read_list(raw, public).offers] == ["small"]
     other = signed([])[1]
     for bad in (raw.replace(b"Small", b"Smell"), b"{}", b"[]", b"x"):
@@ -291,6 +301,64 @@ def test_the_sidebar_switches_and_opens_an_installed_plugin(app, page):  # noqa:
     w.places.setCurrentItem(place(w, "Small one"))
     QTest.keyClick(w.places, Qt.Key.Key_Space)
     until(app, lambda: page.desk.is_on("small"))
+
+
+def cut_off(page):
+    """The texts of a page that don't fit in the place they got."""
+    inside, bad = page.widget(), []
+    for w in inside.findChildren(QWidget):
+        if not w.isVisibleTo(inside) or not hasattr(w, "text"):
+            continue
+        right = w.mapTo(inside, w.rect().topRight()).x()
+        high = (
+            w.heightForWidth(w.width()) if w.hasHeightForWidth() else w.minimumSizeHint().height()
+        )
+        if (
+            right > page.viewport().width()
+            or w.height() < high
+            or w.width() < w.minimumSizeHint().width()
+        ):
+            bad.append((w.text(), w.geometry(), high))
+    return bad
+
+
+@pytest.mark.parametrize("width", [780, 1000, 1240, 1900])
+def test_nothing_is_cut_off_in_narrow_and_wide_windows(app, page, width):  # noqa: F811
+    long = (
+        "A sentence that somebody wrote for a plugin of their own, and it goes on for a while. " * 4
+    )
+    word = "https://example.org/" + "x" * 200
+    w = page.window_
+    own = install(app, page)
+    own.on.click()
+    until(app, lambda: page.desk.hosts["small"].items)
+    host = page.desk.hosts["small"]
+    host.items = checked_items([
+        {"kind": "text", "id": "1", "text": long},
+        {"kind": "switch", "id": "2", "text": long, "value": True},
+        {"kind": "slider", "id": "3", "text": long, "value": 5},
+        {"kind": "choice", "id": "4", "text": long, "value": "a", "options": [["a", long]]},
+        {"kind": "button", "id": "5", "text": long},
+        {"kind": "text", "id": "6", "text": word},
+        {"kind": "link", "id": "7", "text": word, "url": "https://example.org"},
+        {"kind": "warning", "id": "8", "text": long},
+    ])  # fmt: skip
+    m = page.desk.here["small"]
+    page.desk.here["small"] = replace(m, name="Name " * 11, about=long, need=Need(long, word))
+    host.badge = long
+    host.changed.emit()
+    page.desk.changed.emit()
+    w.resize(width, 700)
+    app.processEvents()
+    width = w.width()  # Windows makes it no wider than the screen
+    tabs = ("playback", "podcasts", "account", "devices", "storage", "appearance", "about")
+    settings = [Route("settings", tab) for tab in tabs]
+    for route in (Route("plugin", "small"), Route("plugins"), *settings):
+        w.open(route)
+        for _ in range(6):
+            app.processEvents()
+        assert w.width() == width
+        assert cut_off(w.page) == []
 
 
 def test_removing_a_plugin_takes_it_out_of_the_sidebar_and_leaves_its_page(app, page):  # noqa: F811
@@ -454,6 +522,34 @@ def test_a_plugin_with_sound_of_its_own_pauses_the_music(app, page, monkeypatch)
     desk.switch("small", True)
     desk.hosts["small"]._take({"t": "pause"})
     assert paused == [1]
+    desk.stop()
+
+
+def test_only_one_that_may_know_the_song_is_told(app, page, monkeypatch):  # noqa: F811
+    install(app, page)
+    player_type, skipped = type(page.desk._app.player), []
+    monkeypatch.setattr(player_type, "next", lambda _: skipped.append(1))
+    desk = type(page.desk)(page.desk._app, page.desk._root)  # connected to the stand-in
+    curious = MANIFEST | {"id": "curious", "permissions": ["song"]}
+    desk.install(package.read_package(packed(manifest=curious)))
+    monkeypatch.setattr(desk._app.extras, "ask", lambda _: None)
+    for id in ("small", "curious"):
+        desk.switch(id, True)
+    small, host = desk.hosts["small"], desk.hosts["curious"]
+    song = Track(id="yt:abcdefghijk", title="Paper Boats", artists=("Rosa",), duration_ms=200_000)
+    desk._app.player.track = song
+    desk._app.player.changed.emit()
+    until(app, lambda: "Paper Boats" in host.badge)
+    assert json.loads(host.badge) == ["yt:abcdefghijk", "Paper Boats", False, None]
+    desk._app.store.set_lyrics(song.id, Lyrics("[00:01.50]Row", True, "LRCLIB"))
+    desk._app.extras_changed.emit(song.id)
+    until(app, lambda: "Row" in host.badge)
+    assert json.loads(host.badge)[3] == [[1500, "Row"]]
+    for h in (small, host):
+        h.press("next")
+    until(app, lambda: skipped)
+    small._take({"t": "next"})
+    assert skipped == [1] and "Paper" not in small.badge
     desk.stop()
 
 

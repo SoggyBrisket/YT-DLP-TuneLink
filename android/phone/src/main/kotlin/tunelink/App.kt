@@ -5,9 +5,12 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filterNotNull
@@ -29,10 +32,13 @@ import tunelink.media.Imports
 import tunelink.media.SongFiles
 import tunelink.media.YouTube
 import tunelink.play.Dealer
+import tunelink.play.Levels
+import tunelink.play.Listening
 import tunelink.play.Meanwhile
 import tunelink.play.Place
 import tunelink.play.PlayedSongs
 import tunelink.play.Player
+import tunelink.play.SleepTimer
 import tunelink.play.Songs
 import tunelink.update.Updates
 import tunelink.watch.WatchDesk
@@ -55,6 +61,8 @@ class App(
     /** Null in builds that aren't released. */
     val updates: Updates? = null,
     val homeNetwork: HomeNetwork = HomeNetwork(),
+    /** For [levels]. */
+    listening: Listening = Listening { throw IOException("nothing listens") },
     makePlayer: (App) -> Player,
 ) {
     val library = Library(store, audio) { devices.libraryEdited() }
@@ -64,7 +72,7 @@ class App(
     }
 
     /** Songs that were played without being saved. */
-    val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played")) { track, folder, arrival ->
+    val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played"), keep = { settings.playedSongs.state.value }) { track, folder, arrival ->
         youtube.fetchToPlay(track, folder, settings.accountLimit, arrival)
     }
     private val toSave = ConcurrentHashMap.newKeySet<String>()
@@ -88,9 +96,14 @@ class App(
         library.edit { } // shows them, and tells the PC
         devices.extrasFound()
     }
+    val backups = Backups(this)
     val songs = Songs(audio, downloads, played, devices::remoteSong)
+
+    /** How loud songs are. */
+    val levels = Levels(File(audio.root.absoluteFile.parentFile, "loudness.txt"), { songs }, listening)
     val dealer = Dealer(SmartShuffle(store), ::playable)
     val player: Player = makePlayer(this)
+    val sleep = SleepTimer(scope, player) { say(it) }
 
     private val accountNow = MutableStateFlow<AccountInfo?>(null)
 
@@ -141,7 +154,17 @@ class App(
             }
         }
         scope.launch { player.state.map { it.track }.distinctUntilChanged().filterNotNull().collect(extras::ask) }
+        scope.launch {
+            combine(player.state, settings.evenVolume.state) { s, isOn ->
+                if (isOn && s.isPlaying) listOfNotNull(s.track, s.queue.getOrNull(s.index + 1)) else emptyList()
+            }.distinctUntilChanged().collectLatest(::measure)
+        }
         scope.launch { library.view.collect { extras.lookAgain() } }
+        scope.launch {
+            // The large picture of a song goes together with its copy.
+            combine(played.state.map { it.keys }, player.state.map { it.track?.id }) { here, playing -> here + setOfNotNull(playing) }
+                .distinctUntilChanged().collect(extras::dropLoose)
+        }
         scope.launch {
             downloads.batch.distinctUntilChangedBy { it?.pausedUntil }.collect { if (it?.pausedUntil != null) say(it.text) }
         }
@@ -155,12 +178,32 @@ class App(
         }
     }
 
+    /** Finds out how loud the song that plays is, then the one after it. */
+    private suspend fun measure(tracks: List<Track>) {
+        for ((i, track) in tracks.withIndex()) {
+            if (!levels.needs(track.id)) continue
+            while (!isReady(track.id)) delay(500)
+            if (track.id !in library.view.value.here && !played.isHere(track.id)) {
+                // It is read from the PC a second time for this, so its own start goes first.
+                if (i > 0) return
+                delay(REMOTE_AFTER)
+            }
+            levels.measure(track)
+        }
+    }
+
     fun say(text: String, undo: (() -> Unit)? = null) {
         noteNow.value = Note(text, undo)
     }
 
     fun noteShown(note: Note) {
         noteNow.compareAndSet(note, null)
+    }
+
+    /** How many songs that are only played stay here. Fewer: the oldest go now. */
+    fun keepPlayed(songs: Int) {
+        settings.playedSongs.set(PlayedSongs.checked(songs))
+        scope.launch(Dispatchers.IO) { played.trim() }
     }
 
     // --- what the person does ------------------------------------------------------------------
@@ -331,6 +374,7 @@ class App(
         fun mostToKeep(most: Int): Int = most - minOf(20, most / 3)
 
         private const val FEW_DOWNLOADS = 3
+        private const val REMOTE_AFTER = 5_000L
         private const val MAX_SEARCHES = 8
         private const val MAX_RECENT = 30
     }

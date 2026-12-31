@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir
 import tunelink.update.Installer
 import tunelink.update.Release
 import tunelink.update.Releases
+import tunelink.update.Road
 import tunelink.update.Step
 import tunelink.update.UpdateView
 import tunelink.update.Updates
@@ -114,8 +115,36 @@ class UpdatesTest {
         updates.install()
         updates.wait { it.step == Step.NONE && installer.installed != null }
         assertArrayEquals(app, installer.installed)
-        assertEquals(listOf("/list", "/files/v0.3.0/TuneLink-0.3.0.apk"), asked)
+        assertEquals(listOf("/list", "/list", "/files/v0.3.0/TuneLink-0.3.0.apk"), asked)
         assertFalse(folder.resolve("u/TuneLink.apk").toFile().exists())
+    }
+
+    @Test fun `installs the newest even if an older one was offered`() {
+        list = "[${release("0.3.0")}]"
+        updates().apply { checkNow() }.wait { it.found != null }
+        val updates = updates()
+        assertEquals("0.3.0", updates.view.value.found!!.version) // remembered
+        list = "[${release("0.4.0")},${release("0.3.0")}]"
+        updates.install()
+        assertEquals("0.4.0", updates.wait { it.step == Step.NONE && installer.installed != null }.found!!.version)
+        assertEquals("/files/v0.4.0/TuneLink-0.4.0.apk", asked.last())
+        assertEquals("0.4.0", updates().view.value.found!!.version)
+    }
+
+    @Test fun `installs the known one if GitHub gives no answer, and nothing if it was withdrawn`() {
+        list = "[${release("0.3.0")}]"
+        val updates = updates()
+        updates.checkNow()
+        updates.wait { it.found != null }
+        list = "nonsense"
+        updates.install()
+        updates.wait { it.step == Step.NONE && installer.installed != null }
+        assertEquals("/files/v0.3.0/TuneLink-0.3.0.apk", asked.last())
+        installer.installed = null
+        list = "[]"
+        updates.install()
+        assertNull(updates.wait { it.isNewest }.found)
+        assertNull(installer.installed)
     }
 
     @Test fun `never installs a damaged download`() {
@@ -174,5 +203,21 @@ class UpdatesTest {
         list = "nonsense"
         updates.checkNow()
         updates.wait { it.problem != null }
+    }
+
+    @Test fun `a road that breaks is followed by another, and the file is whole`() = runBlocking {
+        var tries = 0
+        val road = Road { fetch ->
+            try {
+                fetch { tries++; throw java.io.IOException("this Wi-Fi leads nowhere") }
+            } catch (_: java.io.IOException) {
+                fetch { tries++; it.openConnection() }
+            }
+        }
+        val address = "http://127.0.0.1:${server.address.port}"
+        val file = File(folder.toFile(), "app.apk")
+        Releases("$address/list", address, road = road).download(Release("9.9.9", app.size.toLong(), null), file) {}
+        assertEquals(2, tries)
+        assertArrayEquals(app, file.readBytes())
     }
 }

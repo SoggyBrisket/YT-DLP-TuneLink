@@ -116,6 +116,29 @@ class PlayedSongsTest {
         assertEquals(17, asked.size)
     }
 
+    @Test fun `keeps as many as the person chose`() {
+        var keep = 5
+        val songs = PlayedSongs(scope, root, settleMillis = 0, keep = { keep }) { track, folder, _ ->
+            File(folder, "a.m4a").apply { writeText(track.id) }
+        }
+        fun hear(id: Int) {
+            songs.only(setOf("yt:$id"))
+            songs.get(track(id))
+            until { songs.isHere("yt:$id") }
+        }
+        (1..7).forEach(::hear)
+        assertEquals((3..7).map { "yt:$it" }, songs.state.value.keys.toList())
+        keep = 10
+        (8..12).forEach(::hear)
+        assertEquals(10, songs.size().first)
+        songs.only(setOf("yt:3")) // plays again, so it isn't touched
+        keep = 5
+        songs.trim()
+        assertEquals(listOf(3, 9, 10, 11, 12).map { "yt:$it" }, songs.state.value.keys.toList())
+        assertEquals(5, root.listFiles { f -> f.isDirectory }!!.size)
+        assertEquals(listOf(15, 5, 100, 40), listOf(null, 0, 999, 40).map(PlayedSongs::checked))
+    }
+
     @Test fun `stops what nobody waits for, unless it is being saved`() = runBlocking {
         hold(1)
         played.open(played.get(track(1))).close()

@@ -28,8 +28,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,12 +47,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import tunelink.core.Track
 import tunelink.media.Card
 import tunelink.media.Download
 import tunelink.media.Kind
 import tunelink.media.picture
-import tunelink.media.safePicture
+import tunelink.media.stillOf
 
 /** The covers saved on this phone, by track id. */
 val LocalPictures = compositionLocalOf<Map<String, String>> { emptyMap() }
@@ -59,15 +62,31 @@ val LocalPictures = compositionLocalOf<Map<String, String>> { emptyMap() }
 @Composable
 fun pictureOf(track: Track): String? = LocalPictures.current[track.id] ?: track.picture
 
-/** The song's or album's picture over a colour of its own, so that a missing one still looks fine. */
+/**
+ * The song's or album's picture over a colour of its own, so that a missing one still looks fine. One that
+ * can't be loaded is asked for again after a while. [seed] is the id: a song also has a still from its video.
+ */
 @Composable
 fun Picture(url: String?, seed: String, modifier: Modifier, shape: Shape = Corners.card) {
     val colors = remember(seed) { coverColors(seed).toList() }
     Box(modifier.clip(shape).background(Brush.linearGradient(colors)), Alignment.Center) {
         Icon(Icons.Music, null, Modifier.fillMaxSize(0.4f), tint = Color.White.copy(alpha = 0.75f))
-        if (url != null) LocalPlatform.current.WebPicture(url, Modifier.fillMaxSize())
+        val places = remember(url, seed) { listOfNotNull(url, Track(seed, "").videoId?.let(::stillOf)).distinct() }
+        if (url == null) return@Box
+        var failures by remember(places) { mutableStateOf(0) }
+        var tried by remember(places) { mutableStateOf(0) } // is behind the failures while it waits
+        LaunchedEffect(places, failures) {
+            if (failures > 0 && failures % places.size == 0) delay(pauseAfter(failures / places.size))
+            tried = failures
+        }
+        if (tried == failures) key(places, tried) {
+            LocalPlatform.current.WebPicture(places[tried % places.size], Modifier.fillMaxSize()) { failures = tried + 1 }
+        }
     }
 }
+
+/** Milliseconds until a picture is asked for again, once all its addresses failed so many times. */
+internal fun pauseAfter(rounds: Int): Long = listOf(2_000L, 10_000L, 30_000L).getOrElse(rounds - 1) { 60_000L }
 
 fun timeText(ms: Long): String {
     val seconds = ms / 1000
@@ -206,7 +225,7 @@ fun Tile(title: String, subtitle: String, url: String?, seed: String, isRound: B
 fun CardRow(cards: List<Card>, onOpen: (Card) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = room.margin), horizontalArrangement = Arrangement.spacedBy(GAP)) {
         items(cards) { card ->
-            Tile(card.title, card.subtitle, safePicture(card.thumbnailUrl), card.id, card.kind == Kind.ARTIST) { onOpen(card) }
+            Tile(card.title, card.subtitle, card.picture, card.id, card.kind == Kind.ARTIST) { onOpen(card) }
         }
     }
 }
