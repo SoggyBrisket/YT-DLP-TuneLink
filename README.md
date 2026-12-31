@@ -11,6 +11,11 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
   unofficial way, with a fingerprint and never the recording. It needs TuneLink 0.10 and uses
   [shazamio-core](https://pypi.org/project/shazamio-core/) (MIT) and
   [PyAudioWPatch](https://pypi.org/project/PyAudioWPatch/) (Apache-2.0), which `build.py` puts into the package.
+- `world-radio`: a map of the world with live radio stations and the local time there, in a window of its own.
+  Stations come from [Radio Browser](https://www.radio-browser.info) (public domain), the map from
+  [Natural Earth](https://www.naturalearthdata.com) (public domain), and the time zones from
+  [Timezone Boundary Builder](https://github.com/evansiroky/timezone-boundary-builder) (ODbL,
+  © OpenStreetMap contributors) and the IANA database. `world-radio/build_map.py` makes the two map files.
 - `shared/mic_path.py`: how plugins share one microphone and one cable. Every plugin that changes the voice
   should use it, and then works together with the others.
 - `featured.json`: the list that the app reads. It is signed, and the app refuses it if the signature

@@ -42,6 +42,14 @@ PLUGINS = {  # each one's files, and where they are from
         "song-finder/main.py",
         *(f"build/song-finder/{name}" for name in LIBRARIES),
     ],
+    "world-radio": [
+        "world-radio/plugin.json",
+        "world-radio/main.py",
+        "world-radio/atlas.py",
+        "world-radio/directory.py",
+        "world-radio/map.bin",  # both made by build_map.py
+        "world-radio/zones.bin",
+    ],
 }
 BLOCKED: list[dict[str, str]] = []  # {"id": …, "version": …} of ones that must be switched off
 
