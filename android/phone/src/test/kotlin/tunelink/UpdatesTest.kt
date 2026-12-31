@@ -38,7 +38,7 @@ class UpdatesTest {
     private val asked = CopyOnWriteArrayList<String>()
     private val app = ByteArray(200_000) { (it * 7).toByte() }
     private var list = "[]"
-    private var time = 1_000_000_000_000L
+    @Volatile private var time = 1_000_000_000_000L
     private val values = HashMap<String, String?>()
     private val settings = Settings(object : KeyValues {
         override fun get(key: String) = values[key]
@@ -60,10 +60,13 @@ class UpdatesTest {
         var questions = 0
         var installed: ByteArray? = null
         var answer: String? = null
+
+        /** Android says nothing: its answers wait here. */
+        var silent: MutableList<(String?) -> Unit>? = null
         override fun askToAllow() { questions++ }
         override fun install(file: File, onEnd: (String?) -> Unit) {
             installed = file.readBytes()
-            onEnd(answer)
+            silent?.add(onEnd) ?: onEnd(answer)
         }
     }
 
@@ -117,6 +120,32 @@ class UpdatesTest {
         assertArrayEquals(app, installer.installed)
         assertEquals(listOf("/list", "/list", "/files/v0.3.0/TuneLink-0.3.0.apk"), asked)
         assertFalse(folder.resolve("u/TuneLink.apk").toFile().exists())
+    }
+
+    @Test fun `offers the update again when Android never answers`() {
+        list = "[${release("0.3.0")}]"
+        val answers = CopyOnWriteArrayList<(String?) -> Unit>().also { installer.silent = it }
+        val updates = updates().apply { checkNow() }
+        updates.wait { it.found != null }
+        updates.install()
+        updates.wait { it.step == Step.INSTALLING }
+        fun asked(times: Int) { while (answers.size < times) Thread.sleep(10) }
+        asked(1)
+        time += 59_000
+        Thread.sleep(1_500)
+        assertEquals(Step.INSTALLING, updates.view.value.step)
+        time += 1_000
+        val view = updates.wait { it.step == Step.NONE }
+        assertEquals(Updates.NO_WORD, view.problem)
+        assertEquals("0.3.0", view.found!!.version)
+        updates.install()
+        asked(2)
+        answers[0]("too late")
+        assertEquals(Step.INSTALLING to null, updates.view.value.let { it.step to it.problem })
+        answers[1]("refused")
+        assertEquals("refused", updates.wait { it.step == Step.NONE }.problem)
+        answers[0]("later still")
+        assertEquals("later still", updates.view.value.problem)
     }
 
     @Test fun `installs the newest even if an older one was offered`() {

@@ -68,8 +68,8 @@ android {
         applicationId = "app.tunelink"
         minSdk = 26
         targetSdk = 36 // 37 also needs ACCESS_LOCAL_NETWORK for Wi-Fi sync
-        versionCode = 17
-        versionName = "0.13.0"
+        versionCode = 18
+        versionName = "0.14.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -103,6 +103,7 @@ android {
     // The screens are compiled here again, against Android's Compose.
     sourceSets.named("main") {
         kotlin.directories += listOf("../screens/src/main/kotlin", "../screens/src/shared/kotlin", "../watch/src/shared/kotlin")
+        java.directories += "src/spake2/java"
         res.directories += "src/icon/res" // the watch app has it too
     }
 
@@ -121,7 +122,7 @@ android {
     }
     packaging {
         jniLibs.useLegacyPackaging = true // youtubedl-android starts programs from there
-        resources.excludes += listOf("META-INF/*.kotlin_module", "META-INF/versions/9/OSGI-INF/MANIFEST.MF")
+        resources.excludes += listOf("META-INF/*.kotlin_module", "META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/LICENSE.md") // that one is Bouncy Castle's, which licences/ has
     }
 }
 
@@ -151,6 +152,12 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.7.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
     implementation("org.microg.gms:play-services-wearable:0.3.14.250932") // reaches the watch: see watch/
+    implementation("com.flyfishxu:kadb:2.2.0") { // installs on the watch from here
+        exclude("com.github.Flyfish233", "spake2-java") // only on JitPack, which builds it anew: its three files are in src/spake2
+    }
+    implementation("cafe.cryptography:curve25519-elisabeth:0.1.0") // both for src/spake2
+    implementation("cafe.cryptography:ed25519-elisabeth:0.1.0")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.87") // the same version as :core's
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))

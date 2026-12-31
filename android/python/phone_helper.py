@@ -44,6 +44,7 @@ from tunelink.media.service import (
     watch_url,
 )
 from tunelink.media.songlist import SongIndex, SongListError, all_songs
+from tunelink.media.translate import TranslateError, translate
 from tunelink.media.ytdlp import Cancelled, YtDlp, YtDlpError
 
 
@@ -80,6 +81,7 @@ class Helper:
         self._media = MediaService(None, ytdlp, music)  # the app itself keeps the files
         self._catalog = Catalog(ytdlp, music)
         self._finder = parts.get("finder") or Finder()
+        self._translate = parts.get("translate") or translate
         sign_in, pages = (Store(name, settings, self._send) for name in ("sign_in", "pages"))
         self._account = Account(sign_in, pages=pages, feed=feed_in_process)
         self._fetcher = Fetcher(ytdlp, self._account)
@@ -113,7 +115,7 @@ class Helper:
             answer = {"id": id, "error": "Cancelled", "kind": "cancelled"}
         except SignInExpired as e:
             answer = {"id": id, "error": str(e), "kind": "expired"}
-        except (AccountError, CantImport, SongListError, YtDlpError) as e:
+        except (AccountError, CantImport, SongListError, TranslateError, YtDlpError) as e:
             kind = "refused" if getattr(e, "refused", False) else "failed"
             answer = {"id": id, "error": str(e), "kind": kind}
             if getattr(e, "sign_in", False):
@@ -217,6 +219,9 @@ class Helper:
 
     def _do_extras(self, _id, _cancel, track: dict[str, Any], need: list[str], lrclib: bool) -> Any:
         return _found(self._finder.find(_to_track(track), need, lrclib))
+
+    def _do_translate(self, _id, _cancel, lines: list[str], to: str) -> Any:
+        return self._translate(lines, to)
 
     def _do_read_file(self, _id, _cancel, path: str, name: str) -> Any:
         """A music file that the person already has. Its cover is put beside it."""

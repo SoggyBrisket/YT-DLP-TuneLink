@@ -15,5 +15,15 @@
     {"text": "a\r\nb", "timed": false, "source": "", "ok": false},
     {"text": "a\u0085b", "timed": false, "source": "", "ok": false},
     {"text": "words", "timed": false, "source": "two\nlines", "ok": false}
+  ],
+  "english": [
+    {"text": "I know that you were there\nWhen the night was over", "ok": true},
+    {"text": "Don\u2019t you know it\u2019s all for you", "ok": true},
+    {"text": "La la la\nHey hey", "ok": false},
+    {"text": "Je ne regrette rien\nNon, rien de rien", "ok": false},
+    {"text": "夜に駆ける\nI know that you were there", "ok": false},
+    {"text": "Ich will nicht mehr\nund du bist nicht hier", "ok": false},
+    {"text": "\u00c1i \u00e1i", "ok": false},
+    {"text": "♪", "ok": false}
   ]
 }

@@ -202,6 +202,9 @@ Their tables were added without a new `user_version`, so 0.1.0 can still open th
 - **Lyrics**: plain lines, or timed ones: `[mm:ss.cc]words`, with two or three digits for the minutes. At
   most 20 KiB of UTF-8, no control characters but the line end, and at least one word. `source` says who
   wrote them, at most 100 characters. Both platforms must pass `protocol/lyrics-vectors.json`.
+- **Translations** of lyrics: one line for each, empty where there was nothing to translate, by track id and
+  language. `mark` is the SHA-256 of the words without their times, so other words need a new one. They stay
+  on the device that made them. Whether lyrics are surely English is in `protocol/lyrics-vectors.json` too.
 - `extras_rev` counts up with every cover or lyrics saved, and each keeps the number it got.
 - A device keeps its own cover and lyrics. Only timed lyrics replace plain ones.
 - What was looked for on the web and when is remembered, so that "none" is asked again only after 30 days.

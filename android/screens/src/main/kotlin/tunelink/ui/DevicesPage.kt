@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,6 +53,7 @@ import tunelink.link.PairingCode
 import tunelink.update.Step
 import tunelink.update.isNewer
 import tunelink.watch.WatchDesk
+import tunelink.watch.WatchInstall
 import tunelink.watch.WatchVersion
 import tunelink.watch.WatchView
 
@@ -196,14 +200,26 @@ private fun WatchPanel(app: App, desk: WatchDesk) {
                 Text(watchText(w), style = MaterialTheme.typography.bodySmall, color = look.muted)
             }
         }
-        w?.version?.let { WatchUpdate(it, listOfNotNull(it.newer, found, mine)) { desk.update(w.id) } }
+        val on = w?.version
+        val newer = on?.let { listOfNotNull(it.newer, found, mine).filter { v -> isNewer(v, it.version) } }.orEmpty()
+            .reduceOrNull { a, b -> if (isNewer(b, a)) b else a }
+        on?.let { WatchUpdate(it, newer) { desk.update(w.id) } }
+        val install = app.watchInstall
+        // Also after the person looked at another page meanwhile.
+        var isOpen by remember { mutableStateOf(install != null && install.view.value != WatchInstall.View()) }
+        if (install != null) {
+            if (isOpen) {
+                WatchSteps(install) { install.reset(); isOpen = false }
+            } else if (newer != null) {
+                TextButton({ isOpen = true }) { Text("Install it from this phone instead") }
+            }
+        }
     }
 }
 
 /** The watch app's version, and the button that has the watch fetch a newer one. */
 @Composable
-private fun WatchUpdate(on: WatchVersion, known: List<String>, onUpdate: () -> Unit) {
-    val newer = known.filter { isNewer(it, on.version) }.reduceOrNull { a, b -> if (isNewer(b, a)) b else a }
+private fun WatchUpdate(on: WatchVersion, newer: String?, onUpdate: () -> Unit) {
     val text = when {
         on.step == Step.CHECKING -> "The watch is asking GitHub"
         on.step == Step.DOWNLOADING && on.bytes == 0L -> "The watch is looking for Wi-Fi, which is quicker than Bluetooth"
@@ -218,6 +234,53 @@ private fun WatchUpdate(on: WatchVersion, known: List<String>, onUpdate: () -> U
         LinearProgressIndicator(on.bytes.toFloat() / on.total, Modifier.fillMaxWidth(), look.accent, look.raised)
     }
     if (on.step == Step.NONE && newer != null) MainButton("Update the watch", null, onClick = onUpdate)
+}
+
+private val STEPS = listOf(
+    "Connect the watch to the same Wi-Fi as this phone, and switch a VPN on the phone off.",
+    "On the watch, open Settings > System > About > Versions and press Build number seven times.",
+    "Go to Settings > Developer options and turn on ADB debugging and Wireless debugging.",
+    "Open Wireless debugging, press Pair new device and leave that page open.",
+)
+
+/** The way past a TuneLink on the watch that can't update itself. */
+@Composable
+private fun WatchSteps(install: WatchInstall, onClose: () -> Unit) {
+    val now by install.view.collectAsState()
+    var code by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    val small = MaterialTheme.typography.bodyMedium
+    if (now.step == WatchInstall.Step.CODE) {
+        STEPS.forEachIndexed { i, text -> Text("${i + 1}.  $text", style = small, color = look.text) }
+    }
+    val text = when (now.step) {
+        WatchInstall.Step.CODE -> "5.  Type in what the watch shows. The phone switches wireless debugging off again when it is done."
+        WatchInstall.Step.DOWNLOADING -> "Getting the newest TuneLink for the watch"
+        WatchInstall.Step.PAIRING -> "Pairing with the watch"
+        WatchInstall.Step.FINDING -> "Paired. Looking for the watch"
+        WatchInstall.Step.PORT -> "Paired. On the watch, go back one page, to Wireless debugging. It shows the address with another port. Type that port in:"
+        WatchInstall.Step.INSTALLING -> "Installing on the watch. This takes a minute."
+        WatchInstall.Step.DONE -> "The newest TuneLink is on your watch, and wireless debugging is off again."
+    }
+    Text(text, style = small, color = look.text)
+    if (now.isBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), look.accent, look.raised)
+    now.problem?.let { Text(it, style = small, color = look.accent) }
+    val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
+    if (now.step == WatchInstall.Step.CODE) {
+        OutlinedTextField(code, { code = it.take(8) }, singleLine = true, label = { Text("Pairing code") }, keyboardOptions = numbers)
+        if (now.asksAddress) {
+            OutlinedTextField(address, { address = it.take(30) }, singleLine = true, label = { Text("IP address and port") })
+        }
+    }
+    if (now.step == WatchInstall.Step.PORT) {
+        var port by remember { mutableStateOf("") }
+        OutlinedTextField(port, { port = it.take(5) }, singleLine = true, label = { Text("Port") }, keyboardOptions = numbers)
+        MainButton("Install", null, port.isNotBlank()) { install.connect(port) }
+    }
+    if (!now.isBusy) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (now.step == WatchInstall.Step.CODE) MainButton("Install", null, code.isNotBlank()) { install.start(code, address) }
+        PanelButton("Close", onClick = onClose)
+    }
 }
 
 private fun watchText(w: WatchView?) = when (w?.state) {

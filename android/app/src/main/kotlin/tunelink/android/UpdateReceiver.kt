@@ -17,7 +17,7 @@ class UpdateReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        fun updater(context: Context, show: (Intent) -> Unit) = PackageUpdater(
+        fun updater(context: Context, show: (Intent) -> Unit, refused: (String?) -> Unit) = PackageUpdater(
             context, Intent(context, UpdateReceiver::class.java),
             prepare = {
                 // From Android 12 on, an app may renew itself without another question.
@@ -27,6 +27,7 @@ class UpdateReceiver : BroadcastReceiver() {
             pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
                 if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
             show = show,
+            refused = refused,
         )
     }
 }

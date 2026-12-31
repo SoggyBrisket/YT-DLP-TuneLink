@@ -73,6 +73,13 @@ code (`Updates`, `PackageUpdater`). Raise the version of both apps together.
   which is slow. So the watch asks for Wi-Fi while it downloads (`WifiRoad`), and only uses the phone's connection if there
   is none within 15 seconds or it doesn't lead to GitHub. Nothing goes from phone to watch over the home network, so a VPN
   on the phone doesn't matter.
+- **It ends.** Android doesn't always say how an install went. After a minute without a word, TuneLink offers Update again,
+  and with that the phone's button is back (`Updates.endIfSilent`). A refusal shows Android's own reason, also if it comes
+  late or after Android ended the app.
+- **From the phone, without the watch's own TuneLink.** If that one can't update itself, the Devices page also installs over
+  Android's wireless debugging (`WatchInstall`, `WirelessDebugging`, with the library Kadb), as `watch-install.bat` does from a
+  PC. The person switches it on and types the watch's code; the phone finds the rest on the home network, or asks for it. The key is new each time and never stored,
+  and afterwards wireless debugging is switched off. Needs Android 10 on the phone, and no VPN that blocks the home network.
 - **Small.** R8 takes out what the watch app never uses, and the code in the APK is compressed. `keep.pro` keeps microG whole,
   because it reads messages by the names of its fields.
 
@@ -83,6 +90,7 @@ code (`Updates`, `PackageUpdater`). Raise the version of both apps together.
   services there, which can send to themselves.
 - `small-app.py` then uses the small app, as it is released: it finds the newest release on GitHub and gets it over the virtual watch's Wi-Fi, until
   Android refuses it for its key. `WatchAppTest` runs on an app with everything in it, because the tests need parts that the small one lacks.
+- `WirelessDebuggingTest` has the virtual fold pair with itself, by the code on Android's own page, and install an app.
 - `test-watch-install.ps1` uses the install window on Windows with a pretended watch.
 - `WatchTest` also pairs with the PC's real link code in a process of its own, and `test_ui_remote.py` tests the PC's side with its real window.
 - **Not tried yet:** a real watch with a real phone, and controlling a PC over real Bluetooth. Two virtual devices can only be paired by hand, with a Google account.

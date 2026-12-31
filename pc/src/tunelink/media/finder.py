@@ -1,7 +1,7 @@
 """Looks up a song's cover, missing details and lyrics on the web. The phone runs this too.
 
-It never uses the YouTube sign-in. YouTube Music is asked first. Only if that has no lyrics, and the
-person allows it, LRCLIB is asked: docs/architecture.md says what it is sent.
+It never uses the YouTube sign-in. YouTube Music is asked first. Only if that has no lyrics with
+times, and the person allows it, LRCLIB is asked: docs/architecture.md says what it is sent.
 
 A song that came from a file has no page there. It is searched for by title and artist, and only a
 song with the same title, artist and length counts.
@@ -82,7 +82,7 @@ class Finder:
                 looked.add(COVER)
         if LYRICS in need:
             text, clear = self._lyrics(page.get("lyrics"), full, lrclib)
-            if text or (clear and sure):
+            if (text and text.timed) or (clear and sure):
                 looked.add(LYRICS)
         return Found(full, cover, text, frozenset(looked & set(need)))
 
@@ -155,8 +155,10 @@ class Finder:
 
     def _lyrics(self, id: str | None, track: Track, lrclib: bool) -> tuple[Lyrics | None, bool]:
         found, clear = self._from_music(id) if id else (None, True)
-        if found is None and lrclib:
-            found, also = self._from_lrclib(track)
+        if lrclib and not (found and found.timed):  # only with times can they follow the song
+            other, also = self._from_lrclib(track)
+            if other and (found is None or other.timed):
+                found = other
             clear = clear and also
         return found, clear
 
@@ -185,6 +187,10 @@ class Finder:
             ask["duration"] = str(round(track.duration_ms / 1000))
         try:
             r = self._web.get(LRCLIB, params=ask, timeout=TIMEOUT, allow_redirects=False)
+            if r.status_code == 404 and "album_name" in ask and "duration" in ask:
+                # The same song from another album. Its length must still agree within 2 seconds.
+                del ask["album_name"]
+                r = self._web.get(LRCLIB, params=ask, timeout=TIMEOUT, allow_redirects=False)
             if r.status_code != 200:
                 return None, r.status_code in (400, 404)
             answer = r.json()

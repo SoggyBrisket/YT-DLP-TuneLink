@@ -3,6 +3,7 @@ package tunelink
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import tunelink.media.Translations
 import tunelink.play.PlayedSongs
 
 /** Small values kept on this phone. Android's SharedPreferences in the app, a map in tests. */
@@ -60,6 +61,12 @@ class Settings(private val values: KeyValues) {
     /** Ask lrclib.net for lyrics that YouTube Music doesn't have. Change it with Extras.setLrclib. */
     val lrclib = switch("lrclib", true)
 
+    /** The Translate button above the lyrics stays as it was left. */
+    val translateLyrics = switch("translate-lyrics", false)
+
+    /** One of Translations.LANGUAGES, or empty for the phone's own. */
+    val translateTo = Choice("translate-to", { it?.takeIf(Translations.LANGUAGES::containsKey) ?: "" }, { it })
+
     /** Use the YouTube sign-in for a song that YouTube doesn't give to guests. */
     val accountForSongs = switch("account-for-songs", true)
 
@@ -93,6 +100,7 @@ class Settings(private val values: KeyValues) {
     private val inBackup = mapOf(
         "theme" to theme, "download-in-turn" to downloadInTurn, "fill-waits" to fillWaits,
         "even-volume" to evenVolume, "played-songs" to playedSongs, "lrclib" to lrclib,
+        "translate-lyrics" to translateLyrics, "translate-to" to translateTo,
         "account-for-songs" to accountForSongs, "account-songs-an-hour" to accountSongsAnHour,
         "picture-space" to pictureSpace, "copy-from-pc" to copyFromPc, "stay-connected" to stayConnected,
         "look-for-updates" to lookForUpdates,

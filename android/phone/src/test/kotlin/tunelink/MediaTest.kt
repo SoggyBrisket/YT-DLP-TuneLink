@@ -2,6 +2,7 @@ package tunelink
 
 import java.io.File
 import java.nio.file.Path
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
@@ -34,12 +35,13 @@ import tunelink.media.KeptBrowser
 import tunelink.media.Kind
 import tunelink.media.MediaFailed
 import tunelink.media.Refused
-import tunelink.play.PlayedSongs
 import tunelink.media.SignInExpired
+import tunelink.media.Source
+import tunelink.media.Translations
 import tunelink.media.largePicture
 import tunelink.media.picture
 import tunelink.media.safePicture
-import tunelink.media.Source
+import tunelink.play.PlayedSongs
 
 /** The Kotlin side against the real Python helper. Only YouTube itself is made up. */
 class MediaTest {
@@ -300,6 +302,24 @@ class MediaTest {
             override fun invoke(done: Long, total: Long?) = Unit
             override fun held(millis: Long) = Unit
         }
+    }
+
+    @Test fun `lyrics are translated once`(): Unit = runBlocking {
+        val store = Store(TestDatabase())
+        val translations = Translations(store, youtube)
+        val lyrics = Lyrics("[00:01.00]Hola\n[00:02.00]", true)
+        assertEquals(null, translations.kept("yt:1", lyrics, "de"))
+        assertEquals(listOf("de: Hola", ""), translations.make("yt:1", lyrics, "de"))
+        assertEquals(listOf("de: Hola", ""), translations.kept("yt:1", Lyrics("Hola\n"), "de"))
+        assertEquals(null, translations.kept("yt:1", Lyrics("Adiós"), "de"))
+        val e = assertThrows<MediaFailed> { runBlocking { translations.make("yt:1", Lyrics("fail"), "de") } }
+        assertEquals("Google wants a break.", e.message)
+        val pc = repo.resolve("pc/src/tunelink/media/translate.py").readText().substringAfter("LANGUAGES = {").substringBefore("}")
+        val theirs = Regex("\"([^\"]+)\": \"([^\"]+)\"").findAll(pc).map { it.groupValues[1] to it.groupValues[2] }.toList()
+        assertEquals(theirs, Translations.LANGUAGES.toList())
+        for ((system, want) in listOf("en-US" to "en", "pt-BR" to "pt", "nb-NO" to "no", "he-IL" to "iw", "zh-TW" to "zh-TW", "zh-CN" to "zh-CN", "ca" to "en"))
+            assertEquals(want, Translations.language("", Locale.forLanguageTag(system)))
+        assertEquals("fr", Translations.language("fr", Locale.ENGLISH))
     }
 
     @Test fun `downloads, joins and cancels`(): Unit = runBlocking {

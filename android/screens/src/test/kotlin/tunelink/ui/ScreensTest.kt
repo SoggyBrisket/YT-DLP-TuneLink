@@ -8,9 +8,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
+import java.io.IOException
 import java.nio.file.Path
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -20,12 +22,14 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -43,15 +47,20 @@ import tunelink.play.Place
 import tunelink.play.Repeat
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
+import javax.imageio.ImageIO
 import tunelink.play.Sleep
 import tunelink.play.SleepTimer
+import tunelink.update.Releases
 import tunelink.update.Step
 import tunelink.update.Updates
+import tunelink.watch.Debugging
 import tunelink.watch.Line
 import tunelink.watch.Loudness
 import tunelink.watch.Node
 import tunelink.watch.Paths
+import tunelink.watch.Spot
 import tunelink.watch.WatchDesk
+import tunelink.watch.WatchInstall
 import tunelink.watch.WatchVersion
 
 /** Draws every page as on the folded and the unfolded phone. The pictures are in build/pictures. */
@@ -141,6 +150,42 @@ class ScreensTest {
                 Thread.sleep(2_200) // the page looks every two seconds
                 settle("$shape-watch-$name")
             }
+        }
+    }
+
+    @Test fun `putting TuneLink on the watch from the phone`() {
+        val line = object : Line {
+            override suspend fun nodes() = listOf(Node("watch", "Pixel Watch 5"))
+            override suspend fun send(node: String, path: String, data: ByteArray) = true
+        }
+        val loudness = object : Loudness {
+            override var volume = 1
+            override val loudest = 1
+        }
+        val debugging = object : Debugging {
+            override val pairing = MutableStateFlow(emptyList<Spot>())
+            override val open = pairing
+            override fun pair(at: Spot, code: String) = Unit
+            override fun connect(to: Spot) = throw IOException("no")
+            override fun forget() = Unit
+        }
+        val desk = WatchDesk(stage.app, line, loudness, { null }, Dispatchers.Default)
+        stage.app.watch = desk
+        val install = WatchInstall(stage.app.scope, debugging, Releases("http://127.0.0.1:1/", "http://127.0.0.1:1"), folder.toFile())
+        stage.app.watchInstall = install
+        nav.open(Route.Devices)
+        desk.heard("watch", Paths.VERSION, WatchVersion("0.12.0", "0.13.0").toBytes())
+        both { shape ->
+            Thread.sleep(2_200) // the page looks every two seconds
+            settle("$shape-watch-by-hand-offer")
+            nav.open(Route.Home)
+            settle()
+            install.start("12", "")
+            nav.open(Route.Devices)
+            settle()
+            Thread.sleep(300)
+            settle("$shape-watch-by-hand")
+            install.reset()
         }
     }
 
@@ -326,6 +371,68 @@ class ScreensTest {
         assertTrue(stage.platform.pictures.any { it.startsWith("file:///") && it.endsWith(".jpg") })
     }
 
+    @Test fun `lyrics scrolled by hand come back to the line that is sung`() {
+        stage.addSongs(folder.toFile())
+        val sung = (1..40).joinToString("\n") { "[%02d:%02d.00]Line %d".format(it * 4 / 60, it * 4 % 60, it) }
+        runBlocking {
+            stage.app.library.edit { setLyrics(SONGS[0].id, Lyrics(sung, true)) }
+            stage.app.extras.refresh()
+        }
+        scene(false).run {
+            stage.player.play(SONGS, 0, Place.LIBRARY)
+            stage.player.toggle()
+            stage.player.positionMs = 62_500
+            nav.isPlayerOpen = true
+            settle()
+            click(411 - 24 - 48 - 4)
+            repeat(4) { settle() }
+            fun seen(): List<Int> { // only the lines
+                val picture = ImageIO.read(render(time).encodeToData()!!.bytes.inputStream())
+                return picture.getRGB(56, 300, 400, 900, null, 0, 400).toList()
+            }
+            val followed = seen()
+            sendPointerEvent(PointerEventType.Press, Offset(300f, 900f), type = PointerType.Touch)
+            for (y in 850 downTo 400 step 50) {
+                sendPointerEvent(PointerEventType.Move, Offset(300f, y.toFloat()), type = PointerType.Touch)
+                settle()
+            }
+            sendPointerEvent(PointerEventType.Release, Offset(300f, 400f), type = PointerType.Touch)
+            repeat(3) { settle() }
+            assertFalse(followed == seen()) // someone reads
+            val end = System.nanoTime() + 15_000_000_000
+            while (followed != seen() && System.nanoTime() < end) settle()
+            assertTrue(followed == seen())
+            close()
+        }
+    }
+
+    @Test fun `lyrics in another language get a translation`() {
+        stage.addSongs(folder.toFile())
+        stage.app.settings.translateTo.set("en")
+        val lines = MEANINGS.keys.toList() + ""
+        val sung = (1..30).joinToString("\n") { "[%02d:%02d.00]%s".format(it * 4 / 60, it * 4 % 60, lines[it % 3]) }
+        runBlocking {
+            stage.app.library.edit { setLyrics(SONGS[0].id, Lyrics(sung, true, "Somebody")) }
+            stage.app.extras.refresh()
+        }
+        both { shape ->
+            stage.player.play(SONGS, 0, Place.LIBRARY)
+            stage.player.positionMs = 62_500
+            nav.isPlayerOpen = true
+            settle()
+            click(if (shape == "folded") 411 - 24 - 48 - 4 else 465)
+            repeat(3) { settle() }
+            settle("$shape-translate-off")
+            assertEquals(if (shape == "folded") 0 else 1, stage.youtube.translated)
+            stage.app.settings.translateLyrics.set(true)
+            repeat(4) { settle() }
+            settle("$shape-translate-on")
+            assertEquals(1, stage.youtube.translated) // kept with the song
+            stage.app.settings.translateLyrics.set(false)
+            nav.isPlayerOpen = false
+        }
+    }
+
     @Test fun `a picture that doesn't load is replaced, and tried again later`() {
         val cover = "https://lh3.googleusercontent.com/x=w120-h120"
         val still = "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"
@@ -402,7 +509,7 @@ class ScreensTest {
     @Test fun `the sleep timer in settings`() {
         stage.player.play(SONGS, 0, Place.LIBRARY)
         val sleep = stage.app.sleep
-        ImageComposeScene(411 * 2, 1300 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
+        ImageComposeScene(411 * 2, 1800 * 2, Density(2f), screenThread) { Root(stage.app, stage.platform, nav) }.run {
             nav.open(Route.Settings)
             sleep.after(30)
             settle("folded-settings-sleep")

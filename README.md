@@ -19,6 +19,7 @@ and an Android phone over Bluetooth, or over your home network.
   sync. They work offline, and new m4a files carry them inside. Lyrics come from YouTube Music, then from
   [LRCLIB](https://lrclib.net), which is sent the song's title, artist, album and length; Settings can turn
   that off. Tested with made-up answers.
+- Lyrics can be translated, line by line, if you press Translate. Google Translate then gets the words of the song.
 - Podcasts in the PC app: add YouTube channels, and new episodes are downloaded as video, up to 1080p. They stay until
   they are watched, and 14 days after that (7 to 30 can be chosen). TuneLink keeps looking while its window is
   closed. Tested with made-up channels, **not yet against the real YouTube**.
@@ -56,6 +57,8 @@ and an Android phone over Bluetooth, or over your home network.
 Install TuneLink on the phone first. Then download `TuneLink-watch-install.bat` from the
 [releases](https://github.com/SoggyBrisket/YT-DLP-TuneLink/releases) on a Windows PC, open it, and follow what it says.
 The watch and the PC have to be on the same Wi-Fi. That is needed once: later the watch app offers new versions by itself.
+If it can't install one, the phone app can: under Devices, over Wi-Fi with a code from the watch (**not yet tried with a
+real watch**).
 
 ## Run it on Windows
 

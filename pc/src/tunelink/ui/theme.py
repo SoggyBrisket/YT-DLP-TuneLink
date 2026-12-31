@@ -154,8 +154,10 @@ QLabel[role="heading"] {{ font-size: 26px; font-weight: 700; }}
 QLabel[role="section"] {{ font-size: 19px; font-weight: 650; }}
 QLabel[role="strong"] {{ font-size: 15px; font-weight: 600; }}
 QLabel[role="muted"] {{ color: {t.muted}; }}
-QLabel[role="lyric"], QLabel[role="lyricNow"] {{ font-size: 17px; font-weight: 600; }}
-QLabel[role="lyric"] {{ color: {t.muted}; }}
+QLabel[role="lyric"] {{ font-size: 17px; font-weight: 600; color: {t.muted}; }}
+QLabel[role="lyricNow"] {{ font-size: 20px; font-weight: 700; }}
+QLabel[role="lyricUnder"] {{ font-size: 14px; color: {t.muted}; }}
+QLabel[role="lyricUnderNow"] {{ font-size: 15px; font-weight: 600; color: {t.accent}; }}
 QLabel[role="small"] {{ color: {t.muted}; font-size: 12px; }}
 
 QPushButton {{ background: {t.surface}; color: {t.text}; border: 1px solid {t.line};

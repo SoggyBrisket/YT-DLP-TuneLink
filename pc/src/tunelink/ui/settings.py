@@ -26,6 +26,7 @@ from tunelink.media.account import AccountError, SignInCancelled, firefox_availa
 from tunelink.media.fetch import LEAST_CHOICE, MOST_CHOICE, STEP, most_to_keep, risk_text
 from tunelink.media.played import KEEP_CHOICE, KEEP_STEP
 from tunelink.media.podcasts import KEEP_DAYS
+from tunelink.media.translate import LANGUAGES
 from tunelink.media.video import HEIGHTS
 
 from .art import DISK_BYTES, NO_LIMIT
@@ -513,9 +514,29 @@ class SettingsPage(ScrollPage):
         self.lrclib.toggled.connect(self.app.extras.set_lrclib)
         part.addWidget(self.lrclib)
         text = (
-            "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site,"
-            " is sent the song's title, artist, album and length. Nothing about you or your YouTube"
-            " account is sent."
+            "Lyrics come from YouTube Music first. If it has none that follow the song, lrclib.net,"
+            " a free lyrics site, is sent the song's title, artist, album and length. Nothing about"
+            " you or your YouTube account is sent."
+        )
+        part.addWidget(label(text, "muted", wrap=True))
+        row, translations = QHBoxLayout(), self.app.translations
+        self.translate_to = Choice()
+        system = LANGUAGES[translations.system_language]
+        self.translate_to.addItem(f"Same as Windows ({system})", None)
+        for code, name in LANGUAGES.items():
+            self.translate_to.addItem(name, code)
+        self.translate_to.setCurrentIndex(max(0, self.translate_to.findData(translations.chosen)))
+        self.translate_to.setAccessibleName("Translate lyrics to")
+        self.translate_to.activated.connect(
+            lambda: translations.choose(self.translate_to.currentData())
+        )
+        row.addWidget(label("Translate lyrics to"), 1)
+        row.addWidget(self.translate_to)
+        part.addLayout(row)
+        text = (
+            "The Translate button above a song's lyrics sends their words to Google Translate,"
+            " without your account, and shows each line in your language under the original. The"
+            " translation is kept on this PC."
         )
         part.addWidget(label(text, "muted", wrap=True))
 

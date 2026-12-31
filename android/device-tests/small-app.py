@@ -98,6 +98,7 @@ if said == "UPDATE":
     wait_for("refused the update", 60)
 print(f"after {time.monotonic() - start:.0f} s")
 picture("refused")
+wait_for(r"\(INSTALL_FAILED_", 10)  # Android's own reason
 log = adb("logcat", "-d", "-s", "TuneLink", "AndroidRuntime")
 print(log)
 if "comes over Wi-Fi" not in log or "didn't come" in log:
