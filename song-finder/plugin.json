@@ -1,0 +1,12 @@
+{
+  "tunelink_plugin": 2,
+  "id": "song-finder",
+  "name": "What song is this?",
+  "version": "1.0.0",
+  "about": "Listens to the music around you or on your PC for a few seconds, tells you what song it is, and finds it in TuneLink.",
+  "permissions": [],
+  "need": {
+    "text": "It asks Shazam, in a way that Apple hasn't approved, so it can stop working at any time. Shazam gets a fingerprint of the music, not the recording. It only listens after you press the button."
+  },
+  "offers": "start listening for a song"
+}

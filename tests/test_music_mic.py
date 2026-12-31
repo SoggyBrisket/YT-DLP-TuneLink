@@ -1,5 +1,6 @@
 import array
 import importlib.util
+import itertools
 import math
 import sys
 from pathlib import Path
@@ -73,6 +74,46 @@ def test_muted_voice_is_not_heard_and_does_not_lower_the_music():
     m = mic.Mixer()
     m.music_on, m.loudness, m.voice_on = True, 0.5, False
     assert set(ready(m, voice=9000, music=1000, blocks=100)) == {500}
+
+
+def test_with_a_talk_button_the_voice_is_only_heard_while_it_is_held():
+    m = mic.Mixer()
+    m.music_on, m.loudness, m.held = True, 0.5, False
+    ready(m, voice=2000, music=10000, blocks=100)
+    assert set(ready(m, voice=2000, music=10000)) == {5000}  # full music, no voice
+    m.held = True
+    assert ready(m, voice=2000, music=10000, blocks=100)[-1] == pytest.approx(3500, abs=2)
+    m.held = False
+    assert ready(m, voice=2000, music=10000, blocks=mic.TAIL_BLOCKS - 1)[-1] > 3400  # end of a word
+    assert ready(m, voice=2000, music=10000, blocks=100)[-1] == pytest.approx(5000, abs=2)
+
+
+def test_the_talk_button_never_starts_paused_music_and_keeps_the_meter_still():
+    m = mic.Mixer()
+    m.music_on, m.held = True, True
+    assert ready(m, voice=2000, blocks=50) == flat(2000)  # the song is paused: nothing arrives
+    m.held = False
+    ready(m, voice=2000, blocks=50)
+    m.voice_peak = 0
+    assert ready(m, voice=2000, blocks=50) == flat(0) and m.voice_peak == 0
+
+
+def test_the_talk_button_wins_over_the_switches_it_hides():
+    m = mic.Mixer()
+    m.voice_on, m.lower, m.music_on, m.loudness, m.held = False, False, True, 0.5, True
+    assert ready(m, voice=2000, music=10000, blocks=100)[-1] == pytest.approx(3500, abs=2)
+
+
+def test_the_voice_fades_in_and_out_without_a_click():
+    m = mic.Mixer()
+    m.held = False
+    ready(m, voice=9000, blocks=5)
+    m.held = True
+    out = list(ready(m, voice=9000))
+    m.held = False
+    for _ in range(mic.TAIL_BLOCKS):
+        out += ready(m, voice=9000)
+    assert max(abs(a - b) for a, b in itertools.pairwise(out)) < 50 and out[-1] == 0
 
 
 def test_loud_sound_is_cut_off_not_wrapped_round():

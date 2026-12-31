@@ -2,7 +2,7 @@
   "tunelink_plugin": 1,
   "id": "music-mic",
   "name": "Music through my mic",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "about": "Plays your music through your microphone, together with your voice, so that teammates hear it in the voice chat of games like Warzone and Squad.",
   "permissions": ["sound"],
   "need": {
