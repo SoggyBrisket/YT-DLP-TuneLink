@@ -1,0 +1,206 @@
+"""The large cover, or a video in its place that a plugin gives for the song.
+
+The song is what sounds. The video has no sound and follows the song: it waits when the song does,
+and goes where the song goes. The cover is there until the first picture of the video has come, and
+comes back whenever there is none for this moment.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QKeySequence
+from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+
+from tunelink.plugins.host import CoverVideo
+
+from .cards import Picture
+from .controller import Controller
+from .icons import IconButton
+from .video import Video, keep_screen_on
+
+log = logging.getLogger(__name__)
+
+TURN_MS = 200
+CLOSE_MS = 60  # nobody sees that lips are so much off
+FAR_MS = 800  # more than that isn't caught up by playing faster, but by a jump
+REST = 3.0  # seconds between two jumps, as one takes time over the internet
+SKIP_MS = 10_000
+SMALLEST, LARGEST = 180, 460  # of the cover, which is square
+_State, _Status = QMediaPlayer.PlaybackState, QMediaPlayer.MediaStatus
+
+
+class Cover(QWidget):
+    def __init__(self, app: Controller):
+        super().__init__()
+        self._app, self._desk, self._song = app, app.plugins, app.player
+        self.picture = Picture(app.art, 360, radius=14)
+        self.video = Video()
+        self.video.setMinimumSize(0, 0)
+        self.video.hide()
+        self.large = IconButton("expand", "Full screen", 34)
+        self.large.clicked.connect(self._switch_full_screen)
+        self.video.double_pressed.connect(self._switch_full_screen)
+        self.video.key.connect(self._key)
+        self._room = QSize(360, 360)
+        self._shape = 16 / 9
+        self._under = QWidget()  # as wide as the video
+        self._under.hide()
+        under = QHBoxLayout(self._under)
+        under.setContentsMargins(0, 0, 0, 0)
+        under.addStretch(1)
+        under.addWidget(self.large)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+        layout.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self.video, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._under, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self._player = QMediaPlayer(self)  # without an audio output, so it is silent
+        self._player.setVideoOutput(self.video)
+        self._player.errorOccurred.connect(self._failed)
+        self.video.videoSink().videoFrameChanged.connect(self._came)
+        self._now: CoverVideo | None = None
+        self._has_frame = self._awake = False
+        self._jumped = 0.0  # when
+        self._late = 0  # ms that a jump takes until its picture is there
+        self._awaits: float | None = None  # since when, after a jump
+        self._timer = QTimer(self, interval=TURN_MS)
+        self._timer.timeout.connect(self._turn)
+        self._desk.cover_changed.connect(self.refresh)
+        self._song.changed.connect(self.refresh)
+
+    # --- which one ------------------------------------------------------------------
+
+    def refresh(self) -> None:
+        video = self._desk.cover if self.isVisible() or self.video.isFullScreen() else None
+        if video != self._now:
+            self._now, self._has_frame, self._awaits = video, False, None
+            self._player.setPlaybackRate(1.0)
+            self._player.setSource(QUrl(video.url) if video else QUrl())
+            self._timer.start() if video else self._timer.stop()
+            if video:
+                self._player.pause()
+        self._turn()
+
+    def _failed(self, _, text: str) -> None:
+        log.info("the video in place of the cover ended: %s", text)
+        self._has_frame = False
+        self._timer.stop()
+        self._show(False)
+
+    def _came(self, frame: QVideoFrame) -> None:
+        if not frame.isValid() or self._now is None:
+            return
+        self._has_frame = True
+        if self._awaits is not None:
+            took = round((time.monotonic() - self._awaits) * 1000)
+            self._late, self._awaits = min(took, 3000), None
+        size = frame.size()
+        if size.height() and abs(size.width() / size.height() - self._shape) > 0.01:
+            self._shape = min(3.0, max(0.4, size.width() / size.height()))
+            self._fit()
+
+    # --- following the song ---------------------------------------------------------
+
+    def _turn(self) -> None:
+        if self._now is None:
+            self._show(False)
+            return
+        if self._player.mediaStatus() in (_Status.NoMedia, _Status.LoadingMedia):
+            return
+        song, player = self._song, self._player
+        length = player.duration()
+        place = self._now.at(song.position())
+        if not 0 <= place < (length or place + 1) - TURN_MS:
+            player.pause()
+            self._show(False)
+            return
+        plays = song.playing and not song.stalled
+        behind = place - player.position()
+        now = time.monotonic()
+        if abs(behind) > FAR_MS or (not plays and abs(behind) > 2 * CLOSE_MS):
+            if now - self._jumped > (REST if plays else 0.5):
+                self._jumped = self._awaits = now
+                player.setPlaybackRate(1.0)
+                player.setPosition(place + (self._late if plays else 0))
+        elif plays and self._awaits is None:
+            rate = 1.0
+            if abs(behind) > CLOSE_MS or (player.playbackRate() != 1 and abs(behind) > 20):
+                rate = 1 + max(-0.25, min(0.25, behind / 1000))
+            if abs(rate - player.playbackRate()) > 0.01:
+                player.setPlaybackRate(rate)
+        if plays != (player.playbackState() == _State.PlayingState):
+            player.play() if plays else player.pause()
+        if self._has_frame and abs(behind) <= FAR_MS:
+            self._show(True)
+
+    def _show(self, video: bool) -> None:
+        """The video, or the cover."""
+        if not video and self.video.isFullScreen():
+            self.video.setFullScreen(False)
+        if self._awake != (awake := video and self._song.playing):
+            self._awake = awake
+            keep_screen_on(awake)
+        if video == self.video.isHidden():
+            self.picture.setVisible(not video)
+            self.video.setVisible(video)
+            self._under.setVisible(video)
+
+    # --- its size -------------------------------------------------------------------
+
+    def set_room(self, width: int, height: int) -> None:
+        self._room = QSize(width, height)
+        self._fit()
+
+    def _fit(self) -> None:
+        side = max(SMALLEST, min(LARGEST, self._room.height(), self._room.width()))
+        self.picture.setFixedSize(side, side)
+        height = max(SMALLEST // 2, self._room.height() - self.large.sizeHint().height())
+        width = max(SMALLEST, min(self._room.width(), round(height * self._shape)))
+        self._under.setFixedWidth(width)
+        if not self.video.isFullScreen():
+            self.video.setFixedSize(width, round(width / self._shape))
+
+    # --- full screen ----------------------------------------------------------------
+
+    def _switch_full_screen(self) -> None:
+        full = not self.video.isFullScreen()
+        if full:
+            self.video.setMaximumSize(16_777_215, 16_777_215)
+            self.video.setMinimumSize(0, 0)
+        self.video.setFullScreen(full)
+        if full:
+            self.video.activateWindow()
+            self.video.setFocus()
+        else:
+            self._fit()
+
+    def _key(self, event) -> None:
+        key, song = event.key(), self._song
+        if key in (Qt.Key.Key_Space, Qt.Key.Key_K):
+            song.toggle()
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            by = SKIP_MS if key == Qt.Key.Key_Right else -SKIP_MS
+            song.seek(max(0, min(song.position() + by, song.length())))
+        elif key in (Qt.Key.Key_F, Qt.Key.Key_F11) or (
+            self.video.isFullScreen() and event.matches(QKeySequence.StandardKey.Cancel)
+        ):
+            self._switch_full_screen()
+
+    # --- on the screen or not ---------------------------------------------------------
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._desk.set_large(True)
+        self.refresh()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if not self.video.isFullScreen():
+            self._desk.set_large(False)
+            self.refresh()

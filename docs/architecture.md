@@ -49,6 +49,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             podcasts.py, watch.py, podcast_desk.py  episodes    background.py  without the window
             playerbar.py  the player at the bottom   waiting.py  the line about the song that comes
             plugins.py, plugin_desk.py  the Plugins page, and what is on
+            cover.py  the large cover, or a plugin's video in its place
     plugins/ package.py  reads and unpacks one     featured.py  the signed list on GitHub
             host.py  runs one as a program of its own
 
@@ -85,10 +86,17 @@ leaves the PC. Checked against the real Shazam, but **the PC's own sound is not 
 `world-radio` has a window of its own with a map, and plays the stations itself. Its stations come from Radio Browser and
 are asked for only once the map is near and stands still. **Not yet tried on real Windows with sound.**
 
-`music-video` has a window of its own. It finds the artist's video on YouTube Music by the song's name, asks yt-dlp as
-a guest where it is, and reads picture and sound in pieces of 1 MB, a few seconds ahead. PyAV joins them in memory,
-and nothing is written to disk. **Only tried with made-up videos**: YouTube isn't reachable where it was built.
+`music-video` puts the video of the song in place of the large cover (`ui/cover.py`). **The song is what sounds**, so
+play, seek, volume, lyrics, the sleep timer and other plugins work as ever, and the silent video follows it. The plugin
+finds the artist's video on YouTube Music by the song's name and asks yt-dlp as a guest where it is. It compares how
+the loudness of both goes up and down (`match.py`) to find where each part of the song is in the video, as videos have
+scenes before or within the song. If the first video has another recording, the second is tried. The picture is read in
+pieces of 1 MB when the player gets there, and passed on over 127.0.0.1. Nothing is written to disk. It asks only while
+the large cover is on the screen, and leaves YouTube alone for an hour once that wants fewer questions.
+**Only tried with made-up videos**: YouTube isn't reachable where it was built.
 
+- **Version 5 of the messages** has a permission `cover`: a video from this PC in place of the large cover, with where
+  the song is in it. `song` also tells the song's file, once it is all here, and whether the large cover is shown.
 - **Version 4 of the messages** has a permission `song`: which song plays, whether it plays, and its lyrics. A plugin
   with it can also go on to the next song. It also says where TuneLink keeps its newer yt-dlp.
 - **Version 3 of the messages** lets a plugin with sound of its own pause TuneLink's.

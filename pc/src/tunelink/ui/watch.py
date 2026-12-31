@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import sys
-
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from tunelink.core.podcasts import Episode
 
@@ -19,6 +16,7 @@ from .pages import Button, Choice
 from .playerbar import Elided, LineSlider
 from .podcast_desk import day_text
 from .theme import PAGE_MARGIN
+from .video import Video, keep_screen_on
 
 BACK_MS, FORWARD_MS = 10_000, 30_000
 SPEEDS = (0.75, 1.0, 1.25, 1.5, 1.75, 2.0)
@@ -32,35 +30,6 @@ def clock_text(ms: int) -> str:
     seconds = max(0, ms) // 1000
     hours, minutes = seconds // 3600, seconds // 60 % 60
     return f"{hours}:{minutes:02}:{seconds % 60:02}" if hours else f"{minutes}:{seconds % 60:02}"
-
-
-def keep_screen_on(on: bool) -> None:
-    if sys.platform == "win32":
-        import ctypes
-
-        # ES_CONTINUOUS, with ES_SYSTEM_REQUIRED and ES_DISPLAY_REQUIRED
-        ctypes.windll.kernel32.SetThreadExecutionState(0x80000003 if on else 0x80000000)
-
-
-class _Video(QVideoWidget):
-    pressed = Signal()
-    double_pressed = Signal()
-    key = Signal(object)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.setMinimumSize(320, 180)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
-    def mouseReleaseEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.pressed.emit()
-
-    def mouseDoubleClickEvent(self, event) -> None:
-        self.double_pressed.emit()
-
-    def keyPressEvent(self, event) -> None:
-        self.key.emit(event)
 
 
 class Controls(QFrame):
@@ -113,7 +82,7 @@ class WatchPage(QWidget):
         self._audio = QAudioOutput(self)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self._audio)
-        self.video = _Video()
+        self.video = Video()
         self.player.setVideoOutput(self.video)
         self.controls = Controls(self)
         self.title = Elided(19, 650)

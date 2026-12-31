@@ -12,7 +12,7 @@ from PySide6.QtCore import QObject, Signal
 
 from tunelink.plugins import featured, package
 from tunelink.plugins.featured import Featured, Offer
-from tunelink.plugins.host import Host
+from tunelink.plugins.host import CoverVideo, Host
 from tunelink.plugins.package import BadPlugin, Manifest, Package
 from tunelink.releases import numbers
 
@@ -32,6 +32,7 @@ class PluginDesk(QObject):
     panel_changed = Signal(str)  # a plugin's id
     updated = Signal(str, str, object)  # plugin, item, value
     pause_wanted = Signal()  # a plugin plays something itself
+    cover_changed = Signal()
     installed = Signal(str)  # one that wasn't here before
     confirm = Signal(object)  # a Package that was downloaded: ask the person, then install() it
 
@@ -44,6 +45,8 @@ class PluginDesk(QObject):
         self._open: set[tuple[str, str]] = set()  # who asked whom, and has no answer yet
         self._hears: set[str] = set()  # those that get the music's sound
         self._told: dict[str, dict[str, Any]] = {}  # what each knows of the song that plays
+        self._cover: tuple[str, CoverVideo] | None = None  # the plugin that shows it
+        self._large = False
         self.featured: Featured | None = None
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
         self.note = ""
@@ -52,6 +55,7 @@ class PluginDesk(QObject):
         app.player.changed.connect(self._tell_song)
         app.extras_changed.connect(self._tell_song)
         app.library_changed.connect(self._tell_song)  # a paired device may have brought lyrics
+        app.played_changed.connect(self._tell_song)  # the song's file may be complete now
 
     # --- state ----------------------------------------------------------------------
 
@@ -76,6 +80,23 @@ class PluginDesk(QObject):
     @property
     def badges(self) -> list[str]:
         return [h.badge for h in self.hosts.values() if h.badge]
+
+    @property
+    def cover(self) -> CoverVideo | None:
+        """The video for the place of the large cover, if one was given for this song."""
+        track = self._app.player.track
+        video = self._cover[1] if self._cover else None
+        return video if video and track and video.song == track.id else None
+
+    def _set_cover(self, id: str, video: CoverVideo | None) -> None:
+        if video or (self._cover and self._cover[0] == id):
+            self._cover = (id, video) if video else None
+            self.cover_changed.emit()
+
+    def set_large(self, on: bool) -> None:
+        """Whether the large cover is on the screen, so that a plugin does nothing in vain."""
+        self._large = on
+        self._tell_song()
 
     # --- the list -------------------------------------------------------------------
 
@@ -241,6 +262,7 @@ class PluginDesk(QObject):
         host.search_wanted.connect(lambda words: self._app.open("search", words))
         host.pause_wanted.connect(self.pause_wanted)
         host.next_wanted.connect(self._app.player.next)
+        host.cover_wanted.connect(lambda video: self._set_cover(id, video))
         host.asks.connect(lambda other, data: self._ask(id, other, data))
         host.answers.connect(lambda other, data: self._answer(id, other, data))
         host.saved.connect(lambda settings: self._save(id, settings))
@@ -278,12 +300,15 @@ class PluginDesk(QObject):
         lyrics = app.store.lyrics(track.id)
         if lyrics is None:
             app.extras.ask(app.store.track(track.id) or track)
+        file = app.player.file_of(track.id)
         return {
             "id": track.id,
             "title": track.title,
             "artists": list(track.artists),
             "ms": track.duration_ms,
             "playing": app.player.playing,
+            "file": str(file or ""),
+            "large": self._large,
             "looking": lyrics is None and app.extras.is_finding(track.id),
             "lyrics": lyrics
             and {"timed": lyrics.timed, "source": lyrics.source, "lines": lyrics.lines()},
@@ -300,6 +325,7 @@ class PluginDesk(QObject):
         host.deleteLater()
         self._let_hear(id, False)
         self._told.pop(id, None)
+        self._set_cover(id, None)
         self._open = {pair for pair in self._open if id not in pair}
         if broke and time.monotonic() - self._started[id] > STEADY:
             self._run(id)

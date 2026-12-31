@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
@@ -187,6 +188,11 @@ class Player(QObject):
             or (copy and copy.done)
             or self._manager.remote_file(track.id)
         )
+
+    def file_of(self, track_id: str) -> Path | None:
+        """Where all of the song lies on this PC."""
+        copy = self._copies.find(track_id)
+        return self._media.find(track_id) or (copy.path if copy and copy.done else None)
 
     @property
     def wants(self) -> set[str]:
@@ -642,10 +648,7 @@ class Player(QObject):
         """Find out how loud it is, once all of it is here."""
         if not self._evens or not self._loudness.needs(track.id):
             return
-        path = self._media.find(track.id)
-        if path is None and (copy := self._copies.find(track.id)) and copy.done:
-            path = copy.path
-        if path:
+        if path := self.file_of(track.id):
             self._loudness.ask(track.id, path.read_bytes)
         elif track == self.track and self._stream and self._stream.audio.is_complete:
             self._loudness.ask(track.id, self._stream.audio.read_all)

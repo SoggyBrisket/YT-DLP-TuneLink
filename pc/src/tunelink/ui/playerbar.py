@@ -28,6 +28,7 @@ from tunelink.core.model import Track
 from .art import Art, track_picture
 from .cards import Picture, label, role
 from .controller import Controller
+from .cover import Cover
 from .icons import IconButton
 from .lyrics import LyricsView
 from .player import Repeat
@@ -501,7 +502,8 @@ class PlayingPage(QWidget):
     def __init__(self, app: Controller):
         super().__init__()
         self._app = app
-        self.picture = Picture(app.art, 360, radius=14)
+        self.cover = Cover(app)
+        self.picture = self.cover.picture
         self.title = Elided(26, 700)
         self.artist = Elided(16, muted=True)
         self.origin = Elided(13, muted=True)
@@ -510,8 +512,8 @@ class PlayingPage(QWidget):
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(0)
         left.addStretch(1)
-        left.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignHCenter)
-        left.addSpacing(22)
+        left.addWidget(self.cover)
+        left.addSpacing(18)
         for w in (self.title, self.artist, self.origin):
             w.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             left.addWidget(w)
@@ -600,12 +602,15 @@ class PlayingPage(QWidget):
         self._side.setVisible(roomy or words)
         self._side.setMaximumWidth(560 if words else 380)
         self._left.setVisible(roomy or not words)
+        beside = self._side.isVisibleTo(self)
+        width = self.width() - 64
+        if beside:  # as the layout shares it
+            width -= 32 + min(self._side.maximumWidth(), (width - 32) * 2 // 5)
+        self.cover.set_room(width, self.height() - 210)
         self._show_lyrics()
 
     def resizeEvent(self, event) -> None:
         self._arrange()
-        size = max(180, min(460, self.height() - 210, self.width() - 100))
-        self.picture.setFixedSize(size, size)
 
     def tint(self) -> QColor | None:
         track = self._app.player.track

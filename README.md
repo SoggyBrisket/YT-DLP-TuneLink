@@ -27,6 +27,8 @@ and an Android phone over Bluetooth, or over your home network.
   Tested with simulated devices, **not yet with the real driver or in a game**.
   Another takes background noise out of your microphone. A third says which song is playing around you or on the PC,
   and only listens when you press its button. It asks Shazam in an unofficial way, so it may stop working.
+  Music videos shows the video of the song that plays in place of its large cover, **not yet tried with real YouTube
+  videos**.
 - Import music files that you already have, from any folder on the PC or the phone. TuneLink copies them and leaves yours as
   they are. MP3, M4A, FLAC, Ogg, Opus, WAV and WebM; details, covers and lyrics come from the files. On the phone, choosing
   files is **not yet tried on a real one**.

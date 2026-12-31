@@ -79,7 +79,7 @@ the phone.
 | An episode (PC) | The video with its controls, then title, Mark as watched and Keep for ever. The player bar is hidden here |
 | Devices | Pairing, each device with its state and buttons, the Wi-Fi switch |
 | Settings | Tabs under the title, each with a few cards: Playback (songs, even volume, sleep timer, lyrics), Podcasts (PC: looking without the window, short videos, quality, days, room), Account, Devices (copy saved songs from the phone, on at first), Storage (songs, pictures, save and restore a backup), Appearance (themes), About (app updates, licences). It opens at the tab that was open last. What asks for a sign-in leads to Account |
-| Now playing | Large cover, title, artist, Save for a song that isn't saved, where it plays from, what is up next or the lyrics |
+| Now playing | Large cover, title, artist, Save for a song that isn't saved, where it plays from, what is up next or the lyrics. On the PC a plugin can show a video in place of the cover: as wide as there is room, in its own shape, with a button for full screen under it. The cover is there until the video runs, and without one it just stays, with no message |
 
 **Account pages.** The sign-in is used only when it is needed. Show the saved copy at once, and ask YouTube
 again only when the page is opened with a copy over a day old, or on Refresh, which the account's own playlists

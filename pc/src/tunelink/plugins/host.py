@@ -15,7 +15,8 @@ To the plugin, by `t`:
     song    the song in the player bar, whenever something of this changes: id, title, artists,
             ms (its length or null), playing, looking (for lyrics), and lyrics: null, or timed,
             source and lines, each with its time in ms or null. Without a song, id is "".
-            Only with the permission `song` (4)
+            Only with the permission `song` (4). Also file: where the whole song lies on this PC,
+            or "", and large: whether its large cover is on the screen (5)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them
@@ -29,7 +30,11 @@ From the plugin:
     search  text: open TuneLink's search with it, just after the person pressed a button there (2)
     pause   stop TuneLink's own sound, because the plugin plays something itself (3)
     next    go on to the next song. Only with the permission `song` (4)
-(2), (3) and (4) came with that version of the messages. Anything else is passed over, so
+    cover   song (its id), url, shifts: show a video without sound in place of the large cover,
+            while that song plays. It has to come from this PC (http://127.0.0.1:…). shifts says
+            where the song is in it: a list of [from which ms of the song on, by how many ms the
+            video is later]. Without a url, the cover comes back. Needs the permission `cover` (5)
+(2), (3), (4) and (5) came with that version of the messages. Anything else is passed over, so
 that both sides can learn new words.
 """
 
@@ -37,8 +42,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import struct
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +73,37 @@ ITEMS: dict[str, dict[str, type]] = {
     "link": {"text": str, "url": str},
     "meter": {"text": str, "value": int},  # 0 to 100
 }
+
+
+_HERE = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}/[A-Za-z0-9._~/-]{0,200}")
+MAX_SHIFTS, MAX_MS = 500, 24 * 3600 * 1000
+
+
+@dataclass(frozen=True)
+class CoverVideo:
+    """A video for the place of the large cover."""
+
+    song: str
+    url: str
+    shifts: tuple[tuple[int, int], ...]
+
+    def at(self, ms: int) -> int:
+        """The place in the video that belongs to this moment of the song. It can be outside."""
+        return ms + next((s for start, s in reversed(self.shifts) if start <= ms), 0)
+
+
+def checked_cover(m: dict[str, Any]) -> CoverVideo | None:
+    song, url, shifts = m.get("song"), m.get("url"), m.get("shifts", [])
+    if not isinstance(song, str) or not isinstance(url, str) or not _HERE.fullmatch(url):
+        return None
+    if not isinstance(shifts, list) or len(shifts) > MAX_SHIFTS:
+        return None
+    for s in shifts:
+        if not isinstance(s, list) or len(s) != 2 or any(type(n) is not int for n in s):
+            return None
+        if any(abs(n) > MAX_MS for n in s):
+            return None
+    return CoverVideo(song, url, tuple(sorted((a, b) for a, b in shifts)))
 
 
 def checked_items(value: object) -> list[dict[str, Any]]:
@@ -101,6 +139,7 @@ class Host(QObject):
     search_wanted = Signal(str)
     pause_wanted = Signal()
     next_wanted = Signal()
+    cover_wanted = Signal(object)  # a CoverVideo or None
     asks = Signal(str, object)  # another plugin's id, and data for it
     answers = Signal(str, object)
     ended = Signal(bool)  # whether it ended by itself, which it shouldn't
@@ -207,6 +246,8 @@ class Host(QObject):
             self.pause_wanted.emit()
         elif t == "next" and "song" in self.manifest.permissions:
             self.next_wanted.emit()
+        elif t == "cover" and "cover" in self.manifest.permissions:
+            self.cover_wanted.emit(checked_cover(m))
         elif t == "say" and isinstance(text, str):
             self.said.emit(" ".join(text.split())[:200])
 

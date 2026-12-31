@@ -1,0 +1,144 @@
+"""A video in place of the large cover. It comes from a server on this computer, as a plugin's."""
+
+import http.server
+import os
+import re
+import threading
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import av
+import pytest
+from test_plugins import MANIFEST, packed
+from test_ui import app, window  # noqa: F401
+from test_ui_podcasts import until
+
+from tunelink.core.model import Track
+from tunelink.plugins import package
+from tunelink.plugins.host import CoverVideo, checked_cover
+from tunelink.ui.controller import Route
+from tunelink.ui.player import Player
+
+SECONDS = 12
+SONG = Track(id="yt:abcdefghijk", title="Paper Boats", artists=("Rosa",), duration_ms=60_000)
+URL = "http://127.0.0.1:80/x"
+
+
+@pytest.fixture(scope="module")
+def web(tmp_path_factory):
+    path = tmp_path_factory.mktemp("web") / "video.mp4"
+    with av.open(str(path), "w", options={"movflags": "faststart"}) as out:
+        s = out.add_stream("libx264", rate=10)
+        s.codec_context.width, s.codec_context.height = 320, 180
+        s.codec_context.pix_fmt, s.codec_context.gop_size = "yuv420p", 10
+        for n in range(SECONDS * 10):
+            frame = av.VideoFrame(320, 180, "yuv420p")
+            for p in frame.planes:
+                p.update(bytes([n % 200 + 20]) * p.buffer_size)
+            frame.pts = n
+            out.mux(s.encode(frame))
+        out.mux(s.encode())
+    data = path.read_bytes()
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/video":
+                self.send_error(404)
+                return
+            first = int(re.match(r"bytes=(\d+)", self.headers.get("Range") or "bytes=0")[1])
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {first}-{len(data) - 1}/{len(data)}")
+            self.send_header("Content-Length", str(len(data) - first))
+            self.end_headers()
+            self.wfile.write(data[first:])
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+
+
+@pytest.fixture
+def song(window, monkeypatch):  # noqa: F811
+    """One that seems to play, at a place that the test sets."""
+
+    class Now:
+        at, plays = 1000, True
+
+    monkeypatch.setattr(Player, "playing", property(lambda _: Now.plays))
+    monkeypatch.setattr(Player, "position", lambda _: Now.at)
+    monkeypatch.setattr(window.app.extras, "ask", lambda _: None)
+    window.app.player.track = SONG
+    window.show()
+    window.open(Route("playing"))
+    yield Now
+    window.app.plugins.stop()
+
+
+def test_only_a_video_from_this_pc_is_shown():
+    good = {"song": "a", "url": URL, "shifts": [[5000, -200], [0, 700]]}
+    video = checked_cover(good)
+    assert [video.at(ms) for ms in (0, 4999, 5000)] == [700, 5699, 4800]
+    bad = [
+        {"url": "http://example.com/x"}, {"url": "http://127.0.0.1:80@example.com/x"},
+        {"url": "file:///C:/x"}, {"url": None}, {"song": 1}, {"shifts": [[0]]}, {"shifts": 3},
+        {"shifts": [[0, True]]}, {"shifts": [[0, 10**12]]}, {"shifts": [[0, 0]] * 501},
+    ]  # fmt: skip
+    assert [checked_cover(good | b) for b in bad] == [None] * len(bad)
+
+
+def test_the_video_follows_the_song_and_the_cover_comes_back(app, window, song, web):  # noqa: F811
+    cover, desk = window.page.cover, window.app.plugins
+    shown = lambda: not cover.video.isHidden() and cover.picture.isHidden()  # noqa: E731
+    assert not shown()
+    desk._set_cover("x", CoverVideo("yt:another", web + "video", ()))
+    assert cover._now is None  # it isn't this song's
+    desk._set_cover("x", CoverVideo(SONG.id, web + "video", ((0, 3000),)))
+    assert not shown()  # not before its first picture
+    until(app, lambda: shown() and abs(cover._player.position() - 4000) < 900)
+    assert cover._player.audioOutput() is None
+    song.plays, song.at = False, 6000
+    until(app, lambda: abs(cover._player.position() - 9000) < 150)
+    song.at = 20_000  # the video is over by then
+    until(app, lambda: not shown())
+    song.at = 2000
+    until(app, shown)
+    window.open(Route("home"))
+    assert cover._now is None
+    window.open(Route("playing"))
+    until(app, shown)
+    desk._set_cover("y", None)  # another plugin has no say
+    assert shown()
+    desk._set_cover("x", None)
+    assert not shown()
+
+
+def test_a_video_that_cannot_be_loaded_leaves_the_cover(app, window, song, web):  # noqa: F811
+    cover = window.page.cover
+    failed = []
+    cover._player.errorOccurred.connect(lambda *_: failed.append(1))
+    window.app.plugins._set_cover("x", CoverVideo(SONG.id, web + "gone", ()))
+    until(app, lambda: failed)
+    assert cover.video.isHidden() and not cover.picture.isHidden()
+
+
+def test_only_a_plugin_that_may_gets_the_place_of_the_cover(app, window, song):  # noqa: F811
+    desk = window.app.plugins
+    for id, may in (("may", ["song", "cover"]), ("maynot", ["song"])):
+        manifest = MANIFEST | {"id": id, "permissions": may}
+        desk.install(package.read_package(packed(manifest=manifest)))
+        desk.switch(id, True)
+    ask = {"t": "cover", "song": SONG.id, "url": URL, "shifts": []}
+    desk.hosts["maynot"]._take(ask)
+    assert desk.cover is None
+    desk.hosts["may"]._take(ask)
+    assert desk.cover.url == URL
+    window.open(Route("playing"))  # a new plugin had opened its own page
+    assert desk._song()["large"] and desk._song()["file"] == ""
+    window.open(Route("home"))
+    assert not desk._song()["large"]
+    desk.switch("may", False)
+    until(app, lambda: desk.cover is None)
