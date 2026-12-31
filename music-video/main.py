@@ -27,15 +27,17 @@ sys.path.append(str(Path(__file__).resolve().parent))  # TuneLink starts Python 
 from find import BUSY as BUSY_TEXT
 from find import Busy, File, Place, Trouble, Video, YouTube
 from match import loudness, match
-from stream import Joined, Parts, Pieces, Refused, Server
+from stream import Joined, Parts, Pieces, Refused, Server, TooMany
 
 HEIGHTS = {"1080": "1080p, sharp", "720": "720p", "480": "480p, for slow internet"}
-REST = 1.5  # seconds. Who skips through songs doesn't want a video of each
+REST = 4.0  # seconds. Who skips through songs doesn't want a video of each
+KNOWN_REST = 1.0  # the same, if YouTube isn't asked
 SONG_WAIT = 40.0  # seconds for the song's file to be here
-LISTENED = 2  # videos that are compared with the song. After that the likeliest is shown
-REFUSED = 3  # videos that YouTube may refuse before the cover stays
+TRIED = 2  # videos of a song that are asked for, if the first one can't be had
 FRESH = 4 * 3600.0  # seconds. YouTube's addresses are good for about six hours
-KEPT = 30  # songs
+KEPT = 100  # songs whose videos are remembered, also after a restart
+MISSED = 14 * 86400.0  # seconds until a song without a video is looked for again
+ROOM = 40_000  # letters of settings. TuneLink keeps up to 50,000
 BUSY = 3600.0  # seconds without a question, once YouTube wants fewer of them
 IDLE = "Open a song's large cover in TuneLink, and its video starts there."
 
@@ -61,7 +63,8 @@ class Found:
     chosen: bool = False  # by the person, so no other is tried
     place: Place | None = None
     shifts: list[list[int]] = field(default_factory=list)
-    when: float = 0.0
+    when: float = 0.0  # its addresses were given out
+    asked: float = 0.0  # the search
 
 
 def place_of(e: Exception) -> str:
@@ -73,15 +76,17 @@ def place_of(e: Exception) -> str:
     return f"{type(e).__name__}: {said} (in {' > '.join(files)})"
 
 
-def copy(text: str) -> None:
+def copy(text: str) -> bool:
     """Windows' own little program for the clipboard."""
     hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         subprocess.run(
             [CLIP], check=False, input=text.encode("utf-16"), creationflags=hidden, timeout=10
         )
-    except (OSError, subprocess.TimeoutExpired) as e:
+        return True
+    except (OSError, subprocess.SubprocessError) as e:
         print(f"not copied: {type(e).__name__}", file=sys.stderr, flush=True)
+        return False
 
 
 def open_first(files: list[File], stopped: threading.Event) -> Pieces | Parts:
@@ -96,6 +101,8 @@ def open_first(files: list[File], stopped: threading.Event) -> Pieces | Parts:
         except OSError as e:
             print(f"not to be had, in parts {f.in_parts}: {e.__class__.__name__}", file=sys.stderr)
             trouble = e
+            if isinstance(e, TooMany):
+                break
     raise trouble
 
 
@@ -106,7 +113,7 @@ class Show:
         self.settings: dict = {}
         self.song: dict = {"id": ""}
         self.known: dict[str, Found] = {}
-        self.state, self.failed = IDLE, False
+        self.state, self.detail, self.failed = IDLE, "", False
         self._quiet_until = 0.0
         self.server = Server()
         self._job: threading.Event | None = None  # set when nobody wants its result any more
@@ -121,21 +128,50 @@ class Show:
             if t == "hello":
                 height = m["settings"].get("height")
                 self.settings = {"height": height if height in HEIGHTS else "1080"}
+                self.remember(m["settings"])
                 self.youtube = self._make_youtube(m.get("components") or "")
                 self.show_panel()
             elif t == "song":
                 self.take_song(m)
             elif t == "press" and id == "copy" and CLIP:
-                copy(f"Music videos {VERSION}: {self.state}")
+                text = f"Music videos {VERSION}: {self.state} {self.detail}".strip()
+                tell("say", text="Copied." if copy(text) else "Windows didn't take the text.")
+            elif t == "press" and id == "again":
+                self._quiet_until = 0.0
+                self.save()
+                if self.song["id"] and self.song.get("large"):
+                    self.begin()
+                else:
+                    self.say(IDLE)
             elif t == "press" and id == "other":
                 self.another()
             elif t == "set" and id == "height" and m["value"] in HEIGHTS:
                 self.settings["height"] = m["value"]
-                tell("save", settings=self.settings)
+                self.save()
                 for f in self.known.values():
                     f.place = None
                 if self._job:
                     self.begin()
+
+    def remember(self, saved: dict) -> None:
+        """What the last start had found, so that YouTube isn't asked for it again."""
+        until, seen = saved.get("quiet_until"), saved.get("seen")
+        if isinstance(until, (int, float)):
+            self._quiet_until = min(until, time.time() + BUSY)
+        for id, one in seen.items() if isinstance(seen, dict) else ():
+            try:
+                self.known[id] = Found([Video(*map(str, v)) for v in one[1]], asked=float(one[0]))
+            except (TypeError, ValueError, IndexError):
+                continue
+
+    def save(self) -> None:
+        seen = {
+            id: [int(f.asked), [[v.id, v.title[:100], v.artist[:50]] for v in f.videos]]
+            for id, f in self.known.items()
+        }
+        while len(repr(seen)) > ROOM:
+            del seen[next(iter(seen))]
+        tell("save", settings=self.settings | {"seen": seen, "quiet_until": self._quiet_until})
 
     def take_song(self, song: dict) -> None:
         if song["id"] != self.song["id"]:
@@ -158,15 +194,17 @@ class Show:
             {"kind": "text", "id": "state", "text": self.state},
             *([{"kind": "button", "id": "copy", "text": "Copy this message"}]
               if self.failed and CLIP else []),
+            *([{"kind": "button", "id": "again", "text": "Ask YouTube again now"}]
+              if self._quiet_until > time.time() else []),
             {"kind": "button", "id": "other", "text": "Another video for this song",
              "enabled": bool(found and len(found.videos) > 1)},
             {"kind": "choice", "id": "height", "text": "Picture", "value": self.settings["height"],
              "options": [[k, v] for k, v in HEIGHTS.items()]},
         ])  # fmt: skip
 
-    def say(self, text: str, failed: bool = False) -> None:
+    def say(self, text: str, failed: bool = False, detail: str = "") -> None:
         """On the plugin's page. Nothing is written over the cover."""
-        self.state, self.failed = text, failed
+        self.state, self.failed, self.detail = text, failed, detail
         self.show_panel()
 
     # --- the video of the song ----------------------------------------------------------
@@ -187,13 +225,17 @@ class Show:
         threading.Thread(target=self._run, args=(job, dict(self.song)), daemon=True).start()
 
     def _run(self, job: threading.Event, song: dict) -> None:
-        failed = True
+        failed, detail = True, ""
         try:
             said = self._find(job, song)
         except Busy as e:
-            said, self._quiet_until = str(e), time.time() + BUSY
+            detail = e.detail
+            with self._lock:
+                self._quiet_until = time.time() + BUSY
+                self.save()
+                said = self._break()
         except Trouble as e:
-            said = str(e)
+            said, detail = str(e), e.detail
         except Refused as e:
             said = f"YouTube refused to hand out this video ({e})."
             self._forget_place(song)
@@ -205,34 +247,45 @@ class Show:
             failed = False
         with self._lock:
             if not job.is_set():
-                self.say(said, failed)
+                self.say(said, failed, detail)
+
+    def _break(self) -> str:
+        until = time.strftime("%H:%M", time.localtime(self._quiet_until))
+        return (
+            f"{BUSY_TEXT} This plugin asks nothing until {until}, and covers stay. With a VPN, "
+            "others who share your address count too."
+        )
 
     def _forget_place(self, song: dict) -> None:
         if found := self.known.get(song["id"]):
             found.place = None
 
     def _find(self, job: threading.Event, song: dict) -> str:
-        if job.wait(REST):
-            return ""
         found = self.known.get(song["id"])
-        if time.time() < self._quiet_until and not (found and found.place):
-            return BUSY_TEXT
+        if found and not found.videos and time.time() - found.asked > MISSED:
+            found = None
+        if job.wait(KNOWN_REST if found and (found.place or not found.videos) else REST):
+            return ""
+        fresh = found and found.place and time.time() - found.when < FRESH
+        if time.time() < self._quiet_until and not fresh and not (found and not found.videos):
+            return self._break()
         if found is None:
             self._tell_state(job, "Looking for the video…")
-            found = Found(self.youtube.videos(song["title"], song["artists"], song["ms"]))
-            self.known[song["id"]] = found
-            while len(self.known) > KEPT:
-                del self.known[next(iter(self.known))]
+            videos = self.youtube.videos(song["title"], song["artists"], song["ms"])
+            with self._lock:
+                found = self.known[song["id"]] = Found(videos, asked=time.time())
+                while len(self.known) > KEPT:
+                    del self.known[next(iter(self.known))]
+                self.save()
         if not found.videos:
             return "No music video of this song was found on YouTube, so its cover stays."
-        if found.place is None or time.time() - found.when > FRESH:
+        if fresh:
+            picture = open_first(found.place.pictures, job)
+        else:
             self._tell_state(job, "Loading the video…")
-            self._choose(job, song, found)
-        if job.is_set():
-            return ""
-        picture = open_first(found.place.pictures, job)
+            picture = self._choose(job, found)
         with self._lock:
-            if job.is_set():
+            if job.is_set() or picture is None:
                 return ""
             url = self.server.show(picture, job)
             tell("cover", song=song["id"], url=url, shifts=found.shifts)
@@ -243,36 +296,28 @@ class Show:
             if not job.is_set():
                 self.say(text)
 
-    def _choose(self, job: threading.Event, song: dict, found: Found) -> None:
-        """The first video that has the song's own recording, or else the likeliest one."""
-        height, first, trouble = int(self.settings["height"]), None, None
-        tries = [found.at] if found.chosen else range(len(found.videos))
-        got, refused = 0, 0
-        for n in tries:
-            if got == LISTENED or refused == REFUSED:
-                break
+    def _choose(self, job: threading.Event, found: Found) -> Pieces | Parts | None:
+        """Opens the likeliest video, or the next one if YouTube doesn't give it."""
+        height, trouble = int(self.settings["height"]), None
+        count = len(found.videos)
+        for n in [found.at] if found.chosen else range(count)[found.at : found.at + TRIED]:
             try:
                 place = self.youtube.place(found.videos[n], height, job)
-                open_first(place.pictures, job)
-                shifts = self._compare(job, place)
+                picture = open_first(place.pictures, job)
+            except TooMany as e:
+                raise Busy(BUSY_TEXT, str(e)) from e
             except Busy:
-                if first is None:
-                    raise
-                break
+                raise
             except (Trouble, OSError) as e:
-                trouble, refused = trouble or e, refused + 1
+                trouble = trouble or e
                 continue
-            got += 1
+            shifts = self._compare(job, place)
             if job.is_set():
-                return
-            if shifts is not None or first is None:
-                first = (n, place, shifts or [[0, 0]])
-            if shifts is not None:
-                break
-        if first is None:
-            raise trouble
-        found.at, found.place, found.shifts = first
-        found.when = time.time()
+                return None
+            found.at, found.place, found.shifts = n, place, shifts or [[0, 0]]
+            found.when = time.time()
+            return picture
+        raise trouble
 
     def _compare(self, job: threading.Event, place: Place) -> list[list[int]] | None:
         with self._file_here:

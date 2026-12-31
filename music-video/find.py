@@ -35,11 +35,16 @@ SUFFIX = re.compile(
     r"\b(remaster\w*|version|edit|\w*mix|live|mono|stereo|bonus|single|from|acoustic|demo|original)\b",
     re.IGNORECASE,
 )
-BUSY = "YouTube wants fewer questions for now, so covers stay for an hour."
+BUSY = "YouTube asks for a break, because it got too many questions from this internet address."
 RESULTS = 15
 MOMENTS = "https://i.ytimg.com/vi"
 STILL = 3.0  # the same picture twice differs by less, because of how it is stored
 MOST = 5  # videos of one song to choose from
+# One try each, and nothing that isn't needed here, such as the page's comments and suggestions.
+SPARING = (
+    "--ignore-config", "--extractor-retries", "0",
+    "--extractor-args", "youtube:player_skip=initial_data;skip=dash,translated_subs",
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -68,7 +73,11 @@ class Place:
 
 
 class Trouble(Exception):
-    """Something the person can be told."""
+    """Something the person can be told, and what yt-dlp said in full."""
+
+    def __init__(self, text: str, detail: str = "") -> None:
+        super().__init__(text)
+        self.detail = detail
 
 
 class Busy(Trouble):
@@ -208,32 +217,44 @@ class YouTube:
         if components and components not in sys.path:
             sys.path.insert(0, components)
         self._lock = threading.Lock()  # one question at a time
+        self._asking: dict[str, Any] = {}  # kept, so that YouTube's player code is loaded only once
 
     def videos(self, title: str, artists: list[str], ms: int | None) -> list[Video]:
         """From YouTube itself. YouTube Music mostly has the song with its cover."""
         name, by = names(title, artists)
         words = " ".join([*by[:1], name])[:200]
-        args = ["--ignore-config", "--flat-playlist"]
+        args = ["--flat-playlist"]
         found = self._ask(args, f"ytsearch{RESULTS}:{words} official music video").get("entries")
-        return [v for v in choose(found or [], title, artists, ms) if not self.is_still(v)]
+        videos = choose(found or [], title, artists, ms)
+        while videos and self.is_still(videos[0]):  # the others are looked at if they get there
+            del videos[0]
+        return videos
 
     def _ask(self, args: list[str], what: str) -> dict[str, Any]:
         import yt_dlp
 
-        quiet = Quiet()
-        # As a program, yt-dlp only writes an error down and gives nothing back.
-        options = yt_dlp.parse_options(args).ydl_opts | {
-            "logger": quiet, "quiet": True, "ignoreerrors": False,
-        }  # fmt: skip
-        try:
-            with self._lock, yt_dlp.YoutubeDL(options) as ydl:
+        with self._lock:
+            quiet = Quiet()
+            try:
+                ydl = self._asking.get(" ".join(args))
+                if ydl is None:
+                    # As a program, yt-dlp only writes an error down and gives nothing back.
+                    options = yt_dlp.parse_options([*SPARING, *args]).ydl_opts | {
+                        "quiet": True, "ignoreerrors": False,
+                    }  # fmt: skip
+                    ydl = self._asking[" ".join(args)] = yt_dlp.YoutubeDL(options)
+                ydl.params["logger"] = quiet
                 info = ydl.extract_info(what, download=False)
-        except Exception as e:
-            text = why(str(e))
-            said = " ".join(
-                [plainly(str(e)), *(plainly(w, "Before that") for w in quiet.warnings[:2])]
-            )
-            raise (Busy if text == BUSY else Trouble)(f"{text} {said}") from e
+            except Exception as e:
+                # YouTube's refusal is often only in a warning, before an error that says little.
+                every = [str(e), *quiet.warnings]
+                text = BUSY if any(why(said) == BUSY for said in every) else why(str(e))
+                detail = " | ".join(
+                    re.split(r"; please report|\n", said)[0][:400] for said in every[:5]
+                )
+                if text == BUSY:
+                    raise Busy(BUSY, detail) from e
+                raise Trouble(f"{text} {plainly(str(e))}", detail) from e
         if not isinstance(info, dict):
             raise Trouble("YouTube gave an empty answer. Please try again.")
         return info
@@ -254,7 +275,7 @@ class YouTube:
             return grey(next(file.decode(video=0)))
 
     def place(self, video: Video, height: int, stopped: threading.Event) -> Place:
-        args = ["--ignore-config", "--no-playlist", *js_runtime(), "-f", "bv*/b/ba"]
+        args = ["--no-playlist", *js_runtime(), "-f", "bv*/b/ba"]
         info = self._ask(args, f"https://www.youtube.com/watch?v={video.id}")
         found = info.get("formats") or [info]
         place = pick(found, height)

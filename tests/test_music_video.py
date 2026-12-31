@@ -127,12 +127,7 @@ def test_youtube_itself_is_searched(monkeypatch):
     class Ydl(yt_dlp.YoutubeDL):
         def __init__(self, options):
             assert options["extract_flat"] and not options.get("cookiefile")
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            pass
+            self.params = options
 
         def extract_info(self, what, download):
             asked.append(what)
@@ -151,7 +146,7 @@ def test_youtube_itself_is_searched(monkeypatch):
 @pytest.mark.parametrize(
     "said, words",
     [("ERROR: Requested format is not available", "can be played"), ("Video unavailable", "here"),
-     ("Sign in to confirm you're not a bot", "an hour"), ("Sign in to confirm your age", "signed in"),
+     ("Sign in to confirm you're not a bot", "a break"), ("Sign in to confirm your age", "signed in"),
      ("HTTP Error 500", "try again")],
 )  # fmt: skip
 def test_why_there_is_no_video(said, words):
@@ -180,14 +175,45 @@ def real(monkeypatch, answer):
 @pytest.mark.parametrize(
     "said, kind, words",
     [("Sign in to confirm your age. This video may be inappropriate", find.Trouble, "signed in"),
-     ("Sign in to confirm you’re not a bot", find.Busy, "an hour"),
+     ("Sign in to confirm you’re not a bot", find.Busy, "a break"),
      ("Something new", find.Trouble, "try again")],
 )  # fmt: skip
 def test_yt_dlps_errors_are_not_lost(monkeypatch, said, kind, words):
     with pytest.raises(find.Trouble) as e:
         real(monkeypatch, said)
-    text = str(e.value)
-    assert type(e.value) is kind and words in text and said[:12] in text and "n challenge" in text
+    assert type(e.value) is kind and words in str(e.value)
+    assert said[:12] in e.value.detail and "n challenge" in e.value.detail
+
+
+def test_a_refusal_in_a_warning_counts(monkeypatch):
+    """yt-dlp goes on after it, and its last words then say nothing of it."""
+
+    def extract(self, url):
+        self.report_warning("Unable to download webpage: HTTP Error 429: Too Many Requests")
+        raise yt_dlp.utils.ExtractorError("Failed to extract any player response")
+
+    monkeypatch.setattr(yt_dlp.extractor.youtube.YoutubeIE, "_real_extract", extract)
+    with pytest.raises(find.Busy) as e:
+        find.YouTube().place(find.Video("abcdefghijk", "", ""), 1080, threading.Event())
+    assert "429" in e.value.detail and "please report" not in e.value.detail
+
+
+def test_one_question_costs_little(monkeypatch):
+    asked = []
+
+    def send(self, request):
+        asked.append(request.url)
+        raise yt_dlp.networking.exceptions.TransportError("made up")
+
+    monkeypatch.setattr(yt_dlp.networking.RequestDirector, "send", send)
+    y = find.YouTube()
+    with pytest.raises(find.Trouble):
+        y.videos("Paper Boats", ["Rosa Vale"], None)
+    assert len(asked) <= 2
+    asked.clear()
+    with pytest.raises(find.Trouble):
+        y.place(find.Video("abcdefghijk", "", ""), 1080, threading.Event())
+    assert len(asked) <= 5
 
 
 def test_what_yt_dlp_really_gives(monkeypatch):
@@ -383,10 +409,12 @@ def show(web, folder, monkeypatch):
     told = []
     monkeypatch.setattr(main, "tell", lambda t, **m: told.append({"t": t, **m}))
     monkeypatch.setattr(main, "REST", 0.05)
+    monkeypatch.setattr(main, "KNOWN_REST", 0.01)
     youtube = FakeYouTube(web)
     s = main.Show(lambda _: youtube)
     s.fake = youtube
     s.covers = lambda: [m for m in told if m["t"] == "cover" and "url" in m]
+    s.saved = lambda: [m["settings"] for m in told if m["t"] == "save"][-1]
     s.last = lambda: [m for m in told if m["t"] == "cover"][-1:]
     s.song = {"id": ""}
     s.play = lambda id="1", **more: s.take({
@@ -420,15 +448,42 @@ def test_skipped_songs_are_not_looked_up(show):
     assert show.fake.asked == ["Song 3", "intro"] and show.covers()[0]["song"] == "3"
 
 
-def test_the_video_with_the_songs_own_recording_is_taken(show):
+def test_only_one_video_is_asked_for_until_the_person_wants_another(show):
     show.fake.sounds = ["other", "intro"]
     show.play()
     until(show.covers)
-    assert show.known["1"].at == 1 and "intro" in show.state
-    show.take({"t": "press", "id": "other"})  # the person wants the first one all the same
+    assert show.fake.asked == ["Song 1", "other"] and show.covers()[0]["shifts"] == [[0, 0]]
+    show.take({"t": "press", "id": "other"})
     assert show.last() == [{"t": "cover"}]
     until(lambda: len(show.covers()) == 2)
-    assert show.known["1"].at == 0 and show.covers()[1]["shifts"] == [[0, 0]]
+    assert show.known["1"].at == 1 and show.covers()[1]["shifts"] != [[0, 0]]
+
+
+def test_what_was_found_is_remembered(show):
+    show.play()
+    until(show.covers)
+    show.fake.sounds = []
+    show.play("2")
+    until(lambda: "No music video" in show.state)
+    show.take({"t": "hello", "v": 5, "settings": show.saved(), "components": ""})
+    show.known["1"].place = None
+    show.fake.asked.clear()
+    show.play("1")
+    until(lambda: len(show.covers()) == 2)
+    show.play("2")
+    until(lambda: "No music video" in show.state)
+    assert show.fake.asked == ["intro"]  # its address, but no search
+    for odd in ({"seen": 1}, {"seen": {"a": 1, "b": [1, [[1]]]}, "quiet_until": "x"}):
+        show.remember(odd)
+    assert set(show.known) == {"1", "2"}
+
+
+def test_much_is_not_kept(show):
+    for n in range(300):
+        videos = [find.Video("v" * 11, "t" * 200, "a" * 99)] * 5
+        show.known[str(n)] = main.Found(videos, asked=1.0)
+    show.save()
+    assert len(repr(show.saved())) < 50_000 and "299" in show.saved()["seen"]
 
 
 def test_the_cover_stays_without_a_video(show):
@@ -458,7 +513,7 @@ def test_the_next_video_is_tried_if_youtube_refuses_one(show, monkeypatch):
 def test_a_bug_says_where_it_is_and_can_be_copied(show, monkeypatch):
     copied = []
     monkeypatch.setattr(main, "CLIP", "clip")
-    monkeypatch.setattr(main, "copy", copied.append)
+    monkeypatch.setattr(main, "copy", lambda text: copied.append(text) or True)
     show.fake.place = lambda *_: None.get("https://a.b")
     show.play()
     until(lambda: "loaded" in show.state)
@@ -470,11 +525,28 @@ def test_a_bug_says_where_it_is_and_can_be_copied(show, monkeypatch):
 def test_youtube_is_left_alone_once_it_wants_that(show):
     show.fake.busy, show.fake.sounds = 1, ["other", "intro"]
     show.play()
-    until(lambda: show.state == find.BUSY)
-    assert show.fake.asked == ["Song 1", "other"]
+    until(lambda: find.BUSY in show.state)
+    assert show.fake.asked == ["Song 1", "other"] and re.search(r"until \d\d:\d\d", show.state)
     show.play("2")
-    until(lambda: show.state == find.BUSY)
+    until(lambda: find.BUSY in show.state)
     assert show.fake.asked == ["Song 1", "other"] and show.covers() == []
+    show._quiet_until = 0
+    show.take({"t": "hello", "v": 5, "settings": show.saved(), "components": ""})
+    assert show._quiet_until > time.time() + 3000  # a restart doesn't end it
+    show.fake.busy = 0
+    show.take({"t": "press", "id": "again"})
+    until(show.covers)
+
+
+def test_a_refused_file_makes_a_break_too(show, web, monkeypatch):
+    def refuse(*_):
+        raise stream.TooMany("HTTP 429")
+
+    monkeypatch.setattr(main, "Pieces", refuse)
+    show.fake.sounds = ["other", "intro"]
+    show.play()
+    until(lambda: find.BUSY in show.state)
+    assert show.fake.asked == ["Song 1", "other"] and show.detail == "HTTP 429"
 
 
 def test_the_player_gets_the_video_piece_by_piece(show, web, folder):

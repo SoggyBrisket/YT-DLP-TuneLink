@@ -29,6 +29,10 @@ class Refused(OSError):
     """YouTube doesn't hand it out any more, which asking again won't change."""
 
 
+class TooMany(Refused):
+    """YouTube wants fewer questions."""
+
+
 class Pieces(io.RawIOBase):
     """A file on the internet, of which only the pieces that are read are fetched."""
 
@@ -57,6 +61,8 @@ class Pieces(io.RawIOBase):
                 raise OSError("stopped")
             try:
                 with self._session.get(self._url, headers=headers, timeout=TIMEOUT) as answer:
+                    if answer.status_code == 429:
+                        raise TooMany("HTTP 429")
                     if answer.status_code in (403, 404, 410):
                         raise Refused(f"HTTP {answer.status_code}")
                     if answer.status_code != 206:
@@ -153,6 +159,8 @@ class Parts:
                 raise OSError("stopped")
             try:
                 with self._session.get(url, headers=headers, timeout=TIMEOUT) as answer:
+                    if answer.status_code == 429:
+                        raise TooMany("HTTP 429")
                     if answer.status_code in (403, 404, 410):
                         raise Refused(f"HTTP {answer.status_code}")
                     answer.raise_for_status()
