@@ -57,6 +57,13 @@ PLUGINS = {  # each one's files, and where they are from
         "music-video/match.py",
         "music-video/stream.py",
     ],
+    "visualizer": [
+        "visualizer/plugin.json",
+        "visualizer/main.py",
+        "visualizer/film.py",
+        "visualizer/looks.py",
+        "visualizer/sound.py",
+    ],
 }
 BLOCKED: list[dict[str, str]] = []  # {"id": …, "version": …} of ones that must be switched off
 
