@@ -12,21 +12,29 @@ from pathlib import Path
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 HERE = Path(__file__).parent
-PLUGINS = ["music-mic"]
+PLUGINS = {  # each one's files, and where they are from
+    "music-mic": ["music-mic/plugin.json", "music-mic/main.py", "shared/mic_path.py"],
+    "noise-filter": [
+        "noise-filter/plugin.json",
+        "noise-filter/main.py",
+        "noise-filter/rnnoise.dll",  # made by build_library.py
+        "noise-filter/RNNOISE-LICENSE.txt",
+        "shared/mic_path.py",
+    ],
+}
 BLOCKED: list[dict[str, str]] = []  # {"id": …, "version": …} of ones that must be switched off
 API = 1
 
 
 def pack(id: str) -> tuple[dict, bytes]:
-    folder = HERE / id
-    manifest = json.loads((folder / "plugin.json").read_text("utf-8"))
+    manifest = json.loads((HERE / id / "plugin.json").read_text("utf-8"))
     path = HERE / f"{id}-{manifest['version']}.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for name in ("plugin.json", "main.py"):
+        for source in PLUGINS[id]:
             # A fixed date, so that the same files always give the same package.
-            info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
+            info = zipfile.ZipInfo(Path(source).name, (2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(info, (folder / name).read_bytes())
+            z.writestr(info, (HERE / source).read_bytes())
     return manifest, path.read_bytes()
 
 

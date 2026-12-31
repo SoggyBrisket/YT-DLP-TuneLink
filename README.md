@@ -5,11 +5,16 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
 
 - `music-mic`: plays your music through your microphone, together with your voice. It needs
   [VB-CABLE](https://vb-audio.com/Cable/), a free driver by VB-Audio.
+- `noise-filter`: takes background noise out of your microphone, alone or together with `music-mic`. It uses
+  [RNNoise](https://github.com/xiph/rnnoise) 0.2 (BSD licence), built from its source by `noise-filter/build_library.py`.
+- `shared/mic_path.py`: how plugins share one microphone and one cable. Every plugin that changes the voice
+  should use it, and then works together with the others.
 - `featured.json`: the list that the app reads. It is signed, and the app refuses it if the signature
   is wrong. The key isn't on GitHub.
 
 After a change to a plugin, raise the version in its `plugin.json`, then:
 
+    python noise-filter/build_library.py    # once, for the tests
     python -m pytest
     python build.py --key <the private key>
 

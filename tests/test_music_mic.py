@@ -1,15 +1,24 @@
 import array
 import importlib.util
 import math
+import sys
 from pathlib import Path
 
 import pytest
 
-spec = importlib.util.spec_from_file_location(
-    "music_mic", Path(__file__).parents[1] / "music-mic" / "main.py"
-)
-mic = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mic)
+PLUGINS = Path(__file__).parents[1]
+sys.path.append(str(PLUGINS / "shared"))
+
+
+def load(id):
+    spec = importlib.util.spec_from_file_location(id, PLUGINS / id / "main.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+mic = load("music-mic")
+path = sys.modules["mic_path"]
 BLOCK = mic.BLOCK
 
 
@@ -118,6 +127,6 @@ def test_meter():
 
 def test_other_shapes_of_microphone_sound():
     stereo = array.array("h", [100, 300, -100, -300]).tobytes()
-    assert list(mic.to_mono(stereo + b"x", 2, False)) == [200, -200]
+    assert list(path.to_mono(stereo + b"x", 2, False)) == [200, -200]
     floats = array.array("f", [0.5, 0.5, 2.0, 2.0]).tobytes()
-    assert list(mic.to_mono(floats, 2, True)) == [16383, 32767]
+    assert list(path.to_mono(floats, 2, True)) == [16383, 32767]

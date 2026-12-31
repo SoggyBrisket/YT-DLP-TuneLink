@@ -1,0 +1,14 @@
+{
+  "tunelink_plugin": 1,
+  "id": "noise-filter",
+  "name": "Background noise filter",
+  "version": "1.0.0",
+  "about": "Takes fans, keyboard and other background noise out of your microphone, so that teammates only hear your voice. It works on this PC and sends nothing anywhere. It also works together with Music through my mic.",
+  "permissions": [],
+  "need": {
+    "text": "Needs VB-CABLE first, a free driver by VB-Audio that adds a virtual microphone to Windows. If you have it for Music through my mic, you don't need it again. Unpack the download, right-click VBCABLE_Setup_x64.exe and choose Run as administrator. Then restart the PC.",
+    "link": "https://vb-audio.com/Cable/",
+    "link_text": "Get VB-CABLE from VB-Audio"
+  },
+  "after_off": "If no other microphone plugin is on, choose your own microphone in the game again."
+}
