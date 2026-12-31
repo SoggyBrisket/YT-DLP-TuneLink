@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -10,6 +11,15 @@ MAX_BYTES = 20 * 1024  # with its escapes, this still fits in one message
 MAX_SOURCE = 100
 _STAMP = re.compile(r"\[(\d{2,3}):([0-5]\d)\.(\d\d)\](.*)", re.ASCII)
 _LOOSE_STAMP = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]", re.ASCII)
+
+_WORD = re.compile(r"[a-z]+(?:'[a-z]+)?")
+# Words that hardly any other language has. In English lyrics, about every third word is one.
+_ENGLISH = frozenset(
+    "the you your and that this is it it's i'm i'll i've my of for with what when where just know"
+    " don't can't are was were be been have has but they we we're you're not from all like got"
+    " never there how would could will out up if she he her his".split()
+)
+ENGLISH_SHARE = 0.25  # songs with a verse in another language are often just below
 
 
 @dataclass(frozen=True)
@@ -32,6 +42,22 @@ class Lyrics:
     @property
     def plain(self) -> str:
         return "\n".join(words for _, words in self.lines()).strip("\n")
+
+    @property
+    def mark(self) -> str:
+        """Changes with the words, not with their times. A translation belongs to it."""
+        words = "\n".join(words for _, words in self.lines())
+        return hashlib.sha256(words.encode()).hexdigest()
+
+    @property
+    def is_english(self) -> bool:
+        """Surely English, so that a translation to English isn't offered. When in doubt, no."""
+        text = self.plain.lower().replace("\u2019", "'")
+        letters = [c for c in text if c.isalpha()]
+        if sum(c > "\u024f" for c in letters) * 50 > len(letters):
+            return False
+        words = _WORD.findall(text)
+        return sum(w in _ENGLISH for w in words) > ENGLISH_SHARE * len(words)
 
 
 def clean(text: str) -> str:

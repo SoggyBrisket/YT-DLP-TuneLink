@@ -24,7 +24,7 @@ from tunelink.media import extras as extras_module
 from tunelink.media import service as service_module
 from tunelink.media.covers import MAX_COVER, CoverFolder
 from tunelink.media.extras import Extras
-from tunelink.media.finder import ALL, COVER, DETAILS, LYRICS, Finder, search_names
+from tunelink.media.finder import ALL, COVER, DETAILS, LYRICS, Finder, Found, search_names
 from tunelink.media.service import MediaFolder, MediaService
 from tunelink.media.tags import write_tags
 
@@ -141,6 +141,56 @@ def test_lrclib_is_asked_only_if_allowed_and_needed():
     assert finder.find(SONG, {LYRICS}).lyrics == Lyrics("La\nLi", False, "LRCLIB")
     sent = {"track_name": "Song", "artist_name": "Ann", "album_name": "LP", "duration": "61"}
     assert web.asked == [("https://lrclib.net/api/get", sent)]
+
+
+def test_lyrics_with_times_are_preferred():
+    plain = {"lyrics": "La\nLi", "source": "Source: Musixmatch", "hasTimestamps": False}
+    want = Lyrics("La\nLi", False, "Musixmatch")
+    web = lrclib(syncedLyrics="[00:01.00]La\n[00:02.00]Li", plainLyrics="La\nLi")
+    found = Finder(Music(lyrics=plain), web).find(SONG, {LYRICS})
+    assert found.lyrics == Lyrics("[00:01.00]La\n[00:02.00]Li", True, "LRCLIB")
+    assert Finder(Music(lyrics=plain), web).find(SONG, {LYRICS}, lrclib=False).lyrics == want
+    web = lrclib(syncedLyrics=None, plainLyrics="Other words")
+    found = Finder(Music(lyrics=plain), web).find(SONG, {LYRICS})
+    assert (found.lyrics, found.looked) == (want, {LYRICS})
+    down = Web({"https://lrclib.net/api/get": Answer(503)})
+    found = Finder(Music(lyrics=plain), down).find(SONG, {LYRICS})
+    assert (found.lyrics, found.looked) == (want, frozenset())  # worth another try
+
+
+def test_lrclib_may_know_the_song_from_another_album():
+    class ByAlbum(Web):
+        def get(self, url, params=None, **_):
+            self.asked.append(dict(params))
+            body = json.dumps({"syncedLyrics": "[00:01.00]La", "plainLyrics": "La"}).encode()
+            return Answer(404) if "album_name" in params else Answer(200, body)
+
+    web = ByAlbum()
+    assert Finder(Music(), web).find(SONG, {LYRICS}).lyrics.timed
+    sent = {"track_name": "Song", "artist_name": "Ann", "duration": "61"}
+    assert web.asked == [sent | {"album_name": "LP"}, sent]
+    endless = Track("yt:abcdefghijk", "Song", ("Ann",), "LP")  # nothing left to tell it by
+    web = ByAlbum()
+    assert Finder(Music({}), web).find(endless, {LYRICS}).lyrics is None and len(web.asked) == 1
+
+
+def test_songs_without_times_are_looked_up_once_more(media):
+    store = media.store
+    store.set_lyrics(SONG.id, Lyrics("La"))
+    store.set_looked(SONG.id, ALL)
+    web = lrclib(syncedLyrics="[00:01.00]La", plainLyrics="La")
+    extras = Extras(store, media.covers, Finder(Music(), web))
+    assert extras.needs(SONG) == set()
+    store.look_for_times()
+    assert extras.needs(SONG) == {LYRICS}
+    assert extras.fetch(SONG) and store.lyrics(SONG.id).timed and extras.needs(SONG) == set()
+    store.set_lyrics(SONG.id, Lyrics("La"))
+    store.set_looked(SONG.id, ALL)
+    store.look_for_times()  # not again
+    assert extras.needs(SONG) == set()
+    store.set_lyrics(SONG.id, Lyrics("Mine"))
+    extras.keep(Found(SONG, lyrics=Lyrics("Other")))
+    assert store.lyrics(SONG.id) == Lyrics("Mine")
 
 
 def test_no_answer_is_not_the_same_as_none():

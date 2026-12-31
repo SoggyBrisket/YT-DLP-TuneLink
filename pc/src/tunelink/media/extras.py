@@ -21,6 +21,7 @@ LOOK_AGAIN_MS = 30 * 24 * 3600 * 1000  # lyrics can be added later
 FIRST_SECONDS = 10.0
 PAUSE_SECONDS = 3.0  # between songs, so that a large library isn't a flood of questions
 TRY_AGAIN_SECONDS = 3600.0  # for one song that gave no clear answer
+ASK_AGAIN_SECONDS = 60.0  # for the song that the person looks at
 OFFLINE_SECONDS, MAX_OFFLINE_SECONDS = 60.0, 3600.0
 OFFLINE_AFTER = 3  # songs in a row
 
@@ -33,6 +34,7 @@ class Extras:
         self._store, self._finder = store, finder
         self._asked: deque[Track] = deque()
         self._failed: dict[str, float] = {}
+        self._tried: dict[str, float] = {}
         self._finding: set[str] = set()
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -63,7 +65,7 @@ class Extras:
             need.discard(DETAILS)
         if COVER in need and self.covers.find(track.id):
             need.discard(COVER)
-        if LYRICS in need and self._store.lyrics(track.id):
+        if LYRICS in need and (mine := self._store.lyrics(track.id)) and mine.timed:
             need.discard(LYRICS)
         return need
 
@@ -86,6 +88,7 @@ class Extras:
                 return True
             self.keep(found)
         finally:
+            self._tried[track.id] = time.monotonic()
             with self._lock:
                 self._finding.discard(track.id)
             if not self._stopped:
@@ -97,7 +100,7 @@ class Extras:
         self._store.amend_track(found.track)
         if found.cover:
             self.covers.adopt(id, found.cover)
-        if found.lyrics:
+        if found.lyrics and (found.lyrics.timed or self._store.lyrics(id) is None):
             self._store.set_lyrics(id, found.lyrics)
         self._store.set_looked(id, found.looked)
 
@@ -105,6 +108,7 @@ class Extras:
 
     def start(self) -> None:
         if self._finder and self._thread is None:
+            self._store.look_for_times()
             self._thread = threading.Thread(target=self._run, name="extras", daemon=True)
             self._thread.start()
 
@@ -118,6 +122,9 @@ class Extras:
 
     def ask(self, track: Track) -> None:
         """This one next: the person is looking at it."""
+        # Its page asks again whenever something changed, so also after a search without an answer.
+        if time.monotonic() - self._tried.get(track.id, -ASK_AGAIN_SECONDS) < ASK_AGAIN_SECONDS:
+            return
         if not self.needs(track):
             return
         with self._lock:

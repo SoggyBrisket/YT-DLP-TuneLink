@@ -464,6 +464,19 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
             Lyrics(it.string(0), it.long(1) != 0L, it.string(2))
         }.firstOrNull()
 
+    /** [lines] has one for each of the lyrics, empty where there was nothing to translate. */
+    fun setTranslation(trackId: String, language: String, lyrics: Lyrics, lines: List<String>) = transaction {
+        db.execute(
+            "INSERT OR REPLACE INTO translations VALUES (?,?,?,?)",
+            trackId, language, lyrics.mark, lines.joinToString("\n"),
+        )
+    }
+
+    fun translation(trackId: String, language: String, lyrics: Lyrics): List<String>? =
+        query("SELECT text FROM translations WHERE track_id=? AND language=? AND mark=?", trackId, language, lyrics.mark) {
+            it.string(0).split('\n')
+        }.firstOrNull()
+
     /** [Lyrics.kind] by track id, of those added after that [extrasRev]. */
     internal fun lyricsKinds(after: Long = 0): Map<String, String> =
         query("SELECT track_id, timed FROM lyrics WHERE rev>?", after) {
@@ -471,6 +484,9 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         }.toMap()
 
     fun songsWithLyrics(): Set<String> = lyricsKinds().keys
+
+    /** Those can follow the song. */
+    fun songsWithTimedLyrics(): Set<String> = lyricsKinds().filterValues { it == Lyrics.TIMED }.keys
 
     /** Covers and lyrics that were added after that [extrasRev], and what it is now. */
     internal fun extrasAfter(rev: Long): Pair<List<Extra>, Long> = transaction {
@@ -491,6 +507,14 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         }.toSet()
 
     fun forgetLooked(what: String) = transaction { db.execute("DELETE FROM looked WHERE what=?", what) }
+
+    /** Once: up to 0.13 the search ended with lyrics that have no times. */
+    fun lookForTimes() = transaction {
+        if (query("SELECT 1 FROM meta WHERE key='looked_for_times'") { it.long(0) }.isEmpty()) {
+            db.execute("DELETE FROM looked WHERE what='lyrics' AND track_id IN (SELECT track_id FROM lyrics WHERE timed=0)")
+            set("looked_for_times", 1L)
+        }
+    }
 
     /** Devices this one is paired with, oldest first. */
     fun peers(): List<Peer> = query("SELECT * FROM peers ORDER BY paired_at") {
@@ -640,6 +664,9 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
                 " timed INTEGER NOT NULL, source TEXT NOT NULL, rev INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS looked (track_id TEXT NOT NULL, what TEXT NOT NULL," +
                 " at INTEGER NOT NULL, PRIMARY KEY (track_id, what))",
+            // mark says which words were translated: Lyrics.mark.
+            "CREATE TABLE IF NOT EXISTS translations (track_id TEXT NOT NULL, language TEXT NOT NULL," +
+                " mark TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (track_id, language))",
         )
 
         val Boolean.sql: Long get() = if (this) 1 else 0

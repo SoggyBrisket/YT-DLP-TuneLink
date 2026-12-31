@@ -30,6 +30,7 @@ import tunelink.media.Downloads
 import tunelink.media.Extras
 import tunelink.media.Imports
 import tunelink.media.SongFiles
+import tunelink.media.Translations
 import tunelink.media.YouTube
 import tunelink.play.Dealer
 import tunelink.play.Levels
@@ -42,6 +43,7 @@ import tunelink.play.SleepTimer
 import tunelink.play.Songs
 import tunelink.update.Updates
 import tunelink.watch.WatchDesk
+import tunelink.watch.WatchInstall
 import tunelink.wifi.HomeNetwork
 
 /** All parts of the app, once per process. [scope] lives as long as the process does. */
@@ -71,6 +73,8 @@ class App(
         devices.extrasFound()
     }
 
+    val translations = Translations(store, youtube)
+
     /** Songs that were played without being saved. */
     val played = PlayedSongs(scope, File(audio.root.absoluteFile.parentFile, "played"), keep = { settings.playedSongs.state.value }) { track, folder, arrival ->
         youtube.fetchToPlay(track, folder, settings.accountLimit, arrival)
@@ -91,6 +95,9 @@ class App(
         Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive, dialNetwork = homeNetwork::dial)
     /** For TuneLink on a watch. Null where there is no way to reach one. */
     var watch: WatchDesk? = null
+
+    /** Null where the phone can't do that. */
+    var watchInstall: WatchInstall? = null
     val imports = Imports(scope, store, audio, songFiles, shrink) {
         extras.refresh()
         library.edit { } // shows them, and tells the PC

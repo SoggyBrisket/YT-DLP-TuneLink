@@ -12,6 +12,7 @@ from tunelink.media.pages import Card, Kind, Shelf
 from tunelink.media.ytdlp import Cancelled, SignInNeeded, YtDlp, YtDlpError
 
 from tunelink.media.finder import Finder
+from tunelink.media.translate import TranslateError
 
 import phone_helper
 
@@ -118,8 +119,14 @@ class Client:
         return []
 
 
+def translate(lines, to):
+    if "fail" in lines:
+        raise TranslateError("Google wants a break.")
+    return [f"{to}: {line}" if line else "" for line in lines]
+
+
 out, sys.stdout = sys.stdout, sys.stderr
 settings = json.loads(sys.stdin.readline())
-helper = phone_helper.Helper(out, settings, ytdlp=FakeYtDlp(), ytmusic=FakeMusic(), finder=Finder(Watch(), Web()))
+helper = phone_helper.Helper(out, settings, ytdlp=FakeYtDlp(), ytmusic=FakeMusic(), finder=Finder(Watch(), Web()), translate=translate)
 helper._account._make_music = lambda s: Client()
 helper.serve(sys.stdin)

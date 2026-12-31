@@ -47,18 +47,19 @@ class WatchApplication : Application() {
     private val air by lazy { line ?: PlayLine(this) }
     val remote by lazy { Remote(scope, air, SystemClock::elapsedRealtime) }
 
-    val updater by lazy {
+    val updater: PackageUpdater by lazy {
         PackageUpdater(
             this, Intent(this, WatchUpdateReceiver::class.java),
             prepare = { if (Build.VERSION.SDK_INT >= 31) it.setRequireUserAction(SessionParams.USER_ACTION_NOT_REQUIRED) },
             // Android writes its answer into the intent, so it has to be changeable.
             pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0,
             show = ::showWhenSeen,
+            refused = { updates?.refused(it) },
         )
     }
 
     /** From GitHub. The app itself comes over the watch's own Wi-Fi if it can. */
-    val updates by lazy {
+    val updates: Updates? by lazy {
         if (BuildConfig.DEBUG) return@lazy null
         Updates(
             scope, Settings(PreferenceValues(this)), BuildConfig.VERSION_NAME, Releases(name = WATCH_APP, road = WifiRoad(this)), updater,

@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -54,6 +56,7 @@ import tunelink.App
 import tunelink.Storage
 import tunelink.media.AccountInfo
 import tunelink.media.MediaFailed
+import tunelink.media.Translations
 import tunelink.play.PlayedSongs
 import tunelink.play.Sleep
 import tunelink.play.SleepTimer
@@ -116,9 +119,10 @@ fun SettingsPage(app: App, nav: Nav) {
                         Panel {
                             Toggle(
                                 "Also look for lyrics on LRCLIB",
-                                "Lyrics come from YouTube Music first. If it has none, lrclib.net, a free lyrics site, is sent the " +
+                                "Lyrics come from YouTube Music first. If it has none that follow the song, lrclib.net, a free lyrics site, is sent the " +
                                     "song's title, artist, album and length. Nothing about you or your YouTube account is sent.", lrclib,
                             ) { app.extras.setLrclib(it) }
+                            TranslateTo(app)
                         }
                     }
                 }
@@ -217,6 +221,32 @@ private fun SleepPanel(app: App) {
             "Pauses the music on this phone when the time is up. Tap the time again to start it over. It works once, then it's off.",
             style = MaterialTheme.typography.bodySmall, color = look.muted,
         )
+    }
+}
+
+@Composable
+private fun TranslateTo(app: App) {
+    val chosen by app.settings.translateTo.state.collectAsState()
+    var isOpen by remember { mutableStateOf(false) }
+    val phones = "Same as phone (${Translations.LANGUAGES[Translations.language("")]})"
+    Box(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Choose a language") { isOpen = true }) {
+            Text("Translate lyrics to", style = MaterialTheme.typography.bodyLarge, color = look.text)
+            Text(Translations.LANGUAGES[chosen] ?: phones, style = MaterialTheme.typography.bodyMedium, color = look.accent)
+            Text(
+                "The Translate button above a song's lyrics sends their words to Google Translate, without your account, and " +
+                    "shows each line in your language under the original. The translation is kept on this phone.",
+                style = MaterialTheme.typography.bodySmall, color = look.muted,
+            )
+        }
+        DropdownMenu(isOpen, { isOpen = false }, Modifier.background(look.surface)) {
+            for ((code, name) in listOf("" to phones) + Translations.LANGUAGES.toList()) {
+                DropdownMenuItem({ Text(name, color = if (code == chosen) look.accent else look.text) }, {
+                    isOpen = false
+                    app.settings.translateTo.set(code)
+                })
+            }
+        }
     }
 }
 

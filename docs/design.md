@@ -208,9 +208,12 @@ lightest part needs: at most 38% lightness under the title and buttons, 22% unde
   song shows the still of its video, or a coloured stand-in. The others take
   1 GB on disk, or what the person chose in Settings, up to no limit; the oldest go first. The PC keeps 64 MB in memory.
 - **Lyrics** open with the lyrics button of the player. On the PC they share the place of the queue in Now
-  playing; on the phone they take the place of the cover. With times, the line being sung is in Text and the
-  others in Muted, it stays in the middle, and pressing a line plays from there. After scrolling by hand, wait
-  5 seconds before following again. A line without words shows ♪. Below them stands who wrote them down.
+  playing; on the phone they take the place of the cover. With times, the line being sung is in Text,
+  larger and bold, and the others in Muted. It glides to the middle and stays there, and pressing a line plays from there. After
+  scrolling by hand, wait 5 seconds and then catch up, without waiting for the next line. A line without words shows ♪. Below them stands who wrote them down.
+  Translate, above the lyrics, is there unless they are surely in the person's language, and stays as it was left.
+  Each line then has its translation under it, smaller, in Accent while it is sung; "Translating…" and problems
+  stand above the lines. The language is the system's, or another from Settings.
   Without lyrics it says "No lyrics for this song.", in Muted: that is normal, not a problem.
 - **Messages** appear above the player for 5 seconds.
 

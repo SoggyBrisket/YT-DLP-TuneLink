@@ -39,7 +39,9 @@ import tunelink.phone.shrinkCover
 import tunelink.ui.Nav
 import tunelink.update.Releases
 import tunelink.update.Updates
+import tunelink.update.WATCH_APP
 import tunelink.watch.WatchDesk
+import tunelink.watch.WatchInstall
 import tunelink.wear.PlayLine
 import tunelink.wifi.HomeNetwork
 
@@ -52,7 +54,11 @@ class TuneLinkApplication : Application() {
     val dialer by lazy { BluetoothDialer(this) }
     val player by lazy { AndroidPlayer(this, scope) }
 
-    val updater by lazy { UpdateReceiver.updater(this, ::showWhenSeen) }
+    val updater by lazy {
+        UpdateReceiver.updater(this, ::showWhenSeen, refused = { problem ->
+            scope.launch { app.first { it != null }!!.updates?.refused(problem) }
+        })
+    }
 
     /** Android doesn't let an app open a page while it is out of sight. */
     private fun showWhenSeen(page: Intent) {
@@ -108,6 +114,11 @@ class TuneLinkApplication : Application() {
                 makePlayer = { player.also { p -> p.use(it) } },
             )
             app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)
+            if (Build.VERSION.SDK_INT >= 29) {
+                app.watchInstall = WatchInstall(
+                    scope, WirelessDebugging(this@TuneLinkApplication), Releases(name = WATCH_APP), File(cacheDir, "watch"), wifi::isOnVpn,
+                )
+            }
             app.start()
             built.value = app
             launch { runtime.keepCurrent() }

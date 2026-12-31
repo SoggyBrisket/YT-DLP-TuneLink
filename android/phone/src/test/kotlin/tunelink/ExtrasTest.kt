@@ -72,6 +72,19 @@ class ExtrasTest {
         waitFor("the new song") { song(4).id in extras.pictures.value }
     }
 
+    @Test fun `lyrics without times are looked up once more, and only times replace them`() {
+        val track = song(1)
+        store.addTrack(track)
+        store.setLyrics(track.id, Lyrics("Mine"))
+        store.setLooked(track.id, setOf(Extras.LYRICS))
+        extras.start()
+        waitFor("a second look") { asked.any { it == track.id to setOf(Extras.DETAILS, Extras.COVER, Extras.LYRICS) } }
+        waitFor("the cover") { track.id in extras.pictures.value }
+        assertEquals(Lyrics("Mine"), store.lyrics(track.id))
+        extras.keep(Found(track, null, Lyrics("[00:01.00]Words", true), emptySet()))
+        assertTrue(store.lyrics(track.id)!!.timed)
+    }
+
     @Test fun `offline it stops asking, and the playing song goes first`() {
         isOnline = false
         (1..20).forEach { store.addTrack(song(it)) }

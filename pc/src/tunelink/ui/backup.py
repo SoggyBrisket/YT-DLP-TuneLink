@@ -21,12 +21,15 @@ from tunelink.media.channels import CHANNEL_ID, PLAYLIST_ID, FoundChannel
 from tunelink.media.extras import LRCLIB
 from tunelink.media.fetch import checked_most
 from tunelink.media.played import checked_keep
+from tunelink.media.translate import LANGUAGES
 
 from .art import NO_LIMIT
 from .cards import label
 from .controller import Controller, songs
 from .pages import Button
 from .theme import BY_ID, SYSTEM
+from .translations import LANGUAGE as TRANSLATE_TO
+from .translations import ON as TRANSLATE
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +48,8 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
     "even_volume": _switch,
     "played_songs": lambda v: type(v) is int and checked_keep(v) == v,
     LRCLIB: _switch,
+    TRANSLATE: _switch,
+    TRANSLATE_TO: LANGUAGES.__contains__,
     COPY_SAVED: _switch,
     "background": _switch,
     "app_updates": _switch,

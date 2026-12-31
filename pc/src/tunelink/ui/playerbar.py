@@ -533,6 +533,14 @@ class PlayingPage(QWidget):
             both.addButton(chip)
             chips.addWidget(chip)
         chips.addStretch(1)
+        self.translate = QPushButton("Translate")
+        role(self.translate, "chip")
+        self.translate.setCheckable(True)
+        self.translate.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.translate.setChecked(app.translations.is_on)
+        self.translate.clicked.connect(app.translations.switch)
+        self.translate.hide()
+        chips.addWidget(self.translate)
         self.up_next.setChecked(True)
         right.addLayout(chips)
         self.lyrics = LyricsView()
@@ -551,6 +559,7 @@ class PlayingPage(QWidget):
         app.player.moved.connect(lambda ms, _: self.lyrics.follow(ms))
         app.library_changed.connect(self._show_lyrics)  # a paired device may have brought them
         app.extras_changed.connect(self._show_lyrics)
+        app.translations.changed.connect(self._show_lyrics)
         self.refresh()
 
     def refresh(self) -> None:
@@ -578,17 +587,26 @@ class PlayingPage(QWidget):
         track, app = self._app.player.track, self._app
         if track_id and (track is None or track.id != track_id):
             return
+        if not self.words.isChecked():
+            self.translate.hide()
         if not self.isVisible() or not self.words.isChecked():
             return
         if track is None:
+            self.translate.hide()
             self.lyrics.show_lyrics("", None, "Play a song to see its lyrics.")
             return
         lyrics, message = app.store.lyrics(track.id), "No lyrics for this song."
-        if lyrics is None:
+        if lyrics is None or not lyrics.timed:  # there may be some that follow the song
             app.extras.ask(app.store.track(track.id) or track)
+        if lyrics is None:
             if app.extras.is_finding(track.id):
                 message = "Looking for the lyrics…"
-        self.lyrics.show_lyrics(track.id, lyrics, message)
+        translated, note = None, ""
+        if lyrics:
+            translated, note = app.translations.lines(track.id, lyrics)
+        self.translate.setVisible(app.translations.is_offered(lyrics))
+        self.translate.setChecked(app.translations.is_on)
+        self.lyrics.show_lyrics(track.id, lyrics, message, translated, note)
         self.lyrics.follow(app.player.position())
 
     def showEvent(self, event) -> None:

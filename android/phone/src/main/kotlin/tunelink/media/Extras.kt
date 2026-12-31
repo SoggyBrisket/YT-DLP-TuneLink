@@ -112,7 +112,7 @@ class Extras(
         } catch (_: IOException) {
             // Not a picture, or no room for it. The song is fine without.
         }
-        found.lyrics?.checked()?.let { store.setLyrics(id, it) }
+        found.lyrics?.checked()?.let { if (it.timed || store.lyrics(id) == null) store.setLyrics(id, it) }
         store.setLooked(id, found.looked)
         return isAmended
     }
@@ -134,6 +134,7 @@ class Extras(
 
     fun start() {
         scope.launch {
+            withContext(Dispatchers.IO) { store.lookForTimes() }
             refresh()
             run()
         }
@@ -187,7 +188,7 @@ class Extras(
     private suspend fun lacking(only: List<Track>? = null): ArrayDeque<Wanted> = withContext(Dispatchers.IO) {
         val looked = store.looked(LOOK_AGAIN_MILLIS)
         val haveCover = covers.all().keys
-        val haveLyrics = store.songsWithLyrics()
+        val haveLyrics = store.songsWithTimedLyrics()
         val here = store.files().mapTo(HashSet()) { it.trackId }
         val now = System.nanoTime()
         val wanted = (only ?: store.tracks().filter { (failed[it.id] ?: now) <= now }).filter(::canLookUp).map { t ->

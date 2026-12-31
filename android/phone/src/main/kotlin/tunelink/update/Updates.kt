@@ -58,6 +58,7 @@ class Updates(
     val view: StateFlow<UpdateView> = now.asStateFlow()
 
     private var job: Job? = null
+    @Volatile private var attempt = 0
 
     /** Looks now if the last time is long ago, and then again for as long as the app runs. */
     fun start() {
@@ -109,6 +110,7 @@ class Updates(
             return installer.askToAllow()
         }
         if (!enter(Step.CHECKING)) return
+        val mine = ++attempt
         job = scope.launch(Dispatchers.IO) {
             val file = File(folder, "TuneLink.apk")
             try {
@@ -124,14 +126,31 @@ class Updates(
                 now.update { it.copy(found = release, step = Step.DOWNLOADING) }
                 folder.mkdirs()
                 releases.download(release, file) { n -> now.update { it.copy(bytes = n) } }
+                val since = clock()
                 now.update { it.copy(step = Step.INSTALLING) }
-                withContext(Dispatchers.IO) { installer.install(file, ::ended) }
+                withContext(Dispatchers.IO) { installer.install(file) { if (attempt == mine) ended(it) else refused(it) } }
+                endIfSilent(mine, since)
             } catch (e: CancellationException) {
                 ended(null)
                 throw e
             } catch (_: IOException) {
                 ended(NO_DOWNLOAD)
             }
+        }
+    }
+
+    /**
+     * Android doesn't always say how it went, and the app would then show "Installing" until its process ends, which on a
+     * watch isn't when it is closed. By the clock, because a delay stands still while the device sleeps. An install that
+     * still runs goes on.
+     */
+    private suspend fun endIfSilent(mine: Int, since: Long) {
+        while (attempt == mine && now.value.step == Step.INSTALLING) {
+            if (clock() - since >= SILENT) {
+                attempt++ // a late answer doesn't end the next try
+                return ended(NO_WORD)
+            }
+            delay(TimeUnit.SECONDS.toMillis(1))
         }
     }
 
@@ -143,6 +162,11 @@ class Updates(
     private fun ended(problem: String?) {
         File(folder, "TuneLink.apk").delete()
         now.update { it.copy(step = Step.NONE, bytes = 0, problem = problem) }
+    }
+
+    /** Android's no came late, or only after it had ended the app that asked. */
+    fun refused(problem: String?) {
+        if (problem != null) now.update { if (it.step == Step.NONE) it.copy(problem = problem) else it }
     }
 
     /** Hides the notice on the home page until there is a still newer version. */
@@ -170,6 +194,8 @@ class Updates(
         private val EVERY = TimeUnit.HOURS.toMillis(6)
         private const val NO_ANSWER = "Couldn't ask GitHub. Is there an internet connection?"
         private const val NO_DOWNLOAD = "The download didn't work. Try again when the connection is better."
+        private val SILENT = TimeUnit.SECONDS.toMillis(60)
+        const val NO_WORD = "Android didn't say whether the update worked. Press Update to try again."
         const val NOT_ALLOWED =
             "Android asks once whether TuneLink may install its updates. Turn on “Allow from this source”, come back and press Update."
     }

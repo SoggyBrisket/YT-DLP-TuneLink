@@ -20,6 +20,7 @@ class LyricsTest {
             val lyrics = Lyrics(case["text"] as String, case["timed"] as Boolean, case["source"] as String)
             assertEquals(lyrics.takeIf { case["ok"] as Boolean }, lyrics.checked(), "$case")
         }
+        for (case in cases("english")) assertEquals(case["ok"], Lyrics(case["text"] as String).isEnglish, "$case")
     }
 
     @Test

@@ -135,6 +135,11 @@ val SONGS = listOf(
     song(7, "Slow Tide", "Harbour Kids", "Slow Tide", 260),
 )
 
+val MEANINGS = mapOf(
+    "Las luces se apagaron en la orilla" to "The lights went out on the shore",
+    "Y en cada ventana quedaba una estrella, hasta donde alcanzaba la vista" to "And in every window a star remained, as far as the eye could see",
+)
+
 class FakePlayer : Player {
     override val state = MutableStateFlow(PlayerState())
     override var positionMs = 0L
@@ -164,6 +169,7 @@ class FakeYouTube : YouTube {
     var info = AccountInfo()
     var homes = 0
     var refreshes = 0
+    var translated = 0
 
     override suspend fun search(query: String, source: Source): List<Track> {
         if (query == "offline") throw MediaFailed("Is this phone connected to the internet?")
@@ -222,6 +228,11 @@ class FakeYouTube : YouTube {
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
         throw MediaFailed("Nothing to find here.")
+
+    override suspend fun translate(lines: List<String>, to: String): List<String> {
+        translated++
+        return lines.map { MEANINGS[it].orEmpty() }
+    }
 
     private fun cards(kind: Kind, vararg titles: String) =
         titles.map { Card(kind, it, it, kind.name.lowercase().replaceFirstChar(Char::uppercase)) }

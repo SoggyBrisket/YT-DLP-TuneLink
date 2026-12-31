@@ -26,6 +26,7 @@ from .plugin_desk import PluginDesk
 from .podcast_desk import PodcastDesk
 from .sleep import SleepTimer
 from .tasks import Tasks
+from .translations import Translations
 
 MAX_RECENT = 24
 FEW_DOWNLOADS = 3  # more than these are told as a list
@@ -101,6 +102,7 @@ class Controller(QObject):
         self.extras_changed.connect(self._use_cover)
         self.library_changed.connect(self._library_changed)
         self._library_changed()
+        self.translations = Translations(self)
         self.downloads = Downloads(store, media, service, Tasks(self))
         self.imports = Imports(self, window)
         self.played = service.played

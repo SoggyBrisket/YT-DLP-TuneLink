@@ -79,6 +79,9 @@ _ADDITIONS = (
     " timed INTEGER NOT NULL, source TEXT NOT NULL, rev INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS looked (track_id TEXT NOT NULL, what TEXT NOT NULL,"
     " at INTEGER NOT NULL, PRIMARY KEY (track_id, what))",
+    # Since 0.14. mark says which words were translated: Lyrics.mark.
+    "CREATE TABLE IF NOT EXISTS translations (track_id TEXT NOT NULL, language TEXT NOT NULL,"
+    " mark TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY (track_id, language))",
 )
 _COVER = "track_id, path, size, sha256, mime"
 _MARK = re.compile(r"[0-9a-f]{16}")
@@ -709,6 +712,23 @@ class Store:
         rows = self._query("SELECT text, timed, source FROM lyrics WHERE track_id=?", (track_id,))
         return Lyrics(rows[0]["text"], bool(rows[0]["timed"]), rows[0]["source"]) if rows else None
 
+    def set_translation(
+        self, track_id: str, language: str, lyrics: Lyrics, lines: list[str]
+    ) -> None:
+        with self._tx():
+            self._db.execute(
+                "INSERT OR REPLACE INTO translations VALUES (?,?,?,?)",
+                (track_id, language, lyrics.mark, "\n".join(lines)),
+            )
+
+    def translation(self, track_id: str, language: str, lyrics: Lyrics) -> list[str] | None:
+        """One line for each of these lyrics, empty where there was nothing to translate."""
+        rows = self._query(
+            "SELECT text FROM translations WHERE track_id=? AND language=? AND mark=?",
+            (track_id, language, lyrics.mark),
+        )
+        return rows[0]["text"].split("\n") if rows else None
+
     def lyrics_kinds(self) -> dict[str, str]:
         """ "timed" or "plain", by track id."""
         rows = self._query("SELECT track_id, timed FROM lyrics")
@@ -746,6 +766,16 @@ class Store:
     def forget_looked(self, what: str) -> None:
         with self._tx():
             self._db.execute("DELETE FROM looked WHERE what=?", (what,))
+
+    def look_for_times(self) -> None:
+        """Once: up to 0.13 the search ended with lyrics that have no times."""
+        with self._tx():
+            if self._get("looked_for_times") is None:
+                self._db.execute(
+                    "DELETE FROM looked WHERE what='lyrics'"
+                    " AND track_id IN (SELECT track_id FROM lyrics WHERE timed=0)"
+                )
+                self._set("looked_for_times", 1)
 
     def add_peer(self, peer: Peer) -> None:
         with self._tx():

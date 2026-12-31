@@ -219,10 +219,20 @@ ytmusicapi client without one.
 1. YouTube Music's page for the playing song gives the album, the year, the cover and often lyrics.
 2. If there is no such cover, the song's own picture or the video's still is used. Pictures come only from
    ytimg.com, ggpht.com and googleusercontent.com.
-3. If YouTube Music has no lyrics, [LRCLIB](https://lrclib.net) is asked, a free lyrics site that needs no key.
+3. If YouTube Music has no lyrics with times, [LRCLIB](https://lrclib.net) is asked, a free lyrics site that needs no key.
    **It is sent the song's title, artist, album and length, and like any website it sees the internet address
    of the device.** Nothing else is sent. A switch in Settings turns this off; it is on at first. Its
    documentation names no request limit and no terms of use (looked up in December 2026).
+
+   Without times lyrics can't follow the song, so LRCLIB's timed ones win over YouTube Music's plain ones. It
+   refuses a song whose album has another name there, so it is asked once more without the album; the length
+   must still agree within 2 seconds.
+
+**Translations** (`media/translate.py`, on both devices) come from Google Translate, and only while the person has
+Translate switched on and looks at lyrics that aren't surely in their language. The address is the one that Google's
+own browser tools use. It needs no key, but isn't documented, so it can stop working: then the lyrics say so and stay
+as they are. **It is sent the words of the song and the language to translate to, and sees the internet address of
+the device.** No title, no account. The answer is kept with the song.
 
 A download looks these up at the same time and waits at most 10 seconds for them. They are saved, and written
 into the file if it is an m4a, before its SHA-256 is taken. Files that were already saved, and other types, are

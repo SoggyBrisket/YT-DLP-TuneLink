@@ -135,6 +135,9 @@ interface YouTube {
     /** Looks for what the song lacks: names from [Extras]. Never uses the sign-in. */
     suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found
 
+    /** Google Translate, line by line, to one of [Translations.LANGUAGES]. An empty line needs none. Never uses the sign-in. */
+    suspend fun translate(lines: List<String>, to: String): List<String>
+
     suspend fun account(): AccountInfo
     suspend fun signIn(cookies: String): AccountInfo
     suspend fun signOut(): AccountInfo
@@ -256,6 +259,9 @@ class HelperYouTube(
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
         found(helper.ask("extras", "track" to fieldsOf(track), "need" to need.toList(), "lrclib" to lrclib).asObject()!!)
+
+    override suspend fun translate(lines: List<String>, to: String) =
+        (helper.ask("translate", "lines" to lines, "to" to to) as List<*>).map { it as String }
 
     private fun found(f: Map<String, Any?>) = Found(
         trackOf(f["track"].asObject()!!),
