@@ -163,6 +163,54 @@ def test_youtubes_own_words_are_shown():
     assert find.plainly(said) == "YouTube's answer: Not in your country. See … for more"
 
 
+def real(monkeypatch, answer):
+    """yt-dlp itself, with only YouTube's answer made up."""
+
+    def extract(self, url):
+        if isinstance(answer, str):
+            self.report_warning("[youtube] n challenge solving failed")
+            raise yt_dlp.utils.ExtractorError(answer, expected=True)
+        return answer
+
+    monkeypatch.setattr(yt_dlp.extractor.youtube.YoutubeIE, "_real_extract", extract)
+    video = find.Video("abcdefghijk", "Paper Boats", "Rosa Vale")
+    return find.YouTube().place(video, 1080, threading.Event())
+
+
+@pytest.mark.parametrize(
+    "said, kind, words",
+    [("Sign in to confirm your age. This video may be inappropriate", find.Trouble, "signed in"),
+     ("Sign in to confirm you’re not a bot", find.Busy, "an hour"),
+     ("Something new", find.Trouble, "try again")],
+)  # fmt: skip
+def test_yt_dlps_errors_are_not_lost(monkeypatch, said, kind, words):
+    with pytest.raises(find.Trouble) as e:
+        real(monkeypatch, said)
+    text = str(e.value)
+    assert type(e.value) is kind and words in text and said[:12] in text and "n challenge" in text
+
+
+def test_what_yt_dlp_really_gives(monkeypatch):
+    plain = {"ext": "mp4", "fps": None, "tbr": None, "available_at": None}
+    formats = [
+        {"format_id": "sb0", "url": "https://x/sb", "protocol": "mhtml", "ext": "mhtml", "height": 45},
+        plain | {"format_id": "233", "url": "https://x/a", "protocol": "m3u8_native", "vcodec": "none"},
+        plain | {"format_id": "270", "url": "https://x/v", "protocol": "m3u8_native", "vcodec": "avc1.64",
+                 "acodec": "none", "height": 1080, "width": 1920},
+        plain | {"format_id": "18", "url": "https://x/18", "vcodec": "avc1.42", "acodec": "mp4a.40.2",
+                 "height": 360, "width": None},
+    ]  # fmt: skip
+    place = real(monkeypatch, {"id": "abcdefghijk", "title": "x", "formats": formats})
+    assert [(f.url, f.in_parts) for f in place.pictures] == [
+        ("https://x/v", True),
+        ("https://x/18", False),
+    ]
+    assert [f.url for f in place.sounds] == ["https://x/a", "https://x/18"]
+    assert "User-Agent" in place.pictures[0].headers
+    with pytest.raises(find.Trouble, match="can be played"):
+        real(monkeypatch, {"id": "abcdefghijk", "title": "x", "formats": formats[:1]})
+
+
 def fmt(id, way, lines=None, picture="none", sound="none", **more):
     return {"url": id, "protocol": way, "height": lines, "vcodec": picture, "acodec": sound} | more
 
@@ -391,6 +439,32 @@ def test_the_cover_stays_without_a_video(show):
     show.play("2")
     until(lambda: "HTTP 403" in show.state)
     assert show.covers() == []
+
+
+def test_the_next_video_is_tried_if_youtube_refuses_one(show, monkeypatch):
+    show.fake.sounds, place = ["intro", "other", "third"], show.fake.place
+
+    def refuse(video, *more):
+        if video.id == "intro":
+            raise find.Trouble("only for grown-ups")
+        return place(video, *more)
+
+    show.fake.place = refuse
+    show.play()
+    until(show.covers)
+    assert show.known["1"].at == 1
+
+
+def test_a_bug_says_where_it_is_and_can_be_copied(show, monkeypatch):
+    copied = []
+    monkeypatch.setattr(main, "CLIP", "clip")
+    monkeypatch.setattr(main, "copy", copied.append)
+    show.fake.place = lambda *_: None.get("https://a.b")
+    show.play()
+    until(lambda: "loaded" in show.state)
+    assert "no attribute 'get' (in main.py:" in show.state and show.failed
+    show.take({"t": "press", "id": "copy"})
+    assert copied == [f"Music videos {main.VERSION}: {show.state}"]
 
 
 def test_youtube_is_left_alone_once_it_wants_that(show):

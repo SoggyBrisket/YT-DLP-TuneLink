@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import struct
+import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,10 +33,15 @@ HEIGHTS = {"1080": "1080p, sharp", "720": "720p", "480": "480p, for slow interne
 REST = 1.5  # seconds. Who skips through songs doesn't want a video of each
 SONG_WAIT = 40.0  # seconds for the song's file to be here
 LISTENED = 2  # videos that are compared with the song. After that the likeliest is shown
+REFUSED = 3  # videos that YouTube may refuse before the cover stays
 FRESH = 4 * 3600.0  # seconds. YouTube's addresses are good for about six hours
 KEPT = 30  # songs
 BUSY = 3600.0  # seconds without a question, once YouTube wants fewer of them
 IDLE = "Open a song's large cover in TuneLink, and its video starts there."
+
+
+VERSION = json.loads(Path(__file__).with_name("plugin.json").read_text("utf-8"))["version"]
+CLIP = shutil.which("clip") if sys.platform == "win32" else None
 
 
 def tell(t: str, **fields) -> None:
@@ -53,6 +62,26 @@ class Found:
     place: Place | None = None
     shifts: list[list[int]] = field(default_factory=list)
     when: float = 0.0
+
+
+def place_of(e: Exception) -> str:
+    """What went wrong and where in the code, without any address."""
+    files = [
+        f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(e.__traceback__)[-3:]
+    ]
+    said = re.sub(r"https?://\S+", "…", str(e))[:300]
+    return f"{type(e).__name__}: {said} (in {' > '.join(files)})"
+
+
+def copy(text: str) -> None:
+    """Windows' own little program for the clipboard."""
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        subprocess.run(
+            [CLIP], check=False, input=text.encode("utf-16"), creationflags=hidden, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"not copied: {type(e).__name__}", file=sys.stderr, flush=True)
 
 
 def open_first(files: list[File], stopped: threading.Event) -> Pieces | Parts:
@@ -77,7 +106,7 @@ class Show:
         self.settings: dict = {}
         self.song: dict = {"id": ""}
         self.known: dict[str, Found] = {}
-        self.state = IDLE
+        self.state, self.failed = IDLE, False
         self._quiet_until = 0.0
         self.server = Server()
         self._job: threading.Event | None = None  # set when nobody wants its result any more
@@ -96,6 +125,8 @@ class Show:
                 self.show_panel()
             elif t == "song":
                 self.take_song(m)
+            elif t == "press" and id == "copy" and CLIP:
+                copy(f"Music videos {VERSION}: {self.state}")
             elif t == "press" and id == "other":
                 self.another()
             elif t == "set" and id == "height" and m["value"] in HEIGHTS:
@@ -125,15 +156,17 @@ class Show:
         found = self.known.get(self.song["id"])
         tell("panel", items=[
             {"kind": "text", "id": "state", "text": self.state},
+            *([{"kind": "button", "id": "copy", "text": "Copy this message"}]
+              if self.failed and CLIP else []),
             {"kind": "button", "id": "other", "text": "Another video for this song",
              "enabled": bool(found and len(found.videos) > 1)},
             {"kind": "choice", "id": "height", "text": "Picture", "value": self.settings["height"],
              "options": [[k, v] for k, v in HEIGHTS.items()]},
         ])  # fmt: skip
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, failed: bool = False) -> None:
         """On the plugin's page. Nothing is written over the cover."""
-        self.state = text
+        self.state, self.failed = text, failed
         self.show_panel()
 
     # --- the video of the song ----------------------------------------------------------
@@ -154,6 +187,7 @@ class Show:
         threading.Thread(target=self._run, args=(job, dict(self.song)), daemon=True).start()
 
     def _run(self, job: threading.Event, song: dict) -> None:
+        failed = True
         try:
             said = self._find(job, song)
         except Busy as e:
@@ -164,12 +198,14 @@ class Show:
             said = f"YouTube refused to hand out this video ({e})."
             self._forget_place(song)
         except Exception as e:  # noqa: BLE001 - YouTube changed something, or the internet is gone
-            print(f"{type(e).__name__}", file=sys.stderr, flush=True)
-            said = f"The video couldn't be loaded ({type(e).__name__})."
+            said = f"The video couldn't be loaded. {place_of(e)}"
+            print(said, file=sys.stderr, flush=True)
             self._forget_place(song)
+        else:
+            failed = False
         with self._lock:
             if not job.is_set():
-                self.say(said)
+                self.say(said, failed)
 
     def _forget_place(self, song: dict) -> None:
         if found := self.known.get(song["id"]):
@@ -210,8 +246,11 @@ class Show:
     def _choose(self, job: threading.Event, song: dict, found: Found) -> None:
         """The first video that has the song's own recording, or else the likeliest one."""
         height, first, trouble = int(self.settings["height"]), None, None
-        tries = [found.at] if found.chosen else range(len(found.videos))[:LISTENED]
+        tries = [found.at] if found.chosen else range(len(found.videos))
+        got, refused = 0, 0
         for n in tries:
+            if got == LISTENED or refused == REFUSED:
+                break
             try:
                 place = self.youtube.place(found.videos[n], height, job)
                 open_first(place.pictures, job)
@@ -221,8 +260,9 @@ class Show:
                     raise
                 break
             except (Trouble, OSError) as e:
-                trouble = trouble or e
+                trouble, refused = trouble or e, refused + 1
                 continue
+            got += 1
             if job.is_set():
                 return
             if shifts is not None or first is None:

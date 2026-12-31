@@ -162,9 +162,14 @@ def unlike(a: bytes, b: bytes) -> float:
 class Quiet:
     """yt-dlp would write to where TuneLink listens."""
 
+    def __init__(self) -> None:
+        self.warnings: list[str] = []  # the cause is often in one, before an error that says little
+
     def debug(self, text: str) -> None: ...
 
-    def warning(self, text: str) -> None: ...
+    def warning(self, text: str) -> None:
+        self.warnings.append(text)
+        print(text[:500], file=sys.stderr, flush=True)
 
     def error(self, text: str) -> None:
         print(text[:500], file=sys.stderr, flush=True)  # TuneLink puts it in its log
@@ -206,21 +211,32 @@ class YouTube:
 
     def videos(self, title: str, artists: list[str], ms: int | None) -> list[Video]:
         """From YouTube itself. YouTube Music mostly has the song with its cover."""
-        import yt_dlp
-
         name, by = names(title, artists)
         words = " ".join([*by[:1], name])[:200]
         args = ["--ignore-config", "--flat-playlist"]
-        options = yt_dlp.parse_options(args).ydl_opts | {"logger": Quiet(), "quiet": True}
+        found = self._ask(args, f"ytsearch{RESULTS}:{words} official music video").get("entries")
+        return [v for v in choose(found or [], title, artists, ms) if not self.is_still(v)]
+
+    def _ask(self, args: list[str], what: str) -> dict[str, Any]:
+        import yt_dlp
+
+        quiet = Quiet()
+        # As a program, yt-dlp only writes an error down and gives nothing back.
+        options = yt_dlp.parse_options(args).ydl_opts | {
+            "logger": quiet, "quiet": True, "ignoreerrors": False,
+        }  # fmt: skip
         try:
             with self._lock, yt_dlp.YoutubeDL(options) as ydl:
-                asked = f"ytsearch{RESULTS}:{words} official music video"
-                found = list(ydl.extract_info(asked, download=False).get("entries") or [])
+                info = ydl.extract_info(what, download=False)
         except Exception as e:
-            if why(str(e)) == BUSY:
-                raise Busy(BUSY) from e
-            raise Trouble("YouTube didn't answer. Please try again.") from e
-        return [v for v in choose(found, title, artists, ms) if not self.is_still(v)]
+            text = why(str(e))
+            said = " ".join(
+                [plainly(str(e)), *(plainly(w, "Before that") for w in quiet.warnings[:2])]
+            )
+            raise (Busy if text == BUSY else Trouble)(f"{text} {said}") from e
+        if not isinstance(info, dict):
+            raise Trouble("YouTube gave an empty answer. Please try again.")
+        return info
 
     def is_still(self, video: Video) -> bool:
         """Whether it only shows a picture. YouTube has small pictures of three moments of each."""
@@ -238,17 +254,8 @@ class YouTube:
             return grey(next(file.decode(video=0)))
 
     def place(self, video: Video, height: int, stopped: threading.Event) -> Place:
-        import yt_dlp
-
         args = ["--ignore-config", "--no-playlist", *js_runtime(), "-f", "bv*/b/ba"]
-        options = yt_dlp.parse_options(args).ydl_opts | {"logger": Quiet(), "quiet": True}
-        try:
-            with self._lock, yt_dlp.YoutubeDL(options) as ydl:
-                url = f"https://www.youtube.com/watch?v={video.id}"
-                info = ydl.extract_info(url, download=False)
-        except Exception as e:
-            text = why(str(e))
-            raise Busy(BUSY) if text == BUSY else Trouble(f"{text} {plainly(str(e))}") from e
+        info = self._ask(args, f"https://www.youtube.com/watch?v={video.id}")
         found = info.get("formats") or [info]
         place = pick(found, height)
         if not place.pictures:
@@ -263,11 +270,11 @@ class YouTube:
         return place
 
 
-def plainly(said: str) -> str:
+def plainly(said: str, who: str = "YouTube's answer") -> str:
     """yt-dlp's own words, short enough to show."""
     said = re.sub(r"^(ERROR: )?(\[[\w:]+\] )?([\w-]{11}: )?", "", said.strip().partition("\n")[0])
     said = re.sub(r"https?://\S+", "…", said)
-    return f"YouTube's answer: {said[:200]}" if said else ""
+    return f"{who}: {said[:250]}" if said else ""
 
 
 def js_runtime() -> list[str]:
@@ -281,9 +288,9 @@ def js_runtime() -> list[str]:
 
 def why(said: str) -> str:
     low = said.lower()
-    if "rate-limited" in low or "not a bot" in low or "429" in low:
+    if any(w in low for w in ("rate-limit", "too many requests", "not a bot", "http error 429")):
         return BUSY
-    if "sign in" in low or "age" in low.split() or "private" in low:
+    if any(w in low for w in ("sign in", "your age", "age-restricted", "private")):
         return "YouTube shows this video only to people who are signed in."
     if "requested format" in low:
         return "YouTube gave nothing of this video that can be played."

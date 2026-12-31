@@ -2,7 +2,7 @@
   "tunelink_plugin": 5,
   "id": "music-video",
   "name": "Music videos",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "about": "Shows the music video of the song that plays in place of its large cover, with the lyrics beside it. The song keeps its own sound. If there is no real video, the cover stays.",
   "permissions": [
     "song",
