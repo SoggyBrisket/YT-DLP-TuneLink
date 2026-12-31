@@ -54,7 +54,7 @@ class App(
     isActive: StateFlow<Boolean>,
     /** Null in builds that aren't released. */
     val updates: Updates? = null,
-    homeNetwork: HomeNetwork = HomeNetwork(),
+    val homeNetwork: HomeNetwork = HomeNetwork(),
     makePlayer: (App) -> Player,
 ) {
     val library = Library(store, audio) { devices.libraryEdited() }

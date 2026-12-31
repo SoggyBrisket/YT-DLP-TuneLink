@@ -7,7 +7,11 @@ import java.net.Socket
 import tunelink.link.ByteStream
 
 /** Reaches a PC without Bluetooth at an address from its pairing code, like `192.168.1.20:47800`. */
-class HomeNetwork(private val newSocket: () -> Socket = ::Socket) {
+class HomeNetwork(
+    private val newSocket: () -> Socket = ::Socket,
+    /** A VPN is on, which can keep this phone from the home network. */
+    val isOnVpn: () -> Boolean = { false },
+) {
     /** Blocks for a few seconds at most. Throws IOException if nobody answers there. */
     fun dial(address: String): ByteStream {
         val there = homeAddress(address) ?: throw IOException("not an address on a home network")

@@ -268,6 +268,9 @@ fun ScanPage(app: App, nav: Nav) {
                         "This PC connects over Bluetooth. Switch that on here and allow it, then scan a new code."
                     c.networkAddresses.isEmpty() -> "The PC couldn't be reached. Is Bluetooth on there, and is it close by?"
                     !app.devices.usesWifi.value -> "This PC connects over Wi-Fi. Switch on “Use Wi-Fi too” in Settings first."
+                    app.homeNetwork.isOnVpn() -> "The PC couldn't be reached, and a VPN is on. Allow local network access in the " +
+                        "VPN's settings, or switch it off to try. If that doesn't help, the firewall on the PC may be blocking " +
+                        "TuneLink, which is called Python there."
                     else -> "The PC couldn't be reached. Is this phone on the same network? If so, the firewall on the PC " +
                         "may be blocking TuneLink, which is called Python there."
                 }

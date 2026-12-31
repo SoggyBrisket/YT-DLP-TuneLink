@@ -102,7 +102,7 @@ class TuneLinkApplication : Application() {
                 updates = if (BuildConfig.DEBUG) null else Updates(
                     scope, settings, BuildConfig.VERSION_NAME, Releases(), updater, File(cacheDir, "update"),
                 ),
-                homeNetwork = HomeNetwork(wifi::open),
+                homeNetwork = HomeNetwork(wifi::open, wifi::isOnVpn),
                 makePlayer = { player.also { p -> p.use(it) } },
             )
             app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)
