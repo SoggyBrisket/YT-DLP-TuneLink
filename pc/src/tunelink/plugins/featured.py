@@ -18,7 +18,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from tunelink import __version__
 
-from .package import MAX_PACKAGE, BadPlugin, Need, Package, is_id, is_version, parse_json, read_need
+from .package import (
+    MAX_PACKAGE,
+    BadPlugin,
+    Need,
+    Package,
+    is_api,
+    is_id,
+    is_version,
+    parse_json,
+    read_need,
+)
 from .package import read_package as read
 
 BRANCH = "https://raw.githubusercontent.com/SoggyBrisket/YT-DLP-TuneLink/plugins/"
@@ -63,7 +73,7 @@ def read_list(raw: bytes, key: str = PUBLIC_KEY) -> Featured:
     data = json.loads(text)  # ours from here on, but it may be from a later TuneLink
     offers = []
     for p in data["plugins"]:
-        if is_id(p.get("id")) and is_version(p.get("version")) and p.get("api") == 1:
+        if is_id(p.get("id")) and is_version(p.get("version")) and is_api(p.get("api")):
             offers.append(
                 Offer(p["id"], p["name"], p["version"], p["about"], p["sha256"],
                       read_need(p.get("need")))

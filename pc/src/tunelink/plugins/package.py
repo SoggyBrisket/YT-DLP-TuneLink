@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 MANIFEST, PROGRAM, RULES = "plugin.json", "main.py", "recipe.json"
-API = 1  # of the messages between TuneLink and a plugin, see host.py
+# Of the messages between TuneLink and a plugin, see host.py. A plugin says which one it needs.
+API, OLDEST_API = 2, 1
 MAX_PACKAGE, MAX_UNPACKED, MAX_FILES, MAX_MANIFEST = 10_000_000, 30_000_000, 200, 64_000
 # What a plugin may ask TuneLink for, in words for the person.
 PERMISSIONS = {"sound": "It gets the sound of the music that plays."}
@@ -54,6 +55,7 @@ class Manifest:
     permissions: tuple[str, ...] = ()
     need: Need | None = None
     after_off: str = ""  # what to think of once it is switched off
+    offers: str = ""  # what other plugins may ask it to do, such as "listen for a song"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,10 @@ def is_version(value: object) -> bool:
 
 def is_link(value: object) -> bool:
     return isinstance(value, str) and len(value) <= 300 and _LINK.fullmatch(value) is not None
+
+
+def is_api(value: object) -> bool:
+    return type(value) is int and OLDEST_API <= value <= API
 
 
 def runs_code(names: set[str]) -> bool:
@@ -110,7 +116,7 @@ def read_manifest(raw: bytes) -> Manifest:
     data = parse_json(raw)
     if not isinstance(data, dict):
         raise BadPlugin("The plugin's description is damaged.")
-    if data.get("tunelink_plugin") != API:
+    if not is_api(data.get("tunelink_plugin")):
         raise BadPlugin("This plugin was made for another version of TuneLink.")
     if not is_id(data.get("id")) or not is_version(data.get("version")):
         raise BadPlugin("The plugin's id or version isn't right.")
@@ -127,6 +133,7 @@ def read_manifest(raw: bytes) -> Manifest:
         tuple(p for p in PERMISSIONS if p in asked),
         read_need(data.get("need")),
         _text(data, "after_off", 300),
+        _text(data, "offers", 60),
     )
 
 

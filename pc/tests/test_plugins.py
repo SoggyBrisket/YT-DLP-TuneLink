@@ -55,8 +55,18 @@ while True:
     elif m["t"] == "set":
         tell(t="save", settings={m["id"]: m["value"]})
         tell(t="badge", text="Somebody can hear you")
+    elif m["t"] == "press" and m["id"] == "find":
+        tell(t="search", text="some  words")
+        tell(t="search", text="more words")
+    elif m["t"] == "press" and m["id"] == "ask":
+        tell(t="ask", plugin="other", data={"n": 1})
     elif m["t"] == "press":
         raise SystemExit(3)
+    elif m["t"] == "asked":
+        tell(t="answer", plugin=m["by"], data={"got": m["data"]})
+        tell(t="answer", plugin="nobody", data={})
+    elif m["t"] == "answer":
+        tell(t="badge", text=m.get("refused") or json.dumps(m["data"]))
 """
 
 
@@ -147,7 +157,8 @@ def test_links_bombs_and_damage_are_refused(monkeypatch):
 
 @pytest.mark.parametrize(
     "change",
-    [{"tunelink_plugin": 2}, {"id": "../x"}, {"id": "Big"}, {"version": "1"}, {"name": 5},
+    [{"tunelink_plugin": 3}, {"tunelink_plugin": True},
+     {"id": "../x"}, {"id": "Big"}, {"version": "1"}, {"name": 5},
      {"name": ""}, {"permissions": ["files"]}, {"permissions": "sound"},
      {"need": {"text": "x", "link": "http://example.com/"}},
      {"need": {"text": "x", "link": "file:///x"}}],
@@ -178,7 +189,7 @@ def entry(raw, **more):
 
 
 def test_list_has_to_be_signed():
-    raw, public = signed([entry(packed()), entry(b"", api=2), entry(b"", id="../x")])
+    raw, public = signed([entry(packed()), entry(b"", api=3), entry(b"", id="../x")])
     assert [o.id for o in featured.read_list(raw, public).offers] == ["small"]
     other = signed([])[1]
     for bad in (raw.replace(b"Small", b"Smell"), b"{}", b"[]", b"x"):
@@ -319,3 +330,72 @@ def test_a_plugin_that_hangs_does_not_hold_up_closing(app, page, branch):  # noq
     began = time.monotonic()
     page.desk.stop()
     assert time.monotonic() - began < 4 and not page.desk.hosts
+
+
+def test_search_only_right_after_a_press(app, page):  # noqa: F811
+    install(app, page)
+    opened = []
+    page.desk._app.opened.connect(opened.append)
+    page.desk.switch("small", True)
+    host = page.desk.hosts["small"]
+    until(app, lambda: host.items)
+    host._take({"t": "search", "text": "nobody pressed"})
+    assert not opened
+    host.press("find")
+    until(app, lambda: opened)
+    host.press("ask")  # and let the second search arrive too
+    until(app, lambda: host.badge)
+    assert [(r.page, r.value) for r in opened] == [("search", "some words")]
+
+
+def test_one_plugin_asks_another_only_once_it_is_allowed(app, page):  # noqa: F811
+    install(app, page)
+    desk = page.desk
+    other = MANIFEST | {"id": "other", "name": "Other one", "offers": "do a thing"}
+    desk.install(package.read_package(packed(manifest=other)))
+    desk.switch("small", True)
+    host = desk.hosts["small"]
+
+    def ask():
+        host.badge = ""
+        host.press("ask")
+        until(app, lambda: host.badge)
+        return host.badge
+
+    assert desk.askers("other") == {}
+    assert ask() == "not allowed"
+    assert desk.askers("other") == {"small": False}  # its switch is there now, and off
+    switch = page.cards["other"]._asking["small"]
+    assert switch.text() == "Let Small one do a thing" and not switch.isChecked()
+    assert ask() == "not allowed"
+    switch.click()
+    assert ask() == "off"  # being allowed doesn't switch the other one on
+    desk.switch("other", True)
+    assert ask() == '{"got": {"n": 1}}'
+    page.cards["other"]._asking["small"].click()
+    assert ask() == "not allowed"
+    desk.allow("other", "small", True)
+    desk.remove("small")
+    desk.install(package.read_package(packed()))
+    assert desk.askers("other") == {}  # it has to be allowed again
+
+
+def test_a_plugin_that_offers_nothing_cannot_be_asked(app, page):  # noqa: F811
+    install(app, page)
+    desk = page.desk
+    desk.install(package.read_package(packed(manifest=MANIFEST | {"id": "other"})))
+    desk.switch("small", True)
+    desk.hosts["small"].press("ask")
+    until(app, lambda: desk.badges == ["unknown"])
+    assert desk.askers("other") == {}
+
+
+def test_cards_that_were_replaced_do_not_listen_any_more(app, page, capfd):  # noqa: F811
+    install(app, page)
+    page.desk.switch("small", True)
+    old = page.cards["small"]
+    page.desk.install(package.read_package(packed(manifest=MANIFEST | {"id": "another"})))
+    assert page.cards["small"] is not old
+    until(app, lambda: page.desk.hosts["small"].items)
+    page.desk.hosts["small"].changed.emit()
+    assert "already deleted" not in capfd.readouterr().err

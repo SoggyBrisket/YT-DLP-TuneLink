@@ -21,7 +21,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-ON, NUMBER = "plugins_on", "plugins_list"  # names of settings
+# ALLOWED: which plugins may ask which other ones for something: {asked: {asking: true or false}}
+ON, NUMBER, ALLOWED = "plugins_on", "plugins_list", "plugins_allowed"  # names of settings
 MAX_SETTINGS = 50_000
 STEADY = 60.0  # seconds. One that ran so long before it broke is started again
 
@@ -38,6 +39,7 @@ class PluginDesk(QObject):
         self.here: dict[str, Manifest] = package.installed(root)
         self.hosts: dict[str, Host] = {}
         self._started: dict[str, float] = {}
+        self._open: set[tuple[str, str]] = set()  # who asked whom, and has no answer yet
         self._hears: set[str] = set()  # those that get the music's sound
         self.featured: Featured | None = None
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
@@ -149,8 +151,59 @@ class PluginDesk(QObject):
             self.note = "The plugin couldn't be removed completely. Please try again."
         else:
             self._app.store.set_setting(f"plugin:{id}", None)
+            self._forget(id)
         self.here = package.installed(self._root)
         self.changed.emit()
+
+    # --- one asks another -----------------------------------------------------------
+
+    def _allowed(self) -> dict[str, dict[str, bool]]:
+        value = self._app.store.setting(ALLOWED)
+        return value if isinstance(value, dict) else {}
+
+    def askers(self, id: str) -> dict[str, bool]:
+        """The plugins that have asked this one for something, and whether they may."""
+        return {a: on is True for a, on in self._allowed().get(id, {}).items() if a in self.here}
+
+    def allow(self, id: str, asker: str, on: bool) -> None:
+        value = self._allowed()
+        value.setdefault(id, {})[asker] = on
+        self._app.store.set_setting(ALLOWED, value)
+        self.changed.emit()
+
+    def _forget(self, id: str) -> None:
+        """A plugin that comes back has to be allowed again."""
+        rest = {
+            asked: {a: on for a, on in askers.items() if a != id}
+            for asked, askers in self._allowed().items()
+            if asked != id
+        }
+        self._app.store.set_setting(ALLOWED, rest)
+
+    def _ask(self, asker: str, id: str, data: dict[str, Any]) -> None:
+        refused = ""
+        if id == asker or id not in self.here or not self.here[id].offers:
+            refused = "unknown"
+        elif asker not in self.askers(id):
+            self.allow(id, asker, False)  # from now on, the asked one's card has a switch for it
+            asking, asked = self.here[asker].name, self.here[id].name
+            self._app.say(f"{asking} wants to use {asked}. You can allow that on the Plugins page")
+            refused = "not allowed"
+        elif not self.askers(id)[asker]:
+            refused = "not allowed"
+        elif id not in self.hosts:
+            refused = "off"
+        if refused:
+            self.hosts[asker].send("answer", by=id, refused=refused)
+            return
+        self._open.add((asker, id))
+        self.hosts[id].send("asked", by=asker, name=self.here[asker].name, data=data)
+
+    def _answer(self, id: str, asker: str, data: dict[str, Any]) -> None:
+        if (asker, id) in self._open:
+            self._open.discard((asker, id))
+            if asker in self.hosts:
+                self.hosts[asker].send("answer", by=id, data=data)
 
     # --- running --------------------------------------------------------------------
 
@@ -176,6 +229,9 @@ class PluginDesk(QObject):
         host.changed.connect(lambda: self.panel_changed.emit(id))
         host.updated.connect(lambda item, value: self.updated.emit(id, item, value))
         host.said.connect(self._app.say)
+        host.search_wanted.connect(lambda words: self._app.open("search", words))
+        host.asks.connect(lambda other, data: self._ask(id, other, data))
+        host.answers.connect(lambda other, data: self._answer(id, other, data))
         host.saved.connect(lambda settings: self._save(id, settings))
         host.sound_wanted.connect(lambda on: self._let_hear(id, on))
         host.ended.connect(lambda broke: self._ended(id, host, broke))
@@ -202,6 +258,7 @@ class PluginDesk(QObject):
         del self.hosts[id]
         host.deleteLater()
         self._let_hear(id, False)
+        self._open = {pair for pair in self._open if id not in pair}
         if broke and time.monotonic() - self._started[id] > STEADY:
             self._run(id)
         elif broke:

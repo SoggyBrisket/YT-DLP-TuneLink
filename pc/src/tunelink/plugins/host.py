@@ -9,6 +9,8 @@ To the plugin, by `t`:
     hello   v (this version of the messages), settings (what it saved last, or {})
     set     id, value: the person changed something on its panel
     press   id: the person pressed a button there
+    asked   by (a plugin's id), name, data: another plugin asks for what this one offers (2)
+    answer  by, data: from the plugin that was asked, or with `refused` in place of data (2)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them
@@ -16,7 +18,12 @@ From the plugin:
     sound   on: whether it wants the music's sound. Only with the permission `sound`
     badge   text: shown in the player bar, or nothing if empty
     say     text: a short message
-Anything else is passed over, so that both sides can learn new words.
+    ask     plugin, data: ask another plugin for what it `offers` in its plugin.json (2). The person
+            has to allow that first, for each plugin that asks. Until then it is refused
+    answer  plugin, data: to one that asked (2)
+    search  text: open TuneLink's search with it, just after the person pressed a button there (2)
+(2) came with version 2 of the messages. Anything else is passed over, so that both sides can learn
+new words.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import struct
+import time
 from pathlib import Path
 from typing import Any
 
@@ -31,12 +39,13 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 from tunelink.media.updater import python
 
-from .package import API, PROGRAM, Manifest, is_link
+from .package import API, PROGRAM, Manifest, is_id, is_link
 
 log = logging.getLogger(__name__)
 
 MAX_LINE = 100_000
 MAX_WAITING = 200_000  # bytes of sound that the plugin hasn't taken; two seconds
+PRESS_LASTS = 3.0  # seconds
 MAX_MESSAGES = 100  # in a second
 END_MS = 1500
 # The fields of each kind of item besides id, with the type each must have.
@@ -82,6 +91,9 @@ class Host(QObject):
     said = Signal(str)
     saved = Signal(object)
     sound_wanted = Signal(bool)
+    search_wanted = Signal(str)
+    asks = Signal(str, object)  # another plugin's id, and data for it
+    answers = Signal(str, object)
     ended = Signal(bool)  # whether it ended by itself, which it shouldn't
 
     def __init__(self, manifest: Manifest, folder: Path, settings: dict, parent: QObject):
@@ -104,12 +116,17 @@ class Host(QObject):
         self._second.timeout.connect(self._new_second)
         self._second.start()
         self._messages = 0
+        self._pressed = -PRESS_LASTS
 
     # --- to the plugin --------------------------------------------------------------
 
     def send(self, t: str, **fields: Any) -> None:
         raw = json.dumps({"t": t, **fields}).encode()
         self._write(b"J", raw)
+
+    def press(self, id: str) -> None:
+        self._pressed = time.monotonic()
+        self.send("press", id=id)
 
     def sound(self, pcm: bytes) -> None:
         if self._process.bytesToWrite() < MAX_WAITING:  # else it hangs: let this part go
@@ -162,6 +179,14 @@ class Host(QObject):
         elif t == "badge" and isinstance(text, str):
             self.badge = " ".join(text.split())[:60]
             self.changed.emit()
+        elif t in ("ask", "answer") and is_id(m.get("plugin")) and isinstance(m.get("data"), dict):
+            (self.asks if t == "ask" else self.answers).emit(m["plugin"], m["data"])
+        elif t == "search" and isinstance(text, str):
+            # Only as an answer to a press, so that a plugin can't change the page by itself.
+            words = " ".join(text.split())[:200]
+            if words and time.monotonic() - self._pressed < PRESS_LASTS:
+                self._pressed = -PRESS_LASTS
+                self.search_wanted.emit(words)
         elif t == "say" and isinstance(text, str):
             self.said.emit(" ".join(text.split())[:200])
 

@@ -72,6 +72,20 @@ Only on the PC. TuneLink comes with none, and none is on until the person switch
 
 `music-mic` mixes the microphone with TuneLink's sound (`Player.share_sound`) into VB-CABLE, a driver that the person
 installs from VB-Audio. Tested on Linux with simulated devices, **not yet on Windows with the real driver or in a game**.
+With a talk button, the voice only goes through while the button is held, and the music is lower meanwhile. The
+plugin asks Windows for the state of that one button and hooks nothing.
+
+`noise-filter` cleans the voice with RNNoise. Plugins that change the voice share one microphone and one cable
+through `shared/mic_path.py` on that branch, so the music is added after the filter.
+
+`song-finder` listens after a press, makes a fingerprint on the PC and asks Shazam in an unofficial way. No recording
+leaves the PC. Checked against the real Shazam, but **the PC's own sound is not yet tried on Windows**.
+
+- **Version 2 of the messages** (TuneLink 0.10) lets a plugin open TuneLink's search within 3 seconds of a press on its
+  card, and ask another plugin for what that one `offers` in its `plugin.json`. A plugin that needs it says
+  `"tunelink_plugin": 2`, and older apps don't show it.
+- **One plugin asking another** is refused until the person allows it. The first attempt puts a switch on the card of
+  the plugin that was asked, one for each that asks, and it is off. Allowing doesn't switch a plugin on.
 
 ## Podcasts
 

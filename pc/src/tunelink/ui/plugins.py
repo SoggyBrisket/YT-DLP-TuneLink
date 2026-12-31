@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from tunelink.plugins.featured import Offer
-from tunelink.plugins.package import PERMISSIONS, Need, Package
+from tunelink.plugins.package import PERMISSIONS, Manifest, Need, Package
 
 from .cards import Switch, label
 from .controller import Controller
@@ -81,7 +81,7 @@ class _Panel(QWidget):
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 4, 0, 0)
         self._layout.setSpacing(8)
-        desk.panel_changed.connect(lambda which: self.refresh() if which == id else None)
+        desk.panel_changed.connect(self._changed)  # a lambda would outlive this widget
         desk.updated.connect(self._update)
         self.refresh()
 
@@ -164,6 +164,10 @@ class _Panel(QWidget):
         w.blockSignals(False)
         w.update()
 
+    def _changed(self, id: str) -> None:
+        if id == self._id:
+            self.refresh()
+
     def _update(self, id: str, item: str, value: object) -> None:
         if id == self._id and item in self._widgets:
             self._show_value(self._widgets[item], value)
@@ -181,7 +185,7 @@ class _Panel(QWidget):
         if item and item["kind"] == "link":
             _open(item["url"])
         elif item:
-            self._send("press", id=id)
+            host.press(id)
 
 
 class PluginCard(QFrame):
@@ -206,6 +210,9 @@ class PluginCard(QFrame):
         row.addWidget(self.get)
         row.addStretch(1)
         row.addWidget(self.remove)
+        self.askers = QVBoxLayout()  # switches for the plugins that want to use this one
+        self.askers.setSpacing(8)
+        self._asking: dict[str, Switch] = {}
         self.panel = _Panel(desk, id)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 18)
@@ -215,6 +222,7 @@ class PluginCard(QFrame):
         layout.addLayout(self.need)
         layout.addWidget(self.kind)
         layout.addLayout(row)
+        layout.addLayout(self.askers)
         layout.addWidget(self.panel)
 
     @property
@@ -250,8 +258,25 @@ class PluginCard(QFrame):
         self.get.setEnabled(not desk.busy)
         words = f"Update to {newer.version}" if newer else "Install"
         self.get.setText("Getting it…" if desk.busy == id else words)
+        self._show_askers(have)
         self.panel.setVisible(desk.is_on(id))
         self.panel.refresh()
+
+    def _show_askers(self, have: Manifest | None) -> None:
+        askers = self._desk.askers(self._id) if have and have.offers else {}
+        if askers.keys() != self._asking.keys():
+            empty(self.askers)
+            self._asking = {}
+            for a in askers:
+                w = Switch(f"Let {self._desk.here[a].name} {have.offers}")
+                w.toggled.connect(lambda on, a=a: self._desk.allow(self._id, a, on))
+                self._asking[a] = w
+                self.askers.addWidget(w, 0, LEFT)
+        for a, w in self._asking.items():
+            w.blockSignals(True)
+            w.setChecked(askers[a])
+            w.blockSignals(False)
+            w.update()
 
     def _get(self) -> None:
         if offer := self._desk.update_for(self._id) or self._offer:
