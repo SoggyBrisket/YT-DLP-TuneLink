@@ -15,13 +15,17 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtTest import QTest
 from test_ui import app, window  # noqa: F401
 from test_ui_podcasts import until
 
 from tunelink.plugins import featured, package
 from tunelink.plugins.package import BadPlugin
 from tunelink.ui.cards import Switch
-from tunelink.ui.plugins import PluginsPage
+from tunelink.ui.controller import Route
+from tunelink.ui.plugins import PluginPage
+from tunelink.ui.window import _COUNT, _ON
 
 MANIFEST = {
     "tunelink_plugin": 1,
@@ -157,7 +161,7 @@ def test_links_bombs_and_damage_are_refused(monkeypatch):
 
 @pytest.mark.parametrize(
     "change",
-    [{"tunelink_plugin": 3}, {"tunelink_plugin": True},
+    [{"tunelink_plugin": 4}, {"tunelink_plugin": True},
      {"id": "../x"}, {"id": "Big"}, {"version": "1"}, {"name": 5},
      {"name": ""}, {"permissions": ["files"]}, {"permissions": "sound"},
      {"need": {"text": "x", "link": "http://example.com/"}},
@@ -189,7 +193,7 @@ def entry(raw, **more):
 
 
 def test_list_has_to_be_signed():
-    raw, public = signed([entry(packed()), entry(b"", api=3), entry(b"", id="../x")])
+    raw, public = signed([entry(packed()), entry(b"", api=4), entry(b"", id="../x")])
     assert [o.id for o in featured.read_list(raw, public).offers] == ["small"]
     other = signed([])[1]
     for bad in (raw.replace(b"Small", b"Smell"), b"{}", b"[]", b"x"):
@@ -227,46 +231,96 @@ def branch(monkeypatch):
 def page(app, branch, window, monkeypatch):  # noqa: F811
     asked = []
     monkeypatch.setattr(
-        "tunelink.ui.plugins.confirm_install", lambda _, found: asked.append(found) or True
+        "tunelink.ui.window.confirm_install", lambda _, found: asked.append(found) or True
     )
-    page = PluginsPage(window.app)
-    page.asked = asked
+    window.open(Route("plugins"))
+    page = window.page
+    page.asked, page.window_ = asked, window
     until(app, lambda: page.desk.offers())
     yield page
     page.desk.stop()
-    page.deleteLater()
 
 
 def install(app, page):  # noqa: F811
-    page.cards["small"].get.click()
+    """And gives the plugin's own page, which opens then."""
+    page.rows["small"].get.click()
     until(app, lambda: "small" in page.desk.here)
+    own = page.window_.page
+    assert isinstance(own, PluginPage) and own.id == "small"
+    return own
 
 
-def test_offered_plugin_says_what_it_needs_before_it_is_here(page):
-    card = page.cards["small"]
-    texts = [w.text() for w in card.findChildren(type(card.name)) if not w.isHidden()]
-    assert "Needs a cable first." in texts
-    assert "Runs code" in card.kind.text()
-    assert card.on.isHidden() and not card.get.isHidden()
+def test_offered_plugin_can_only_be_installed(app, page):  # noqa: F811
+    row = page.rows["small"]
+    assert "Runs code" in row.kind.text()
+    assert row.open.isHidden() and row.remove.isHidden() and not row.get.isHidden()
+    own = install(app, page)
+    row = page.rows["small"]
+    assert not row.open.isHidden() and not row.remove.isHidden() and row.get.isHidden()
+    texts = [w.text() for w in own.findChildren(type(own.name)) if not w.isHidden()]
+    assert "Needs a cable first." in texts and not own.on.isChecked()
+
+
+def place(window, name):  # noqa: F811
+    places = window.places
+    return next(i for n in range(places.count()) if (i := places.item(n)).text() == name)
+
+
+def test_the_sidebar_switches_and_opens_an_installed_plugin(app, page):  # noqa: F811
+    w = page.window_
+    w.show()
+    install(app, page)
+    w.open(Route("home"))
+
+    def press(right):
+        box = w.places.visualItemRect(place(w, "Small one"))
+        at = box.center()
+        at.setX(box.right() - 30 if right else box.left() + 60)
+        QTest.mouseClick(w.places.viewport(), Qt.MouseButton.LeftButton, pos=at)
+        app.processEvents()
+
+    assert place(w, "Small one").data(_ON) is False
+    press(right=True)
+    until(app, lambda: page.desk.is_on("small"))
+    assert place(w, "Small one").data(_ON) is True and w.route.page == "home"
+    press(right=True)
+    until(app, lambda: not page.desk.is_on("small"))
+    press(right=False)
+    until(app, lambda: w.route == Route("plugin", "small"))
+    assert not page.desk.is_on("small")
+    w.places.setCurrentItem(place(w, "Small one"))
+    QTest.keyClick(w.places, Qt.Key.Key_Space)
+    until(app, lambda: page.desk.is_on("small"))
+
+
+def test_removing_a_plugin_takes_it_out_of_the_sidebar_and_leaves_its_page(app, page):  # noqa: F811
+    w = page.window_
+    install(app, page)
+    assert w.route.page == "plugin"
+    page.desk.remove("small")
+    assert w.route.page == "plugins"
+    names = [w.places.item(n).text() for n in range(w.places.count())]
+    assert "Small one" not in names and "Get plugins" in names
+    assert all(r.page != "plugin" for r in w._history)
 
 
 def test_install_switch_on_use_and_off(app, page):  # noqa: F811
     desk, music = page.desk, page.desk._app
-    install(app, page)
+    own = install(app, page)
     assert page.asked and not desk.hosts and desk._on() == []  # here, but not on
-    page.cards["small"].on.click()
+    own.on.click()
     until(app, lambda: desk.hosts["small"].items)
     assert [i["id"] for i in desk.hosts["small"].items] == ["a", "heard"]
     until(app, lambda: desk._hears)
     music.player.sound.emit(bytes(50))
     until(app, lambda: desk.hosts["small"].items[1]["value"] == 50)
-    page.cards["small"].panel.findChild(Switch).click()
+    own.panel.findChild(Switch).click()
     until(app, lambda: desk.badges == ["Somebody can hear you"])
     assert music.store.setting("plugin:small") == {"a": True}
-    page.cards["small"].on.click()
+    own.on.click()
     until(app, lambda: not desk.hosts)
     assert desk._on() == [] and desk.badges == [] and not desk._hears
-    page.cards["small"].on.click()  # it still knows its settings
+    own.on.click()  # it still knows its settings
     until(app, lambda: desk.hosts["small"].items)
     assert desk.hosts["small"].items[0]["value"] is True
 
@@ -282,14 +336,14 @@ def test_one_that_breaks_is_switched_off(app, page):  # noqa: F811
 
 def test_changed_download_is_refused(app, page, branch):  # noqa: F811
     branch.files["small-1.0.0.zip"] = packed({"more.py": ""})
-    page.cards["small"].get.click()
+    page.rows["small"].get.click()
     until(app, lambda: page.desk.note)
     assert not page.asked and not page.desk.here
 
 
 def test_saying_no_installs_nothing(app, page, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("tunelink.ui.plugins.confirm_install", lambda *_: False)
-    page.cards["small"].get.click()
+    monkeypatch.setattr("tunelink.ui.window.confirm_install", lambda *_: False)
+    page.rows["small"].get.click()
     until(app, lambda: not page.desk.busy)
     assert not page.desk.here
 
@@ -300,8 +354,9 @@ def test_update_asks_again_and_an_old_list_is_ignored(app, page, branch):  # noq
     branch.offer(packed(manifest=MANIFEST | {"version": "1.1.0"}), 2, version="1.1.0")
     page.desk.look()
     until(app, lambda: page.desk.update_for("small"))
-    assert "1.1.0" in page.cards["small"].get.text()
-    page.cards["small"].get.click()
+    assert page.rows["small"].get.text() == "Update"
+    assert place(page.window_, "Get plugins").data(_COUNT) == "1"
+    page.rows["small"].get.click()
     until(app, lambda: page.desk.here["small"].version == "1.1.0")
     assert len(page.asked) == 2
     branch.files["featured.json"] = old
@@ -311,13 +366,12 @@ def test_update_asks_again_and_an_old_list_is_ignored(app, page, branch):  # noq
 
 
 def test_a_bad_version_is_switched_off(app, page, branch):  # noqa: F811
-    install(app, page)
+    own = install(app, page)
     page.desk.switch("small", True)
     branch.offer(packed(), 2, [{"id": "small", "version": "1.0.0"}])
     page.desk.look()
     until(app, lambda: not page.desk.hosts)
-    page.refresh()
-    assert not page.cards["small"].on.isEnabled()
+    assert not own.on.isEnabled() and "wrong" in own.trouble.text()
 
 
 def test_a_plugin_that_hangs_does_not_hold_up_closing(app, page, branch):  # noqa: F811
@@ -365,14 +419,16 @@ def test_one_plugin_asks_another_only_once_it_is_allowed(app, page):  # noqa: F8
     assert desk.askers("other") == {}
     assert ask() == "not allowed"
     assert desk.askers("other") == {"small": False}  # its switch is there now, and off
-    switch = page.cards["other"]._asking["small"]
+    page.window_.open(Route("plugin", "other"))
+    other_page = page.window_.page
+    switch = other_page._asking["small"]
     assert switch.text() == "Let Small one do a thing" and not switch.isChecked()
     assert ask() == "not allowed"
     switch.click()
     assert ask() == "off"  # being allowed doesn't switch the other one on
     desk.switch("other", True)
     assert ask() == '{"got": {"n": 1}}'
-    page.cards["other"]._asking["small"].click()
+    other_page._asking["small"].click()
     assert ask() == "not allowed"
     desk.allow("other", "small", True)
     desk.remove("small")
@@ -390,12 +446,23 @@ def test_a_plugin_that_offers_nothing_cannot_be_asked(app, page):  # noqa: F811
     assert desk.askers("other") == {}
 
 
-def test_cards_that_were_replaced_do_not_listen_any_more(app, page, capfd):  # noqa: F811
+def test_a_plugin_with_sound_of_its_own_pauses_the_music(app, page, monkeypatch):  # noqa: F811
+    install(app, page)
+    paused = []
+    monkeypatch.setattr(type(page.desk._app.player), "pause", lambda _: paused.append(1))
+    desk = type(page.desk)(page.desk._app, page.desk._root)  # connected to the stand-in
+    desk.switch("small", True)
+    desk.hosts["small"]._take({"t": "pause"})
+    assert paused == [1]
+    desk.stop()
+
+
+def test_a_page_that_is_gone_does_not_listen_any_more(app, page, capfd):  # noqa: F811
     install(app, page)
     page.desk.switch("small", True)
-    old = page.cards["small"]
-    page.desk.install(package.read_package(packed(manifest=MANIFEST | {"id": "another"})))
-    assert page.cards["small"] is not old
     until(app, lambda: page.desk.hosts["small"].items)
+    page.window_._leave({"plugin:small"})
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     page.desk.hosts["small"].changed.emit()
+    page.desk.changed.emit()
     assert "already deleted" not in capfd.readouterr().err

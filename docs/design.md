@@ -87,7 +87,11 @@ and mixes also have. Never at start, on a timer, or when the window comes back. 
 has ended, the saved copy stays and the message goes above it.
 
 **PC.** Sidebar (232 wide): Home, Search, Library, Podcasts with the number of episodes to watch; *From your account* YouTube Music, YouTube; *This app*
-Devices, Settings; *Playlists*. On top: back, forward and the search box, on every page. At the bottom the
+Devices, Settings; *Plugins* those that are installed, each with a switch, then Get plugins with the number of
+updates; *Playlists*. A plugin's switch works without opening its page. That page has the same switch, the
+plugin's own controls and what there is to know about it. The Plugins page is only for finding, installing,
+updating and removing.
+ On top: back, forward and the search box, on every page. At the bottom the
 player bar (88 high). The queue opens on the right (320 wide), or over the page when the window is narrower
 than 1080. The smallest window is 780 by 560.
 

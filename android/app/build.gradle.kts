@@ -68,8 +68,8 @@ android {
         applicationId = "app.tunelink"
         minSdk = 26
         targetSdk = 36 // 37 also needs ACCESS_LOCAL_NETWORK for Wi-Fi sync
-        versionCode = 14
-        versionName = "0.10.0"
+        versionCode = 15
+        versionName = "0.11.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -81,6 +81,10 @@ through `shared/mic_path.py` on that branch, so the music is added after the fil
 `song-finder` listens after a press, makes a fingerprint on the PC and asks Shazam in an unofficial way. No recording
 leaves the PC. Checked against the real Shazam, but **the PC's own sound is not yet tried on Windows**.
 
+`world-radio` has a window of its own with a map, and plays the stations itself. Its stations come from Radio Browser and
+are asked for only once the map is near and stands still. **Not yet tried on real Windows with sound.**
+
+- **Version 3 of the messages** lets a plugin with sound of its own pause TuneLink's.
 - **Version 2 of the messages** (TuneLink 0.10) lets a plugin open TuneLink's search within 3 seconds of a press on its
   card, and ask another plugin for what that one `offers` in its `plugin.json`. A plugin that needs it says
   `"tunelink_plugin": 2`, and older apps don't show it.

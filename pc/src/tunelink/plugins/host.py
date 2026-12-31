@@ -22,8 +22,9 @@ From the plugin:
             has to allow that first, for each plugin that asks. Until then it is refused
     answer  plugin, data: to one that asked (2)
     search  text: open TuneLink's search with it, just after the person pressed a button there (2)
-(2) came with version 2 of the messages. Anything else is passed over, so that both sides can learn
-new words.
+    pause   stop TuneLink's own sound, because the plugin plays something itself (3)
+(2) and (3) came with that version of the messages. Anything else is passed over, so
+that both sides can learn new words.
 """
 
 from __future__ import annotations
@@ -92,6 +93,7 @@ class Host(QObject):
     saved = Signal(object)
     sound_wanted = Signal(bool)
     search_wanted = Signal(str)
+    pause_wanted = Signal()
     asks = Signal(str, object)  # another plugin's id, and data for it
     answers = Signal(str, object)
     ended = Signal(bool)  # whether it ended by itself, which it shouldn't
@@ -187,6 +189,8 @@ class Host(QObject):
             if words and time.monotonic() - self._pressed < PRESS_LASTS:
                 self._pressed = -PRESS_LASTS
                 self.search_wanted.emit(words)
+        elif t == "pause":
+            self.pause_wanted.emit()
         elif t == "say" and isinstance(text, str):
             self.said.emit(" ".join(text.split())[:200])
 

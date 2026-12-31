@@ -35,9 +35,9 @@ class Route:
     """A page and what it shows, like a web address."""
 
     # home, search, library, playlist, card, mine, songs-of, account, devices, settings, playing,
-    # podcasts, plugins or watch
+    # podcasts, plugins, plugin or watch
     page: str
-    value: Any = None  # the query, playlist id, Card or Source; for playing "lyrics" or None
+    value: Any = None  # the query, an id, Card or Source; for playing "lyrics" or None
 
     @property
     def key(self) -> str:

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QIcon,
     QKeySequence,
     QPainter,
+    QPen,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -42,6 +43,7 @@ from tunelink.media.pages import Catalog
 from tunelink.media.podcasts import Podcasts
 from tunelink.media.service import MediaFolder, MediaService, Source
 from tunelink.media.ytdlp import YtDlp
+from tunelink.plugins.package import Package
 from tunelink.releases import Releases
 
 from .background import Background
@@ -51,7 +53,7 @@ from .devices import DevicesPage
 from .icons import IconButton, draw
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
-from .plugins import BadgeBar, PluginsPage
+from .plugins import SHORT, BadgeBar, PluginPage, PluginsPage, confirm_install, glyph_of
 from .podcasts import PodcastsPage
 from .remote import RemoteDesk
 from .settings import SettingsPage
@@ -68,16 +70,65 @@ MAX_PAGES = 14  # pages kept as they were, so that Back is instant
 WASH_HEIGHT = 380
 TOAST_MS, TOAST_ACTION_MS = 5000, 12_000
 ICON = Path(__file__).with_name("tunelink.ico")  # also on the shortcuts
+LIBRARY = Route("library")
 _FIXED = {
-    "home", "devices", "settings", "playing", "account", "library", "podcasts", "plugins", "watch",
+    "home", "devices", "settings", "playing", "account", "library", "podcasts", "plugins", "plugin",
+    "watch",
 }  # fmt: skip
+
+
+_ROUTE, _GLYPH, _COUNT, _ON = (Qt.ItemDataRole.UserRole + n for n in range(4))
+
+
+def _switch_box(place: QRectF) -> QRectF:
+    """Where a plugin's switch is on its place in the sidebar."""
+    return QRectF(place.right() - 50, place.center().y() - 9, 32, 18)
+
+
+class _Places(QListWidget):
+    """The sidebar's list. A press on a plugin's switch turns it on or off and opens nothing."""
+
+    switched = Signal(str, bool)
+
+    def _switch_at(self, at: QPoint) -> QListWidgetItem | None:
+        item = self.itemAt(at)
+        if item is None or item.data(_ON) is None:
+            return None
+        box = _switch_box(QRectF(self.visualItemRect(item))).adjusted(-6, -8, 8, 8)
+        return item if box.contains(QPointF(at)) else None
+
+    def _switch(self, item: QListWidgetItem) -> None:
+        self.switched.emit(item.data(_ROUTE).value, not item.data(_ON))
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() is not Qt.MouseButton.LeftButton or not self._switch_at(
+            event.position().toPoint()
+        ):
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        item = self._switch_at(event.position().toPoint())
+        if event.button() is Qt.MouseButton.LeftButton and item:
+            self._switch(item)
+        else:
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        item = self.currentItem()
+        if event.key() == Qt.Key.Key_Space and item and item.data(_ON) is not None:
+            self._switch(item)
+        else:
+            super().keyPressEvent(event)
 
 
 class _PlaceDelegate(QStyledItemDelegate):
     """Sidebar entries: an icon and a name, with a bar beside the open one."""
 
     def sizeHint(self, option, index) -> QSize:
-        heading = index.data(Qt.ItemDataRole.UserRole) is None
+        heading = index.data(_ROUTE) is None
         return QSize(0, 40 if heading else 38)
 
     def paint(self, p, option, index) -> None:
@@ -87,7 +138,7 @@ class _PlaceDelegate(QStyledItemDelegate):
         font = QFont(option.font)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if index.data(Qt.ItemDataRole.UserRole) is None:
+        if index.data(_ROUTE) is None:
             font.setPixelSize(12)
             font.setWeight(QFont.Weight.DemiBold)
             p.setFont(font)
@@ -107,14 +158,25 @@ class _PlaceDelegate(QStyledItemDelegate):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(box, 8, 8)
         colour = QColor(t.text if chosen or over else t.muted)
-        glyph = index.data(Qt.ItemDataRole.UserRole + 1)
+        glyph = index.data(_GLYPH)
         draw(p, glyph, t.accent if chosen else colour, box.left() + 12, box.center().y() - 10, 20)
         font.setPixelSize(14)
         font.setWeight(QFont.Weight(600 if chosen else 500))
         p.setFont(font)
         p.setPen(QColor(t.text) if chosen else colour)
         room = box.adjusted(44, 0, -8, 0)
-        if count := index.data(Qt.ItemDataRole.UserRole + 2):
+        if (on := index.data(_ON)) is not None:
+            track = _switch_box(QRectF(option.rect))
+            p.setPen(QPen(QColor(t.accent if on else t.muted), 1.3))
+            p.setBrush(QColor(t.accent if on else t.surface))
+            p.drawRoundedRect(track, 9, 9)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(t.on_accent if on else t.muted))
+            knob = track.right() - 9 if on else track.left() + 9
+            p.drawEllipse(QPointF(knob, track.center().y()), 5.5, 5.5)
+            p.setPen(QColor(t.text) if chosen else colour)
+            room.setRight(track.left() - 6)
+        if count := index.data(_COUNT):
             small = QFont(font)
             small.setPixelSize(12)
             small.setWeight(QFont.Weight.DemiBold)
@@ -195,7 +257,8 @@ class MainWindow(QMainWindow):
         name = QHBoxLayout()
         name.setContentsMargins(20, 18, 8, 10)
         name.addWidget(label("TuneLink", "section"))
-        self.places = QListWidget()
+        self.places = _Places()
+        self.places.switched.connect(self._switch_plugin)
         self.places.setAccessibleName("Pages and playlists")
         self.places.setItemDelegate(_PlaceDelegate(self.places))
         self.places.setMouseTracking(True)
@@ -271,6 +334,10 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.addLayout(upper, 1)
         layout.addWidget(BadgeBar(self.app.plugins))
+        self.app.plugins.pause_wanted.connect(self._pause_episode)
+        self.app.plugins.changed.connect(self._on_plugins_changed)
+        self.app.plugins.confirm.connect(self._ask_about_plugin)
+        self.app.plugins.installed.connect(lambda id: self.open(Route("plugin", id)))
         layout.addWidget(WaitingBar(self.app))
         layout.addWidget(self.player_bar)
         self.setCentralWidget(whole)
@@ -311,6 +378,10 @@ class MainWindow(QMainWindow):
     def _playing_part(self, player: Any) -> Any:
         """What the keys for playing are about: the open episode, or the music."""
         return self.page if isinstance(self.page, WatchPage) else player
+
+    def _pause_episode(self) -> None:
+        if (watch := self._pages.get("watch:")) and watch.playing:
+            watch.toggle()
 
     # --- pages ----------------------------------------------------------------------
 
@@ -381,6 +452,7 @@ class MainWindow(QMainWindow):
             "playing": lambda: PlayingPage(app),
             "podcasts": lambda: PodcastsPage(app),
             "plugins": lambda: PluginsPage(app),
+            "plugin": lambda: PluginPage(app, value),
             "watch": lambda: WatchPage(app),
         }[route.page]()
 
@@ -400,25 +472,48 @@ class MainWindow(QMainWindow):
             for r in self._history
             if r.page == "playlist" and self.app.playlist_name(r.value) is None
         }
-        if gone:
-            here = self.route.key in gone
-            before = [r for r in self._history[: self._at + 1] if r.key not in gone]
-            after = [r for r in self._history[self._at + 1 :] if r.key not in gone]
-            before = before or [Route("library")]
-            self._history, self._at = before + after, len(before) - 1
-            if here:
-                self._show_route()
-            for key in gone & self._pages.keys():
-                self._drop(key)
+        self._leave(gone)
         if hasattr(self.page, "refresh"):
             self.page.refresh()
             self.middle.update()
         self._refresh_places()
 
+    def _on_plugins_changed(self) -> None:
+        here = self.app.plugins.here
+        gone = {r.key for r in self._history if r.page == "plugin" and r.value not in here}
+        self._leave(gone, Route("plugins"))
+        self._refresh_places()
+
+    def _ask_about_plugin(self, found: Package) -> None:
+        if confirm_install(self, found):
+            self.app.plugins.install(found)
+
+    def _switch_plugin(self, id: str, on: bool) -> None:
+        def switch() -> None:
+            if on and self.app.plugins.is_blocked(id):
+                self.open(Route("plugin", id))  # which says why it can't be switched on
+            else:
+                self.app.plugins.switch(id, on)
+
+        QTimer.singleShot(0, switch)  # not from inside the list's event: this rebuilds the list
+
+    def _leave(self, gone: set[str], instead: Route = LIBRARY) -> None:
+        """Forget these pages, and show the one before if one of them is open."""
+        if gone:
+            here = self.route.key in gone
+            before = [r for r in self._history[: self._at + 1] if r.key not in gone]
+            after = [r for r in self._history[self._at + 1 :] if r.key not in gone]
+            before = before or [instead]
+            self._history, self._at = before + after, len(before) - 1
+            if here:
+                self._show_route()
+            for key in gone & self._pages.keys():
+                self._drop(key)
+
     # --- sidebar --------------------------------------------------------------------
 
     def _refresh_places(self) -> None:
-        lists = self.app.store.playlists()
+        lists, plugins = self.app.store.playlists(), self.app.plugins
         entries: list[tuple[str, str, Route | None]] = [
             ("Home", "home", Route("home")),
             ("Search", "search", Route("search")),
@@ -429,13 +524,19 @@ class MainWindow(QMainWindow):
             ("YouTube", "video", Route("account", Source.YOUTUBE)),
             ("This app", "", None),
             ("Devices", "devices", Route("devices")),
-            ("Plugins", "plugin", Route("plugins")),
             ("Settings", "settings", Route("settings")),
+            ("Plugins", "", None),
+            *(
+                (SHORT.get(id, m.name), glyph_of(id), Route("plugin", id))
+                for id, m in plugins.here.items()
+            ),
+            ("Get plugins", "plus", Route("plugins")),
             ("Playlists", "", None),
             *((p.name, "playlist", Route("playlist", p.id)) for p in lists),
         ]
         here = "search:" if self.route.page == "search" else self.route.key
         here = "podcasts:" if self.route.page == "watch" else here
+        updates = sum(plugins.update_for(id) is not None for id in plugins.here)
         unwatched = self.app.podcasts.unwatched()
         scrolled = self.places.verticalScrollBar().value()
         self.places.blockSignals(True)
@@ -445,12 +546,22 @@ class MainWindow(QMainWindow):
             if route is None:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
             else:
-                item.setData(Qt.ItemDataRole.UserRole, route)
-                item.setData(Qt.ItemDataRole.UserRole + 1, glyph)
+                item.setData(_ROUTE, route)
+                item.setData(_GLYPH, glyph)
                 item.setToolTip(plain(text))
                 if route.page == "podcasts" and unwatched:
-                    item.setData(Qt.ItemDataRole.UserRole + 2, str(unwatched))
+                    item.setData(_COUNT, str(unwatched))
                     words = f"{text}, {unwatched} to watch"
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, words)
+                elif route.page == "plugins" and updates:
+                    item.setData(_COUNT, str(updates))
+                    item.setData(Qt.ItemDataRole.AccessibleTextRole, f"{text}, {updates} to update")
+                elif route.page == "plugin":
+                    text = plugins.here[route.value].name
+                    item.setToolTip(plain(text))
+                    on = plugins.is_on(route.value)
+                    item.setData(_ON, on)
+                    words = f"{text}, {'on' if on else 'off'}. Space switches it"
                     item.setData(Qt.ItemDataRole.AccessibleTextRole, words)
             self.places.addItem(item)
             if route and route.key == here:
@@ -459,7 +570,7 @@ class MainWindow(QMainWindow):
         self.places.verticalScrollBar().setValue(scrolled)
 
     def _open_place(self, item: QListWidgetItem) -> None:
-        if route := item.data(Qt.ItemDataRole.UserRole):
+        if route := item.data(_ROUTE):
             # Not from inside the list's own event, because opening a page rebuilds the list.
             QTimer.singleShot(0, lambda: self._open_from_sidebar(route))
 
@@ -470,7 +581,7 @@ class MainWindow(QMainWindow):
 
     def _place_menu(self, at) -> None:
         item = self.places.itemAt(at)
-        route = item.data(Qt.ItemDataRole.UserRole) if item else None
+        route = item.data(_ROUTE) if item else None
         if route and route.page == "playlist":
             self.app.playlist_menu(route.value, self).exec(self.places.mapToGlobal(at))
 

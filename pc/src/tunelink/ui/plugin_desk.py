@@ -31,6 +31,8 @@ class PluginDesk(QObject):
     changed = Signal()  # which are here, on or offered, or how a download goes
     panel_changed = Signal(str)  # a plugin's id
     updated = Signal(str, str, object)  # plugin, item, value
+    pause_wanted = Signal()  # a plugin plays something itself
+    installed = Signal(str)  # one that wasn't here before
     confirm = Signal(object)  # a Package that was downloaded: ask the person, then install() it
 
     def __init__(self, app: Controller, root: Path):
@@ -45,6 +47,7 @@ class PluginDesk(QObject):
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
         self.note = ""
         app.player.sound.connect(self._give_sound)
+        self.pause_wanted.connect(app.player.pause)
 
     # --- state ----------------------------------------------------------------------
 
@@ -130,7 +133,7 @@ class PluginDesk(QObject):
 
     def install(self, found: Package) -> None:
         id = found.manifest.id
-        was_on = self.is_on(id)
+        was_on, was_here = self.is_on(id), id in self.here
         self._stop(id)
         try:
             package.install(found, self._root)
@@ -141,6 +144,8 @@ class PluginDesk(QObject):
         if was_on and id in self.here:
             self._run(id)
         self.changed.emit()
+        if not was_here and id in self.here:
+            self.installed.emit(id)
 
     def remove(self, id: str) -> None:
         self.switch(id, False)
@@ -185,9 +190,9 @@ class PluginDesk(QObject):
         if id == asker or id not in self.here or not self.here[id].offers:
             refused = "unknown"
         elif asker not in self.askers(id):
-            self.allow(id, asker, False)  # from now on, the asked one's card has a switch for it
+            self.allow(id, asker, False)  # from now on, the asked one's page has a switch for it
             asking, asked = self.here[asker].name, self.here[id].name
-            self._app.say(f"{asking} wants to use {asked}. You can allow that on the Plugins page")
+            self._app.say(f"{asking} wants to use {asked}. You can allow that on its page")
             refused = "not allowed"
         elif not self.askers(id)[asker]:
             refused = "not allowed"
@@ -230,6 +235,7 @@ class PluginDesk(QObject):
         host.updated.connect(lambda item, value: self.updated.emit(id, item, value))
         host.said.connect(self._app.say)
         host.search_wanted.connect(lambda words: self._app.open("search", words))
+        host.pause_wanted.connect(self.pause_wanted)
         host.asks.connect(lambda other, data: self._ask(id, other, data))
         host.answers.connect(lambda other, data: self._answer(id, other, data))
         host.saved.connect(lambda settings: self._save(id, settings))

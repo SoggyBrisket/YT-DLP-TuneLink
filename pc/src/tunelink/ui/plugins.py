@@ -1,4 +1,6 @@
-"""The Plugins page. A plugin says what is on its card, and TuneLink draws it."""
+"""The Plugins page, and a page for each plugin.
+
+A plugin says what is on its page, and TuneLink draws it."""
 
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from PySide6.QtWidgets import (
 from tunelink.plugins.featured import Offer
 from tunelink.plugins.package import PERMISSIONS, Manifest, Need, Package
 
-from .cards import Switch, label
+from .cards import Picture, Switch, label
 from .controller import Controller
 from .pages import Button, Choice, ScrollPage, empty
 from .playerbar import LineSlider
@@ -30,6 +32,20 @@ RUNS_CODE = (
     "Runs code. It is a program and can reach other things on your PC. Only add it if you trust who"
     " made it."
 )
+
+WIDEST = 880
+# The pictures of those that TuneLink features. Any other gets a plug.
+GLYPHS = {
+    "music-mic": "mic", "noise-filter": "wave", "song-finder": "ear", "world-radio": "globe",
+}  # fmt: skip
+
+
+# Names that fit in the sidebar beside the switch.
+SHORT = {"music-mic": "Mic music", "noise-filter": "Noise filter", "song-finder": "Song finder"}
+
+
+def glyph_of(id: str) -> str:
+    return GLYPHS.get(id, "plugin")
 
 
 class BadgeBar(QFrame):
@@ -71,7 +87,7 @@ def _need(need: Need) -> list[QWidget]:
 
 
 class _Panel(QWidget):
-    """What a running plugin shows on its card. TuneLink draws it."""
+    """What a running plugin shows on its page. TuneLink draws it."""
 
     def __init__(self, desk: PluginDesk, id: str):
         super().__init__()
@@ -188,88 +204,113 @@ class _Panel(QWidget):
             host.press(id)
 
 
-class PluginCard(QFrame):
-    """One plugin: offered, or here."""
+def _box() -> tuple[QFrame, QVBoxLayout]:
+    box = QFrame()
+    box.setObjectName("card")
+    box.setMaximumWidth(WIDEST)
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(20, 16, 20, 18)
+    layout.setSpacing(12)
+    return box, layout
 
-    def __init__(self, desk: PluginDesk, id: str):
-        super().__init__()
-        self._desk, self._id = desk, id
-        self.setObjectName("card")
-        self.setMaximumWidth(880)
-        self.name = label("", "section")
-        self.about, self.kind = label("", wrap=True), label("", "muted", wrap=True)
-        self.need = QVBoxLayout()
-        self.need.setSpacing(8)
-        self._need: Need | None = None
-        self.on = Switch("On")
-        self.on.toggled.connect(lambda on: desk.switch(id, on))
-        self.get = Button("Install", self._get, "primary")
-        self.remove = Button("Remove", self._remove)
+
+class PluginPage(ScrollPage):
+    """One plugin that is here: its switch, what it shows, and what there is to know about it."""
+
+    def __init__(self, app: Controller, id: str):
+        super().__init__(app)
+        self.desk, self.id = app.plugins, id
+        self.picture = Picture(app.art, 96, glyph_of(id), radius=16)
+        self.picture.show_picture(None, id)
+        self.name, self.about = label("", "heading"), label("", "muted", wrap=True)
+        self.on = Switch("")
+        self.on.toggled.connect(lambda on: self.desk.switch(id, on))
+        self.update_it = Button("", self._update, "primary")
+        words = QVBoxLayout()
+        words.setSpacing(6)
+        words.addWidget(self.name)
+        words.addWidget(self.about)
         row = QHBoxLayout()
+        row.setSpacing(16)
         row.addWidget(self.on)
-        row.addWidget(self.get)
+        row.addWidget(self.update_it)
         row.addStretch(1)
-        row.addWidget(self.remove)
+        words.addLayout(row)
+        top = QHBoxLayout()
+        top.setSpacing(20)
+        top.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
+        top.addLayout(words, 1)
+        self.body.addLayout(top)
+        self.trouble = label("", "strong", wrap=True)
+        self.body.addWidget(self.trouble)
+
+        self.controls, inside = _box()
         self.askers = QVBoxLayout()  # switches for the plugins that want to use this one
         self.askers.setSpacing(8)
         self._asking: dict[str, Switch] = {}
-        self.panel = _Panel(desk, id)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 18)
-        layout.setSpacing(10)
-        for w in (self.name, self.about):
-            layout.addWidget(w)
-        layout.addLayout(self.need)
-        layout.addWidget(self.kind)
-        layout.addLayout(row)
-        layout.addLayout(self.askers)
-        layout.addWidget(self.panel)
+        self.panel = _Panel(self.desk, id)
+        inside.addLayout(self.askers)
+        inside.addWidget(self.panel)
+        self.body.addWidget(self.controls)
 
-    @property
-    def _offer(self) -> Offer | None:
-        return next((o for o in self._desk.offers() if o.id == self._id), None)
+        facts, inside = _box()
+        self.need = QVBoxLayout()
+        self.need.setSpacing(12)
+        self._need: Need | None = None
+        self.kind = label("", "muted", wrap=True)
+        inside.addWidget(label("About this plugin", "strong"))
+        inside.addLayout(self.need)
+        inside.addWidget(self.kind)
+        self.body.addWidget(facts)
+        self.desk.changed.connect(self.refresh)
+        self.refresh()
+
+    def tint(self) -> Any:
+        return self.app.art.tint(None, self.id)
 
     def refresh(self) -> None:
-        desk, id = self._desk, self._id
-        have, offer = desk.here.get(id), self._offer
-        shown = have or offer
-        newer = desk.update_for(id)
-        self.name.setText(shown.name)
-        self.about.setText(shown.about)
-        text = RUNS_CODE + (" Featured by TuneLink." if offer else "")
-        text += f" Version {shown.version}."
-        if have and desk.is_blocked(id):
-            text = "Something is wrong with this version, so it can't be switched on. " + text
-        self.kind.setText(text)
-        if shown.need != self._need:
-            self._need = shown.need
-            empty(self.need)
-            for w in _need(shown.need) if shown.need else ():
-                self.need.addWidget(w, 0, WIDE if isinstance(w, QLabel) else LEFT)
-        self.on.setVisible(have is not None)
-        self.on.setEnabled(not desk.is_blocked(id) or desk.is_on(id))
+        desk, id = self.desk, self.id
+        have = desk.here.get(id)
+        if have is None:
+            return  # it was removed, and the window drops this page
+        on, blocked, newer = desk.is_on(id), desk.is_blocked(id), desk.update_for(id)
+        self.name.setText(have.name)
+        self.about.setText(have.about)
+        self.on.setText("On" if on else "Off")
+        self.on.setAccessibleName(have.name)
+        self.on.setEnabled(on or not blocked)
         self.on.blockSignals(True)
-        self.on.setChecked(desk.is_on(id))
+        self.on.setChecked(on)
         self.on.blockSignals(False)
+        self.on.updateGeometry()
         self.on.update()
-        self.remove.setVisible(have is not None)
-        self.remove.setEnabled(not desk.busy)
-        self.get.setVisible(have is None or newer is not None)
-        self.get.setEnabled(not desk.busy)
-        words = f"Update to {newer.version}" if newer else "Install"
-        self.get.setText("Getting it…" if desk.busy == id else words)
+        self.update_it.setVisible(newer is not None)
+        self.update_it.setEnabled(not desk.busy)
+        if newer:
+            words = "Getting it…" if desk.busy == id else f"Update to {newer.version}"
+            self.update_it.setText(words)
+        bad = "Something is wrong with this version, so it can't be switched on." if blocked else ""
+        self.trouble.setText(bad or desk.note)
+        self.trouble.setVisible(bool(self.trouble.text()))
+        if have.need != self._need:
+            self._need = have.need
+            empty(self.need)
+            for w in _need(have.need) if have.need else ():
+                self.need.addWidget(w, 0, WIDE if isinstance(w, QLabel) else LEFT)
+        self.kind.setText(f"{RUNS_CODE} {_origin(desk, id)}Version {have.version}.")
         self._show_askers(have)
-        self.panel.setVisible(desk.is_on(id))
+        self.panel.setVisible(on)
         self.panel.refresh()
+        self.controls.setVisible(on or bool(self._asking))
 
-    def _show_askers(self, have: Manifest | None) -> None:
-        askers = self._desk.askers(self._id) if have and have.offers else {}
+    def _show_askers(self, have: Manifest) -> None:
+        askers = self.desk.askers(self.id) if have.offers else {}
         if askers.keys() != self._asking.keys():
             empty(self.askers)
             self._asking = {}
             for a in askers:
-                w = Switch(f"Let {self._desk.here[a].name} {have.offers}")
-                w.toggled.connect(lambda on, a=a: self._desk.allow(self._id, a, on))
+                w = Switch(f"Let {self.desk.here[a].name} {have.offers}")
+                w.toggled.connect(lambda on, a=a: self.desk.allow(self.id, a, on))
                 self._asking[a] = w
                 self.askers.addWidget(w, 0, LEFT)
         for a, w in self._asking.items():
@@ -277,6 +318,63 @@ class PluginCard(QFrame):
             w.setChecked(askers[a])
             w.blockSignals(False)
             w.update()
+
+    def _update(self) -> None:
+        if offer := self.desk.update_for(self.id):
+            self.desk.get(offer)
+
+
+def _origin(desk: PluginDesk, id: str) -> str:
+    return "Featured by TuneLink. " if any(o.id == id for o in desk.offers()) else ""
+
+
+class PluginRow(QFrame):
+    """One plugin on the Plugins page: offered, or here."""
+
+    def __init__(self, app: Controller, id: str):
+        super().__init__()
+        self._app, self._desk, self._id = app, app.plugins, id
+        self.setObjectName("card")
+        self.setMaximumWidth(WIDEST)
+        picture = Picture(app.art, 64, glyph_of(id), radius=12)
+        picture.show_picture(None, id)
+        self.name, self.about = label("", "strong"), label("", "muted", wrap=True)
+        self.kind = label("", "small", wrap=True)
+        self.open = Button("Open", lambda: app.open("plugin", id))
+        self.get = Button("Install", self._get, "primary")
+        self.remove = Button("Remove", self._remove, "link")
+        words = QVBoxLayout()
+        words.setSpacing(4)
+        for w in (self.name, self.about, self.kind):
+            words.addWidget(w)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(16, 14, 16, 14)
+        row.setSpacing(16)
+        row.addWidget(picture, 0, Qt.AlignmentFlag.AlignTop)
+        row.addLayout(words, 1)
+        for b in (self.remove, self.get, self.open):
+            row.addWidget(b)
+
+    @property
+    def _offer(self) -> Offer | None:
+        return next((o for o in self._desk.offers() if o.id == self._id), None)
+
+    def refresh(self) -> None:
+        desk, id = self._desk, self._id
+        have, newer = desk.here.get(id), desk.update_for(id)
+        shown = have or self._offer
+        self.name.setText(shown.name)
+        self.about.setText(shown.about)
+        self.kind.setText(f"Runs code · {_origin(desk, id).rstrip('. ') or 'Not from TuneLink'}"
+                          f" · Version {shown.version}")  # fmt: skip
+        self.open.setVisible(have is not None)
+        self.remove.setVisible(have is not None)
+        self.remove.setEnabled(not desk.busy)
+        self.get.setVisible(have is None or newer is not None)
+        self.get.setEnabled(not desk.busy)
+        words = "Update" if newer else "Install"
+        self.get.setText("Getting it…" if desk.busy == id else words)
+        self.get.setToolTip(f"Version {newer.version}" if newer else "")
 
     def _get(self) -> None:
         if offer := self._desk.update_for(self._id) or self._offer:
@@ -290,48 +388,55 @@ class PluginCard(QFrame):
 
 
 class PluginsPage(ScrollPage):
+    """Where plugins are found, installed, updated and removed. They are used from the sidebar."""
+
     def __init__(self, app: Controller):
         super().__init__(app)
         self.desk = app.plugins
-        self.cards: dict[str, PluginCard] = {}
+        self.rows: dict[str, PluginRow] = {}
         self.body.addWidget(label("Plugins", "heading"))
         text = (
-            "Extras that you add yourself. None is on until you switch it on, and TuneLink"
-            " checks what is in a plugin without running it."
+            "Extras that you add yourself. Once installed, a plugin is in the sidebar, where you"
+            " switch it on."
         )
         self.body.addWidget(label(text, "muted", wrap=True))
         self.note = label("", "strong", wrap=True)
         self.body.addWidget(self.note)
-        self.list = QVBoxLayout()
-        self.list.setSpacing(16)
-        self.body.addLayout(self.list)
+        self.lists: list[tuple[QLabel, QVBoxLayout]] = []
+        for title in ("Installed", "More plugins"):
+            heading, rows = label(title, "section"), QVBoxLayout()
+            rows.setSpacing(10)
+            self.body.addWidget(heading)
+            self.body.addLayout(rows)
+            self.lists.append((heading, rows))
         self.again = Button("Look again", self.desk.look)
         self.body.addWidget(self.again, 0, Qt.AlignmentFlag.AlignLeft)
         self.desk.changed.connect(self.refresh)
-        self.desk.confirm.connect(self._ask)
-        self._ids: list[str] = []
+        self._ids: tuple[list[str], list[str]] = [], []
         self.refresh()
         self.desk.look()
 
     def refresh(self) -> None:
         desk = self.desk
-        ids = list(dict.fromkeys([*desk.here, *(o.id for o in desk.offers())]))
+        here = list(desk.here)
+        ids = here, [o.id for o in desk.offers() if o.id not in desk.here]
         if ids != self._ids:
-            self._ids = ids
-            empty(self.list)
-            self.cards = {id: PluginCard(desk, id) for id in ids}
-            for card in self.cards.values():
-                self.list.addWidget(card)
-        for card in self.cards.values():
-            card.refresh()
-        looking = desk.busy == "list" and not ids
+            self._ids, self.rows = ids, {}
+            for some, (heading, rows) in zip(ids, self.lists, strict=True):
+                empty(rows)
+                heading.setVisible(bool(some))
+                for id in some:
+                    self.rows[id] = PluginRow(self.app, id)
+                    rows.addWidget(self.rows[id])
+        elif not any(ids):
+            for heading, _ in self.lists:
+                heading.hide()
+        for row in self.rows.values():
+            row.refresh()
+        looking = desk.busy == "list" and not any(ids)
         self.note.setText("Looking for plugins…" if looking else desk.note)
         self.note.setVisible(bool(self.note.text()))
         self.again.setVisible(bool(desk.note))
-
-    def _ask(self, found: Package) -> None:
-        if confirm_install(self, found):
-            self.desk.install(found)
 
 
 def confirm_install(parent: QWidget, found: Package) -> bool:
