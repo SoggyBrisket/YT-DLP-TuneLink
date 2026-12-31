@@ -16,6 +16,9 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
   [Natural Earth](https://www.naturalearthdata.com) (public domain), and the time zones from
   [Timezone Boundary Builder](https://github.com/evansiroky/timezone-boundary-builder) (ODbL,
   © OpenStreetMap contributors) and the IANA database. `world-radio/build_map.py` makes the two map files.
+- `music-video`: the music video of the song that plays, in a window of its own with the lyrics. It asks YouTube
+  as a guest, loads the video piece by piece, and saves nothing. It needs TuneLink 0.12. Not tried with real
+  YouTube videos yet.
 - `shared/mic_path.py`: how plugins share one microphone and one cable. Every plugin that changes the voice
   should use it, and then works together with the others.
 - `featured.json`: the list that the app reads. It is signed, and the app refuses it if the signature

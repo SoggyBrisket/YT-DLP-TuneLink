@@ -50,6 +50,12 @@ PLUGINS = {  # each one's files, and where they are from
         "world-radio/map.bin",  # both made by build_map.py
         "world-radio/zones.bin",
     ],
+    "music-video": [
+        "music-video/plugin.json",
+        "music-video/main.py",
+        "music-video/find.py",
+        "music-video/stream.py",
+    ],
 }
 BLOCKED: list[dict[str, str]] = []  # {"id": …, "version": …} of ones that must be switched off
 

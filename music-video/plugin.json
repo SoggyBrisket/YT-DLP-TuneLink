@@ -1,0 +1,11 @@
+{
+  "tunelink_plugin": 4,
+  "id": "music-video",
+  "name": "Music videos",
+  "version": "1.0.0",
+  "about": "Shows the music video of the song that plays, in a window of its own with the lyrics beside it. If a song has no real video, it says so and the song plays on.",
+  "permissions": ["song"],
+  "need": {
+    "text": "This plugin is new and has not been tried with real YouTube videos yet. It looks for the video on YouTube by the song's name, as a guest and never with your account. The video is loaded piece by piece while you watch, and nothing is saved. Videos use much more internet than songs."
+  }
+}
