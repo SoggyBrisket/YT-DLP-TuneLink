@@ -9,11 +9,14 @@ import threading
 import time
 import wave
 from array import array
+from fractions import Fraction
 from pathlib import Path
 from typing import ClassVar
 
+import av
 import pytest
 import requests
+import yt_dlp
 from test_music_mic import load
 
 sys.path.append(str(Path(__file__).parents[1] / "music-video"))
@@ -22,11 +25,11 @@ find, stream, match = (sys.modules[n] for n in ("find", "stream", "match"))
 RATE = 8000
 
 
-def result(title, artist="Rosa Vale", kind=find.OFFICIAL, id="v", seconds=200):
+def result(title, channel="Rosa Vale", id="v", seconds=200, verified=None, **more):
     return {
-        "title": title, "artists": [{"name": artist, "id": None}], "videoType": kind, "videoId": id,
-        "duration_seconds": seconds,
-    }  # fmt: skip
+        "id": id, "title": title, "channel": channel, "channel_is_verified": verified,
+        "duration": seconds, "live_status": None,
+    } | more  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -47,25 +50,102 @@ def test_the_name_of_a_song(title, artists, good):
 
 def test_only_real_videos_of_the_same_song():
     results = [
-        result("Paper Boats", kind="MUSIC_VIDEO_TYPE_UGC", id="fan"),
-        result("Paper Boats", kind="MUSIC_VIDEO_TYPE_ATV", id="cover picture"),
-        result("Paper Boats (Official Audio)", id="audio"),
-        result("Paper Boats (Lyric Video)", id="lyrics"),
+        result("Paper Boats", "Rosa Vale - Topic", "cover picture"),
+        result("Rosa Vale - Paper Boats (Official Music Video)", "Some Fan", "copy"),
+        result("Rosa Vale - Paper Boats", "Some Fan", "fan"),
+        result("Rosa Vale - Paper Boats (Official Audio)", id="audio"),
+        result("Rosa Vale - Paper Boats (Official Lyric Video)", id="lyrics"),
+        result("Paper Boats [Visualizer]", id="visualizer"),
+        result("Paper Boats Official Video REACTION Rosa Vale", "Watcher", "reaction"),
         result("Paper Boats (Live at Home)", id="live"),
         result("Paper Boats", id="plain"),
-        result("Rosa Vale - Paper Boats (Official Video)", "RosaValeVEVO", id="official"),
-        result("Paper Boats", "Somebody Else", id="other artist"),
-        result("Paper Boatswain", id="other song"),
-        result("Paper Boats", id="short", seconds=30),
-        result("Paper Boats", id=None),
+        result("Rosa Vale - Paper Boats (Official Video)", "Big Label", "label", verified=True),
+        result("Rosa Vale - Paper Boats (Official Video)", "RosaValeVEVO", "official"),
+        result("Paper Boats (Official Video)", "Somebody Else", "other artist"),
+        result("Paper Boatswain (Official Video)", id="other song"),
+        result("Paper Boats (Official Video)", id="short", seconds=30),
+        result("Paper Boats (Official Video)", id="hour", seconds=3600),
+        result("Paper Boats (Official Video)", id=None),
         "nonsense",
+        None,
     ]
     found = find.choose(results, "Paper Boats", ["Rosa Vale"], 200_000)
-    assert [v.id for v in found] == ["official", "plain", "live"]
+    assert [v.id for v in found] == ["official", "label", "copy", "plain", "live"]
     assert find.choose(results, "Paper Planes", ["Rosa Vale"], None) == []
     # What is in the song's own name isn't held against the video.
-    live = find.choose([result("Audio", id="a")], "Audio", ["Rosa Vale"], None)
-    assert [v.id for v in live] == ["a"]
+    own = find.choose([result("Audio", id="a")], "Audio", ["Rosa Vale"], None)
+    assert [v.id for v in own] == ["a"]
+
+
+@pytest.mark.parametrize(
+    "channel, artist, theirs",
+    [("RosaValeVEVO", "Rosa Vale", True), ("Rosa Vale", "Rosa Vale", True), ("Weeknd", "The Weeknd", True),
+     ("ROSA VALE Official", "Rosa Vale", True), ("Queen Official", "Queen", True), ("AC/DC", "AC/DC", True),
+     ("Rosa Valentine", "Rosa Vale", False), ("Vale", "Rosa Vale", False), ("Music", "", False)],
+)  # fmt: skip
+def test_whose_channel_it_is(channel, artist, theirs):
+    assert find.is_of(channel, artist) is theirs
+
+
+def picture(*lights):
+    """A small JPEG with stripes this light."""
+    frame = av.VideoFrame(120, 90, "yuvj420p")
+    for n, plane in enumerate(frame.planes):
+        rows = [
+            lights[y * len(lights) // plane.height] if n == 0 else 128 for y in range(plane.height)
+        ]
+        plane.update(b"".join(bytes([v]) * plane.line_size for v in rows))
+    made = av.CodecContext.create("mjpeg", "w")
+    made.width, made.height, made.pix_fmt, made.time_base = 120, 90, "yuvj420p", Fraction(1, 25)
+    return b"".join(bytes(p) for p in [*made.encode(frame), *made.encode()])
+
+
+def test_a_still_picture_is_no_video(monkeypatch):
+    moments = {
+        "still": [picture(50, 200), picture(50, 201), picture(51, 200)],
+        "moves": [picture(50, 200), picture(120, 30), picture(50, 200)],
+        "broken": [b"", b"", b""],
+    }
+
+    class Answer:
+        def __init__(self, url, timeout):
+            id, name = url.split("/")[-2:]
+            self.content = moments[id][int(name[0]) - 1]
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(find.requests, "get", Answer)
+    youtube = find.YouTube()
+    still = {id: youtube.is_still(find.Video(id, "", "")) for id in moments}
+    assert still == {"still": True, "moves": False, "broken": False}
+
+
+def test_youtube_itself_is_searched(monkeypatch):
+    asked = []
+
+    class Ydl(yt_dlp.YoutubeDL):
+        def __init__(self, options):
+            assert options["extract_flat"] and not options.get("cookiefile")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def extract_info(self, what, download):
+            asked.append(what)
+            return {"entries": iter([
+                result("Rosa Vale - Paper Boats (Official Video)", "RosaValeVEVO", "still"),
+                result("Rosa Vale - Paper Boats (Official Video)", id="moves"),
+            ])}  # fmt: skip
+
+    monkeypatch.setattr("yt_dlp.YoutubeDL", Ydl)
+    monkeypatch.setattr(find.YouTube, "is_still", lambda _, v: v.id == "still")
+    found = find.YouTube().videos("Paper Boats [Remastered]", ["Rosa Vale - Topic"], 200_000)
+    assert asked == ["ytsearch15:Rosa Vale Paper Boats official music video"]
+    assert [v.id for v in found] == ["moves"]
 
 
 @pytest.mark.parametrize(
@@ -76,6 +156,35 @@ def test_only_real_videos_of_the_same_song():
 )  # fmt: skip
 def test_why_there_is_no_video(said, words):
     assert words in find.why(said)
+
+
+def test_youtubes_own_words_are_shown():
+    said = "ERROR: [youtube] abcdefghijk: Not in your country. See https://x.y/z for more\nTrace"
+    assert find.plainly(said) == "YouTube's answer: Not in your country. See … for more"
+
+
+def fmt(id, way, lines=None, picture="none", sound="none", **more):
+    return {"url": id, "protocol": way, "height": lines, "vcodec": picture, "acodec": sound} | more
+
+
+def test_both_ways_of_youtube_are_taken():
+    https = [
+        fmt("small", "https", 360, "avc1.4d", "mp4a.40.2"), fmt("vp9", "https", 1080, "vp9"),
+        fmt("avc", "https", 1080, "avc1.64"), fmt("4k", "https", 2160, "vp9"),
+        fmt("low", "https", None, sound="opus", tbr=50), fmt("high", "https", None, sound="opus", tbr=130),
+        fmt("locked", "https", 1080, "avc1.64", has_drm=True), fmt("board", "mhtml", 90),
+    ]  # fmt: skip
+    parts = [
+        fmt("list", "m3u8_native", 1080, "avc1.64"), fmt("list low", "m3u8_native", 720, "avc1.4d"),
+        fmt("heard", "m3u8_native", sound=None),
+    ]  # fmt: skip
+    names = lambda place: ([f.url for f in place.pictures], [f.url for f in place.sounds])
+    assert names(find.pick(https, 1080)) == (["avc"], ["low", "high"])
+    assert names(find.pick(parts, 1080)) == (["list"], ["heard"])
+    assert names(find.pick(https + parts, 720)) == (["list low", "small"], ["low", "high"])
+    assert names(find.pick([], 1080)) == ([], [])
+    place = find.pick(https + parts, 1080)
+    assert [(f.url, f.in_parts) for f in place.pictures] == [("avc", False), ("list", True)]
 
 
 # --- where the song is in the video ------------------------------------------------------
@@ -161,6 +270,12 @@ def web(folder):
                 self.send_error(403)
                 return
             data = (folder / self.path[1:]).read_bytes()
+            if not self.headers["Range"]:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             first, last = map(
                 int, re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers["Range"]).groups()
             )
@@ -197,9 +312,10 @@ class FakeYouTube:
             web,
             ["intro"],
             [],
-            "picture",
+            ["picture"],
             0,
         )
+        self.sound = ""
 
     def videos(self, title, artists, ms):
         self.asked.append(title)
@@ -209,7 +325,9 @@ class FakeYouTube:
         self.asked.append(video.id)
         if self.busy:
             raise find.Busy(find.BUSY)
-        return find.Place(self.web.url + self.picture, self.web.url + video.id, {})
+        pictures = [find.File(self.web.url + p, {}, p.endswith("m3u8")) for p in self.picture]
+        sound = video.id + self.sound
+        return find.Place(pictures, [find.File(self.web.url + sound, {}, bool(self.sound))])
 
 
 @pytest.fixture
@@ -268,10 +386,10 @@ def test_the_video_with_the_songs_own_recording_is_taken(show):
 def test_the_cover_stays_without_a_video(show):
     show.fake.sounds = []
     show.play()
-    until(lambda: "no music video" in show.state)
-    show.fake.sounds, show.fake.picture = ["intro"], "refused"
+    until(lambda: "No music video" in show.state)
+    show.fake.sounds, show.fake.picture = ["intro"], ["refused"]
     show.play("2")
-    until(lambda: "hand out" in show.state)
+    until(lambda: "HTTP 403" in show.state)
     assert show.covers() == []
 
 
@@ -299,3 +417,54 @@ def test_the_player_gets_the_video_piece_by_piece(show, web, folder):
     assert requests.get(url, headers={"Range": "bytes=99999999-"}).status_code == 416
     show.play("2")
     assert requests.get(url).status_code == 404
+
+
+def cut(path, to, size=30_000):
+    """A file as a list of parts, cut anywhere: here they are only put together again."""
+    data, names = path.read_bytes(), []
+    for n, first in enumerate(range(0, len(data), size)):
+        names.append(f"{to.stem} {n}")
+        (to.parent / names[-1]).write_bytes(data[first : first + size])
+    lines = [f"#EXTINF:5.0,\n/{n.replace(' ', '%20')}" for n in names]
+    to.write_text("\n".join(["#EXTM3U", "#EXT-X-TARGETDURATION:5", *lines, "#EXT-X-ENDLIST"]))
+    return len(names)
+
+
+def test_a_video_in_parts(show, web, folder):
+    many = cut(folder / "picture", folder / "picture.m3u8")
+    cut(folder / "intro", folder / "intro.m3u8")
+    for name in list(folder.iterdir()):  # the server is asked for the names as they are written
+        name.rename(folder / name.name.replace(" ", "%20"))
+    show.fake.picture, show.fake.sound = ["refused", "picture.m3u8"], ".m3u8"
+    show.fake.sounds = ["intro"]
+    show.play()
+    until(show.covers)
+    cover = show.covers()[0]
+    assert cover["shifts"] != [[0, 0]]  # its sound was compared, too
+    text = requests.get(cover["url"]).text
+    assert web.url not in text and "#EXT-X-ENDLIST" in text
+    parts = [x for x in text.splitlines() if not x.startswith("#")]
+    base = cover["url"].rpartition("/")[0]
+    assert len(parts) == many
+    whole = b"".join(requests.get(f"{base}/{p}").content for p in parts)
+    assert whole == (folder / "picture").read_bytes()
+    assert requests.get(f"{base}/9999.ts").status_code == 404
+    assert requests.get(f"{base}x/index.m3u8").status_code == 404
+
+
+def test_the_list_of_parts(monkeypatch):
+    lists = {
+        "https://a.b/c/list": '#EXTM3U\n#EXT-X-MAP:URI="head",BYTERANGE="10@0"\n#EXT-X-OTHER:https://x.y'
+        "\n#EXTINF:5,\n#EXT-X-BYTERANGE:20@10\nall\n#EXTINF:5,\n#EXT-X-BYTERANGE:5\nall\n",
+        "https://a.b/many": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nother",
+        "https://a.b/none": "",
+    }
+    monkeypatch.setattr(stream.Parts, "_fetch", lambda _, url, span: lists[url].encode())
+    made = stream.Parts("https://a.b/c/list", {}, threading.Event())
+    assert list(made.files.values()) == [
+        ("https://a.b/c/head", "0-9"), ("https://a.b/c/all", "10-29"), ("https://a.b/c/all", "30-34"),
+    ]  # fmt: skip
+    assert made.list == '#EXTM3U\n#EXT-X-MAP:URI="0.mp4"\n#EXTINF:5,\n1.m4s\n#EXTINF:5,\n2.m4s\n'
+    for other in ("https://a.b/many", "https://a.b/none"):
+        with pytest.raises(OSError):
+            stream.Parts(other, {}, threading.Event())

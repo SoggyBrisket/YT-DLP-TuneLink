@@ -2,22 +2,32 @@
 
 from __future__ import annotations
 
+import io
 import re
 import sys
 import threading
 import time
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
-# What YouTube Music calls a video by the artist. Songs that only show their cover have another type.
-OFFICIAL = "MUSIC_VIDEO_TYPE_OMV"
+import av
+import requests
+
 # An artist's channel also has uploads without a real video, and other things about the song.
 NOT_IT = re.compile(
-    r"\b(audio|lyrics?|letra|paroles|visuali[sz]er|karaoke|reaction|teaser|trailer|snippet|"
-    r"instrumental|cover|slowed|sped up|nightcore|8d|behind the scenes|making of|interview)\b"
+    r"\b(audio|lyrics?|letra|legendad[oa]|paroles|visuali[sz]er|karaoke|reaction|teaser|trailer|"
+    r"snippet|instrumental|cover|slowed|sped up|nightcore|8d|behind the scenes|making of|interview|"
+    r"tutorial|lesson|piano|drums?|bass|guitar|parody|mashup|fan ?made|unofficial|full album|"
+    r"playlist|[0-9]+ hours?|loop|shorts?|bass boosted|explained|breakdown|ai)\b"
 )
+VIDEO = re.compile(
+    r"\b(music video|official video|official \w+ video|videoclip|video clip|mv|m v)\b"
+)
+TOPIC = re.compile(r" - Topic$", re.IGNORECASE)  # songs with a cover, put there by YouTube itself
+CHANNEL = re.compile(r"(official|vevo|music|band|tv|channel)+$")
 LATER = re.compile(r"\b(live|remix|acoustic|session|performance|tour|concert|edit|version)\b")
 BRACKETS = re.compile(r"[(\[][^)\]]*[)\]]")
 GUESTS = re.compile(r"\s(?:feat|ft|featuring)\b\.?.*", re.IGNORECASE)
@@ -26,6 +36,9 @@ SUFFIX = re.compile(
     re.IGNORECASE,
 )
 BUSY = "YouTube wants fewer questions for now, so covers stay for an hour."
+RESULTS = 15
+MOMENTS = "https://i.ytimg.com/vi"
+STILL = 3.0  # the same picture twice differs by less, because of how it is stored
 MOST = 5  # videos of one song to choose from
 
 
@@ -37,12 +50,21 @@ class Video:
 
 
 @dataclass(frozen=True)
-class Place:
-    """Where the video is: its picture, and its sound, which is only compared with the song's."""
+class File:
+    """One file, or with `in_parts` a list (HLS) of many short ones."""
 
-    picture: str
-    sound: str
-    headers: dict[str, str]
+    url: str
+    headers: dict[str, str] = field(default_factory=dict)
+    in_parts: bool = False
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where the video is: its picture, the best way to get it first, and its sound, which is only
+    compared with the song's."""
+
+    pictures: list[File]
+    sounds: list[File]
 
 
 class Trouble(Exception):
@@ -77,32 +99,64 @@ def has(words: str, text: str) -> bool:
     return bool(words) and f" {words} " in f" {text} "
 
 
+def squeeze(text: str) -> str:
+    return fold(text).replace(" ", "")
+
+
+def is_of(channel: str, artist: str) -> bool:
+    """Whether it is the artist's channel by its name, such as RosaValeVEVO."""
+    channel, artist = squeeze(channel), squeeze(artist)
+    names = {channel, CHANNEL.sub("", channel)}
+    return bool(artist) and bool(names & {artist, artist.removeprefix("the")})
+
+
 def choose(
-    results: list[dict[str, Any]], title: str, artists: Iterable[str], ms: int | None
+    results: Iterable[Any], title: str, artists: Iterable[str], ms: int | None
 ) -> list[Video]:
-    """The real videos of this song among what the search found, the likeliest first."""
+    """The real videos of this song among what the search on YouTube found, the likeliest first."""
     name, by = names(title, artists)
     whole, name = fold(title), fold(name)
-    by = [a for a in map(fold, by) if a]
+    by = [a for a in by if fold(a)]
     good = []
     for n, r in enumerate(results):
-        if not isinstance(r, dict) or r.get("videoType") != OFFICIAL or not r.get("videoId"):
+        if not isinstance(r, dict) or not r.get("id") or r.get("live_status") == "is_live":
             continue
-        called = str(r.get("title") or "")
-        makers = [str(a.get("name") or "") for a in r.get("artists") or [] if isinstance(a, dict)]
+        called, channel = (
+            str(r.get("title") or ""),
+            str(r.get("channel") or r.get("uploader") or ""),
+        )
         text = fold(called)
-        everything = fold(" ".join([called, *(re.sub("VEVO$", "", m) for m in makers)]))
-        if not has(name, text) or (by and not any(has(a, everything) for a in by)):
+        theirs = any(is_of(channel, a) for a in by)
+        if TOPIC.search(channel) or not has(name, text):
             continue
-        other = [w for w in NOT_IT.findall(text) if not has(w, whole)]
-        seconds = r.get("duration_seconds")
-        if other or (ms and isinstance(seconds, int) and seconds * 1000 < ms / 2):
+        if by and not theirs and not any(has(fold(a), text) for a in by):
+            continue
+        if any(not has(w, whole) for w in NOT_IT.findall(text)):
+            continue
+        ours, length = (ms or 0) / 1000, r.get("duration")
+        known = ours and isinstance(length, (int, float))
+        if known and not ours / 2 <= length <= max(ours * 2.5, ours + 360):
+            continue
+        # Labels put videos on channels of their own. A stranger's copy has to say what it is.
+        marked, verified = VIDEO.search(text) is not None, r.get("channel_is_verified") is True
+        if not (theirs or marked):
             continue
         later = any(not has(w, whole) for w in LATER.findall(text))
-        good.append(
-            (later, "official" not in text, n, Video(r["videoId"], called, ", ".join(makers)))
-        )
-    return [v for *_, v in sorted(good, key=lambda g: g[:3])][:MOST]
+        rank = (later, not marked, not (theirs or verified), not theirs, n)
+        good.append((rank, Video(str(r["id"]), called, channel)))
+    return [v for _, v in sorted(good, key=lambda g: g[0])][:MOST]
+
+
+def grey(frame: av.VideoFrame) -> bytes:
+    """Very small and without colours."""
+    plane = frame.reformat(32, 24, "gray").planes[0]
+    data = bytes(plane)
+    return b"".join(data[y * plane.line_size :][:32] for y in range(24))
+
+
+def unlike(a: bytes, b: bytes) -> float:
+    """How far the lightness is apart, on average, from 0 to 255."""
+    return sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a)
 
 
 class Quiet:
@@ -116,10 +170,31 @@ class Quiet:
         print(text[:500], file=sys.stderr, flush=True)  # TuneLink puts it in its log
 
 
-def formats(height: int) -> str:
-    """H.264 first, because every PC plays it easily. The smallest sound will do, nobody hears it."""
-    pick, sound = f"[protocol=https][height<={height}]", "wa[protocol=https]"
-    return f"bv{pick}[vcodec^=avc1]+{sound}/bv{pick}+{sound}/b{pick}"
+def _lines(f: dict[str, Any]) -> int:
+    return f.get("height") if isinstance(f.get("height"), int) else 0
+
+
+def pick(found: Iterable[dict[str, Any]], height: int) -> Place:
+    """YouTube gives a video as whole files, in short parts, or both. Which of them depends on what
+    it thinks of who asks, so all of them are taken."""
+    pictures, sounds = [], []
+    for f in found:
+        way = str(f.get("protocol") or "")
+        if f.get("has_drm") or not f.get("url") or way not in ("https", "m3u8", "m3u8_native"):
+            continue
+        file = File(f["url"], dict(f.get("http_headers") or {}), way != "https")
+        picture, sound = (f.get(k) not in (None, "none") for k in ("vcodec", "acodec"))
+        if picture and 0 < _lines(f) <= height:
+            # H.264 first, because every PC plays it easily. Nobody hears the sound that may be in it.
+            easy = str(f["vcodec"]).startswith("avc1")
+            pictures.append(((easy, _lines(f), not file.in_parts, not sound), file))
+        if sound or (not picture and f.get("vcodec") == "none"):  # some lists don't name the sound
+            sounds.append(((not picture, not file.in_parts, -(f.get("tbr") or 0)), file))
+    best = lambda files: [f for _, f in sorted(files, key=lambda g: g[0], reverse=True)]
+    pictures = best(pictures)
+    # The best of each way: if YouTube refuses one of them, the other may still work.
+    ways = {f.in_parts: f for f in reversed(pictures)}
+    return Place([f for f in pictures if ways[f.in_parts] is f], best(sounds)[:2])
 
 
 class YouTube:
@@ -127,28 +202,45 @@ class YouTube:
         """`components` is TuneLink's folder with a newer yt-dlp and ytmusicapi, or ""."""
         if components and components not in sys.path:
             sys.path.insert(0, components)
-        self._music = None
         self._lock = threading.Lock()  # one question at a time
 
     def videos(self, title: str, artists: list[str], ms: int | None) -> list[Video]:
-        name, by = names(title, artists)
-        try:
-            with self._lock:
-                if self._music is None:
-                    from ytmusicapi import YTMusic
+        """From YouTube itself. YouTube Music mostly has the song with its cover."""
+        import yt_dlp
 
-                    self._music = YTMusic()
-                words = " ".join([*by[:1], name])[:200]
-                found = self._music.search(words, filter="videos", limit=20)
-        except Exception as e:  # its text can hold the whole answer
-            print(f"no search: {type(e).__name__}", file=sys.stderr, flush=True)
-            raise Trouble("YouTube Music didn't answer. Please try again.") from e
-        return choose(found, title, artists, ms)
+        name, by = names(title, artists)
+        words = " ".join([*by[:1], name])[:200]
+        args = ["--ignore-config", "--flat-playlist"]
+        options = yt_dlp.parse_options(args).ydl_opts | {"logger": Quiet(), "quiet": True}
+        try:
+            with self._lock, yt_dlp.YoutubeDL(options) as ydl:
+                asked = f"ytsearch{RESULTS}:{words} official music video"
+                found = list(ydl.extract_info(asked, download=False).get("entries") or [])
+        except Exception as e:
+            if why(str(e)) == BUSY:
+                raise Busy(BUSY) from e
+            raise Trouble("YouTube didn't answer. Please try again.") from e
+        return [v for v in choose(found, title, artists, ms) if not self.is_still(v)]
+
+    def is_still(self, video: Video) -> bool:
+        """Whether it only shows a picture. YouTube has small pictures of three moments of each."""
+        try:
+            moments = [self._moment(video.id, n) for n in (1, 2, 3)]
+        except (OSError, ValueError, av.FFmpegError) as e:
+            print(f"no moments: {type(e).__name__}", file=sys.stderr, flush=True)
+            return False
+        return max(unlike(moments[0], moments[1]), unlike(moments[1], moments[2])) < STILL
+
+    def _moment(self, id: str, n: int) -> bytes:
+        answer = requests.get(f"{MOMENTS}/{quote(id, safe='')}/{n}.jpg", timeout=10)
+        answer.raise_for_status()
+        with av.open(io.BytesIO(answer.content)) as file:
+            return grey(next(file.decode(video=0)))
 
     def place(self, video: Video, height: int, stopped: threading.Event) -> Place:
         import yt_dlp
 
-        args = ["--ignore-config", "--no-playlist", *js_runtime(), "-f", formats(height)]
+        args = ["--ignore-config", "--no-playlist", *js_runtime(), "-f", "bv*/b/ba"]
         options = yt_dlp.parse_options(args).ydl_opts | {"logger": Quiet(), "quiet": True}
         try:
             with self._lock, yt_dlp.YoutubeDL(options) as ydl:
@@ -156,13 +248,26 @@ class YouTube:
                 info = ydl.extract_info(url, download=False)
         except Exception as e:
             text = why(str(e))
-            raise (Busy if text == BUSY else Trouble)(text) from e
-        parts = info.get("requested_formats") or [info]
+            raise Busy(BUSY) if text == BUSY else Trouble(f"{text} {plainly(str(e))}") from e
+        found = info.get("formats") or [info]
+        place = pick(found, height)
+        if not place.pictures:
+            ways = sorted({f"{f.get('protocol')} {_lines(f)}" for f in found})
+            print(f"no usable picture among {ways}", file=sys.stderr, flush=True)
+            raise Trouble(
+                f"YouTube gave no picture that can be played. It has: {', '.join(ways)[:200]}"
+            )
         # YouTube hands it out only once its adverts would be over.
-        wait = max(p.get("available_at") or 0 for p in parts) - time.time()
+        wait = max(f.get("available_at") or 0 for f in found) - time.time()
         stopped.wait(min(max(wait, 0), 60))
-        headers = dict(parts[0].get("http_headers") or {})
-        return Place(parts[0]["url"], parts[-1]["url"], headers)
+        return place
+
+
+def plainly(said: str) -> str:
+    """yt-dlp's own words, short enough to show."""
+    said = re.sub(r"^(ERROR: )?(\[[\w:]+\] )?([\w-]{11}: )?", "", said.strip().partition("\n")[0])
+    said = re.sub(r"https?://\S+", "…", said)
+    return f"YouTube's answer: {said[:200]}" if said else ""
 
 
 def js_runtime() -> list[str]:
@@ -181,7 +286,7 @@ def why(said: str) -> str:
     if "sign in" in low or "age" in low.split() or "private" in low:
         return "YouTube shows this video only to people who are signed in."
     if "requested format" in low:
-        return "YouTube doesn't give this video in a way that can be played here."
+        return "YouTube gave nothing of this video that can be played."
     if "country" in low or "not available" in low or "unavailable" in low:
         return "YouTube doesn't show this video here."
     return "YouTube didn't give the video. Please try again."

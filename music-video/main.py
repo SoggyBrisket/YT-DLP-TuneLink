@@ -21,9 +21,9 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent))  # TuneLink starts Python without it
 
 from find import BUSY as BUSY_TEXT
-from find import Busy, Place, Trouble, Video, YouTube
+from find import Busy, File, Place, Trouble, Video, YouTube
 from match import loudness, match
-from stream import Pieces, Refused, Server
+from stream import Joined, Parts, Pieces, Refused, Server
 
 HEIGHTS = {"1080": "1080p, sharp", "720": "720p", "480": "480p, for slow internet"}
 REST = 1.5  # seconds. Who skips through songs doesn't want a video of each
@@ -53,6 +53,21 @@ class Found:
     place: Place | None = None
     shifts: list[list[int]] = field(default_factory=list)
     when: float = 0.0
+
+
+def open_first(files: list[File], stopped: threading.Event) -> Pieces | Parts:
+    """The first of them that YouTube really hands out."""
+    trouble: OSError = OSError("there is none")
+    for f in files:
+        try:
+            made = (Parts if f.in_parts else Pieces)(f.url, f.headers, stopped)
+            if isinstance(made, Parts):
+                made.check()
+            return made
+        except OSError as e:
+            print(f"not to be had, in parts {f.in_parts}: {e.__class__.__name__}", file=sys.stderr)
+            trouble = e
+    raise trouble
 
 
 class Show:
@@ -145,12 +160,12 @@ class Show:
             said, self._quiet_until = str(e), time.time() + BUSY
         except Trouble as e:
             said = str(e)
-        except Refused:
-            said = "YouTube didn't hand out this video."
+        except Refused as e:
+            said = f"YouTube refused to hand out this video ({e})."
             self._forget_place(song)
         except Exception as e:  # noqa: BLE001 - YouTube changed something, or the internet is gone
             print(f"{type(e).__name__}", file=sys.stderr, flush=True)
-            said = "The video couldn't be loaded."
+            said = f"The video couldn't be loaded ({type(e).__name__})."
             self._forget_place(song)
         with self._lock:
             if not job.is_set():
@@ -173,13 +188,13 @@ class Show:
             while len(self.known) > KEPT:
                 del self.known[next(iter(self.known))]
         if not found.videos:
-            return "This song has no music video on YouTube Music, so its cover stays."
+            return "No music video of this song was found on YouTube, so its cover stays."
         if found.place is None or time.time() - found.when > FRESH:
             self._tell_state(job, "Loading the video…")
             self._choose(job, song, found)
         if job.is_set():
             return ""
-        picture = Pieces(found.place.picture, found.place.headers, job)
+        picture = open_first(found.place.pictures, job)
         with self._lock:
             if job.is_set():
                 return ""
@@ -199,6 +214,7 @@ class Show:
         for n in tries:
             try:
                 place = self.youtube.place(found.videos[n], height, job)
+                open_first(place.pictures, job)
                 shifts = self._compare(job, place)
             except Busy:
                 if first is None:
@@ -225,10 +241,9 @@ class Show:
         if job.is_set() or not file:
             return None
         try:
-            theirs = loudness(Pieces(place.sound, place.headers, job), job.is_set)
+            sound = open_first(place.sounds, job)
+            theirs = loudness(Joined(sound) if isinstance(sound, Parts) else sound, job.is_set)
             ours = loudness(file, job.is_set)
-        except Refused:
-            raise
         except Exception as e:  # noqa: BLE001 - PyAV has errors of its own for what is damaged
             print(f"not compared: {type(e).__name__}", file=sys.stderr, flush=True)
             return None

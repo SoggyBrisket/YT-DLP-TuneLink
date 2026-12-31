@@ -18,7 +18,8 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
   © OpenStreetMap contributors) and the IANA database. `world-radio/build_map.py` makes the two map files.
 - `music-video`: the music video of the song that plays, in place of its large cover. The song keeps its own
   sound; the plugin finds the place in the video by comparing both. It asks YouTube as a guest, loads the video
-  piece by piece, and saves nothing. It needs TuneLink 0.13. Not tried with real YouTube videos yet.
+  piece by piece, and saves nothing. It needs TuneLink 0.13. Its search on
+  YouTube was only tried with made-up results.
 - `shared/mic_path.py`: how plugins share one microphone and one cable. Every plugin that changes the voice
   should use it, and then works together with the others.
 - `featured.json`: the list that the app reads. It is signed, and the app refuses it if the signature
