@@ -1,11 +1,14 @@
 {
-  "tunelink_plugin": 4,
+  "tunelink_plugin": 5,
   "id": "music-video",
   "name": "Music videos",
-  "version": "1.0.0",
-  "about": "Shows the music video of the song that plays, in a window of its own with the lyrics beside it. If a song has no real video, it says so and the song plays on.",
-  "permissions": ["song"],
+  "version": "2.0.0",
+  "about": "Shows the music video of the song that plays in place of its large cover, with the lyrics beside it. The song keeps its own sound. If there is no real video, the cover stays.",
+  "permissions": [
+    "song",
+    "cover"
+  ],
   "need": {
-    "text": "This plugin is new and has not been tried with real YouTube videos yet. It looks for the video on YouTube by the song's name, as a guest and never with your account. The video is loaded piece by piece while you watch, and nothing is saved. Videos use much more internet than songs."
+    "text": "This plugin is new and has not been tried with real YouTube videos yet. It looks for the video on YouTube by the song's name, as a guest and never with your account, and only while the large cover is open. The video is loaded piece by piece while you watch, and nothing is saved. Videos use much more internet than songs."
   }
 }

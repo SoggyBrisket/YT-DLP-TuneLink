@@ -14,6 +14,7 @@ sys.path.append(str(PLUGINS / "shared"))
 def load(id):
     spec = importlib.util.spec_from_file_location(id, PLUGINS / id / "main.py")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[id] = module
     spec.loader.exec_module(module)
     return module
 

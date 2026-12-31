@@ -2,21 +2,24 @@
 
 import http.server
 import math
+import random
 import re
 import sys
 import threading
 import time
+import wave
+from array import array
 from pathlib import Path
+from typing import ClassVar
 
-import av
 import pytest
-from PySide6.QtWidgets import QApplication
+import requests
 from test_music_mic import load
 
 sys.path.append(str(Path(__file__).parents[1] / "music-video"))
 main = load("music-video")
-find, stream = sys.modules["find"], sys.modules["stream"]
-SECONDS = 30
+find, stream, match = (sys.modules[n] for n in ("find", "stream", "match"))
+RATE = 8000
 
 
 def result(title, artist="Rosa Vale", kind=find.OFFICIAL, id="v", seconds=200):
@@ -75,46 +78,85 @@ def test_why_there_is_no_video(said, words):
     assert words in find.why(said)
 
 
-# --- playing ---------------------------------------------------------------------------
+# --- where the song is in the video ------------------------------------------------------
 
 
-def make(path, what):
-    """Four seconds between whole pictures, and each file with its index at the front, as YouTube's."""
-    with av.open(
-        str(path),
-        "w",
-        format="mp4",
-        options={"movflags": "frag_keyframe+empty_moov+default_base_moof+global_sidx"},
-    ) as out:
-        if what == "video":
-            s = out.add_stream("libx264", rate=10)
-            s.codec_context.width, s.codec_context.height = 320, 180
-            s.codec_context.pix_fmt, s.codec_context.gop_size = "yuv420p", 40
-            s.codec_context.options = {"sc_threshold": "0", "bf": "0"}
-            for n in range(SECONDS * 10):
-                frame = av.VideoFrame(320, 180, "yuv420p")
-                for p, value in zip(frame.planes, (n % 200 + 20, 90, 160), strict=True):
-                    p.update(bytes([value]) * p.buffer_size)
-                frame.pts = n
-                out.mux(s.encode(frame))
-        else:
-            s = out.add_stream("aac", rate=44100)
-            for n in range(SECONDS * 44100 // 1024):
-                frame = av.AudioFrame("fltp", "mono", 1024)
-                frame.planes[0].update(bytes(frame.planes[0].buffer_size))
-                frame.sample_rate, frame.pts = 44100, n * 1024
-                out.mux(s.encode(frame))
-        out.mux(s.encode())
+def tune(seconds, seed):
+    """Notes in a beat that is the same for all, with bars that come again."""
+    r = random.Random(seed)
+    sound = [0.0] * (seconds * RATE)
+    note = [math.exp(-i / 500) * math.sin(6.283 * 220 * i / RATE) for i in range(1600)]
+    n = 0
+    while (t := n * 0.25) < seconds - 1:
+        if n % 64 == 0 and (n == 0 or r.random() < 0.6):
+            bar = [r.random() < 0.55 for _ in range(16)]
+        if bar[n % 16] or r.random() < 0.12:
+            loud, first = r.uniform(0.2, 0.7), int(t * RATE)
+            for i, v in enumerate(note):
+                sound[first + i] += loud * v
+        n += 1
+    return sound
+
+
+def hiss(seconds, seed=3):
+    r = random.Random(seed)
+    return [r.gauss(0, 0.1) for _ in range(int(seconds * RATE))]
+
+
+def write(path, sound, loud=1.0):
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, RATE, 0, "NONE", ""))
+        w.writeframes(array("h", [int(max(-3, min(3, loud * v)) * 9000) for v in sound]).tobytes())
+    return path
+
+
+SONG = tune(80, 1)
 
 
 @pytest.fixture(scope="module")
-def web(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("web")
-    make(folder / "video", "video")
-    make(folder / "audio", "audio")
+def folder(tmp_path_factory):
+    f = tmp_path_factory.mktemp("web")
+    write(f / "song", SONG)
+    write(f / "other", tune(80, 2))
+    write(f / "intro", hiss(7.4) + SONG, 0.6)
+    (f / "picture").write_bytes(random.Random(1).randbytes(3 * stream.PIECE + 1000))
+    return f
 
+
+@pytest.mark.parametrize(
+    "video, places",
+    [
+        (hiss(7.4) + SONG, [[0, 7400]]),
+        (SONG[5 * RATE :], [[0, -5000]]),
+        (SONG[: 50 * RATE] + hiss(9) + SONG[50 * RATE :], [[0, 0], [50_000, 9000]]),
+        (SONG[: 40 * RATE] + SONG[56 * RATE :], [[0, 0], [56_000, -16_000]]),
+        (SONG[: 40 * RATE], [[0, 0]]),  # it ends before the song
+        (tune(80, 2), None),
+        (SONG[:RATE], None),
+    ],
+)
+def test_where_the_song_is_in_the_video(folder, tmp_path, video, places):
+    never = lambda: False
+    ours = match.loudness(str(folder / "song"), never)
+    found = match.match(ours, match.loudness(str(write(tmp_path / "v", video, 0.6)), never))
+    if places is None:
+        assert found is None
+        return
+    assert len(found) == len(places)
+    for (at, shift), (want_at, want_shift) in zip(found, places, strict=True):
+        assert abs(at - want_at) <= 1000 and abs(shift - want_shift) <= 40
+
+
+# --- the whole ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def web(folder):
     class Server(http.server.BaseHTTPRequestHandler):
+        asked: ClassVar = []
+
         def do_GET(self):
+            self.asked.append((self.path[1:], self.headers["Range"]))
             if self.path == "/refused":
                 self.send_error(403)
                 return
@@ -134,129 +176,126 @@ def web(tmp_path_factory):
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}/"
+    server.asked = Server.asked
+    server.url = f"http://127.0.0.1:{server.server_port}/"
+    yield server
     server.shutdown()
 
 
-def until(condition, seconds=8):
+def until(condition, seconds=10):
     end = time.monotonic() + seconds
     while not condition():
         assert time.monotonic() < end, "it took too long"
-        QApplication.processEvents()
-        time.sleep(0.005)
+        time.sleep(0.01)
 
 
 class FakeYouTube:
+    """`sounds` are the videos of each song, by the sound they have."""
+
     def __init__(self, web):
-        self.web, self.found, self.asked, self.broken = web, True, [], False
+        self.web, self.sounds, self.asked, self.picture, self.busy = (
+            web,
+            ["intro"],
+            [],
+            "picture",
+            0,
+        )
 
     def videos(self, title, artists, ms):
         self.asked.append(title)
-        return [find.Video(f"{title}-{n}", f"{title} {n}", "x") for n in "ab"] if self.found else []
+        return [find.Video(s, f"{title} {s}", "x") for s in self.sounds]
 
     def place(self, video, height, stopped):
-        if self.broken:
-            return find.Place([self.web + "refused", self.web + "audio"], {}, SECONDS * 1000)
-        return find.Place([self.web + "video", self.web + "audio"], {}, SECONDS * 1000)
-
-
-def song(id="1", playing=True, **more):
-    lines = [[1000, "first"], [3000, "second"], [20_000, "third"]]
-    lyrics = {"timed": True, "source": "LRCLIB", "lines": lines}
-    return {
-        "t": "song", "id": id, "title": f"Song {id}", "artists": ["Rosa Vale"], "ms": 30_000,
-        "playing": playing, "looking": False, "lyrics": lyrics,
-    } | more  # fmt: skip
+        self.asked.append(video.id)
+        if self.busy:
+            raise find.Busy(find.BUSY)
+        return find.Place(self.web.url + self.picture, self.web.url + video.id, {})
 
 
 @pytest.fixture
-def show(web, monkeypatch):
+def show(web, folder, monkeypatch):
     told = []
     monkeypatch.setattr(main, "tell", lambda t, **m: told.append({"t": t, **m}))
+    monkeypatch.setattr(main, "REST", 0.05)
     youtube = FakeYouTube(web)
     s = main.Show(lambda _: youtube)
-    s.told, s.fake = told, youtube
-    s.said = lambda t: [m for m in told if m["t"] == t]
-    s.take({"t": "hello", "v": 4, "settings": {"shifts": {"Song 1-a": "?"}}, "components": ""})
+    s.fake = youtube
+    s.covers = lambda: [m for m in told if m["t"] == "cover" and "url" in m]
+    s.last = lambda: [m for m in told if m["t"] == "cover"][-1:]
+    s.song = {"id": ""}
+    s.play = lambda id="1", **more: s.take({
+        "t": "song", "id": id, "title": f"Song {id}", "artists": ["Rosa"], "ms": 80_000,
+        "playing": True, "file": str(folder / "song"), "large": True,
+    } | more)  # fmt: skip
+    s.take({"t": "hello", "v": 5, "settings": {"volume": 80}, "components": ""})
     yield s
-    if s.window:
-        s.window.close()
-        s.window.deleteLater()
+    with s._lock:
+        s.end()
 
 
-def test_a_closed_window_asks_for_nothing(show):
-    show.take(song())
-    assert show.fake.asked == [] and show.said("pause") == []
+def test_nothing_is_asked_while_the_large_cover_is_closed(show):
+    show.play(large=False)
+    time.sleep(0.2)
+    assert show.fake.asked == []
+    show.play()
+    until(show.covers)
+    [cover] = show.covers()
+    assert cover["song"] == "1" and abs(cover["shifts"][0][1] - 7400) <= 40
+    show.play(large=False)
+    show.play()  # back again
+    time.sleep(0.2)
+    assert show.fake.asked == ["Song 1", "intro"] and len(show.covers()) == 1
 
 
-def test_the_song_plays_until_its_video_starts(show):
-    show.take(song())
-    show.take({"t": "press", "id": "open"})
-    screen = show.window.screen_
-    assert show.fake.asked == ["Song 1"] or not show.said("pause")
-    until(lambda: screen.position() > 300)
-    assert show.said("pause") and show.state == "" and screen.playing
-    show.take(song(playing=False))
-    assert screen.playing
-    show._hushed = -math.inf  # a while later
-    show.take(song(playing=True))  # the person presses Play in TuneLink
-    assert not screen.playing
-    show.window.close()
-    assert not screen.is_here
+def test_skipped_songs_are_not_looked_up(show):
+    for id in "123":
+        show.play(id)
+    until(show.covers)
+    assert show.fake.asked == ["Song 3", "intro"] and show.covers()[0]["song"] == "3"
 
 
-def test_seeking_lyrics_and_the_next_song(show):
-    show.take(song())
-    show.open()
-    w, screen = show.window, show.window.screen_
-    until(lambda: screen.position() > 100)
-    screen.seek(21_000)
-    # It begins where a whole picture is.
-    until(lambda: screen._from == 20_000 and screen.position() > 20_200)
-    until(lambda: w.lyrics._now == 2)
-    w.lyrics.lines[0].pressed.emit(1000)  # the first line is sung only now
-    assert w.lyrics._now == 0
-    assert show.shift() == pytest.approx(19_300, abs=600)
-    assert show.said("save")[-1]["settings"]["shifts"]["Song 1-a"] == show.shift()
-    show.another()
-    assert show.video.id == "Song 1-b" and show.shift() == 0
-    until(lambda: screen.position() > 100)
-    screen.seek(SECONDS * 1000)
-    until(lambda: show.said("next"))
-    show.take(song("2"))
-    until(lambda: show.video and show.video.id == "Song 2-a" and screen.position() > 100)
-    show.settings["go_on"] = False
-    told = len(show.said("next"))
-    screen.seek(SECONDS * 1000)
-    until(lambda: screen.over)
-    assert len(show.said("next")) == told
-    show.toggle()
-    until(lambda: not screen.over and screen.position() > 100)
+def test_the_video_with_the_songs_own_recording_is_taken(show):
+    show.fake.sounds = ["other", "intro"]
+    show.play()
+    until(show.covers)
+    assert show.known["1"].at == 1 and "intro" in show.state
+    show.take({"t": "press", "id": "other"})  # the person wants the first one all the same
+    assert show.last() == [{"t": "cover"}]
+    until(lambda: len(show.covers()) == 2)
+    assert show.known["1"].at == 0 and show.covers()[1]["shifts"] == [[0, 0]]
 
 
-def test_no_video_and_one_that_is_refused(show):
-    show.fake.found = False
-    show.take(song(lyrics=None))
-    show.open()
+def test_the_cover_stays_without_a_video(show):
+    show.fake.sounds = []
+    show.play()
     until(lambda: "no music video" in show.state)
-    assert not show.said("pause")  # the song plays on
-    assert "No lyrics" in show.window.lyrics._shown[1]
-    show.fake.found = show.fake.broken = True
-    show.take(song("2"))
+    show.fake.sounds, show.fake.picture = ["intro"], "refused"
+    show.play("2")
     until(lambda: "hand out" in show.state)
-    assert not show.said("pause")
-    show.fake.broken = False
-    show.toggle()  # Play tries again
-    until(lambda: show.window.screen_.position() > 100)
-    show.fake.found, told = False, len(show.said("pause"))
-    show.take(song("3"))
-    until(lambda: "no music video" in show.state)
-    assert len(show.said("pause")) == told  # stopping the old video doesn't stop the new song
+    assert show.covers() == []
 
 
-def test_closing_does_not_wait_for_the_internet(web):
-    screen = main.Screen()
-    screen.play(find.Place([web + "video", web + "audio"], {}, SECONDS * 1000))
-    began = time.monotonic()
-    screen.clear()
-    assert time.monotonic() - began < 0.5
+def test_youtube_is_left_alone_once_it_wants_that(show):
+    show.fake.busy, show.fake.sounds = 1, ["other", "intro"]
+    show.play()
+    until(lambda: show.state == find.BUSY)
+    assert show.fake.asked == ["Song 1", "other"]
+    show.play("2")
+    until(lambda: show.state == find.BUSY)
+    assert show.fake.asked == ["Song 1", "other"] and show.covers() == []
+
+
+def test_the_player_gets_the_video_piece_by_piece(show, web, folder):
+    show.play()
+    until(show.covers)
+    url, whole = show.covers()[0]["url"], (folder / "picture").read_bytes()
+    pieces = lambda: {r for p, r in web.asked if p == "picture"}
+    web.asked.clear()
+    part = requests.get(url, headers={"Range": f"bytes={stream.PIECE - 5}-{stream.PIECE + 4}"})
+    assert part.status_code == 206 and part.content == whole[stream.PIECE - 5 : stream.PIECE + 5]
+    assert len(pieces()) == 1  # the first one was here already
+    assert requests.get(url).content == whole
+    assert requests.get(url + "x").status_code == 404
+    assert requests.get(url, headers={"Range": "bytes=99999999-"}).status_code == 416
+    show.play("2")
+    assert requests.get(url).status_code == 404

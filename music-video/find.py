@@ -25,6 +25,7 @@ SUFFIX = re.compile(
     r"\b(remaster\w*|version|edit|\w*mix|live|mono|stereo|bonus|single|from|acoustic|demo|original)\b",
     re.IGNORECASE,
 )
+BUSY = "YouTube wants fewer questions for now, so covers stay for an hour."
 MOST = 5  # videos of one song to choose from
 
 
@@ -37,15 +38,19 @@ class Video:
 
 @dataclass(frozen=True)
 class Place:
-    """Where the video is: one address, or two for picture and sound."""
+    """Where the video is: its picture, and its sound, which is only compared with the song's."""
 
-    urls: list[str]
+    picture: str
+    sound: str
     headers: dict[str, str]
-    ms: int
 
 
 class Trouble(Exception):
     """Something the person can be told."""
+
+
+class Busy(Trouble):
+    """YouTube wants to be left alone for a while."""
 
 
 def fold(text: str) -> str:
@@ -112,9 +117,9 @@ class Quiet:
 
 
 def formats(height: int) -> str:
-    """H.264 and AAC first, because every PC plays them easily."""
-    pick = f"[protocol=https][height<={height}]"
-    return f"bv{pick}[vcodec^=avc1]+ba[protocol=https][acodec^=mp4a]/bv{pick}+ba[protocol=https]/b{pick}"
+    """H.264 first, because every PC plays it easily. The smallest sound will do, nobody hears it."""
+    pick, sound = f"[protocol=https][height<={height}]", "wa[protocol=https]"
+    return f"bv{pick}[vcodec^=avc1]+{sound}/bv{pick}+{sound}/b{pick}"
 
 
 class YouTube:
@@ -150,16 +155,14 @@ class YouTube:
                 url = f"https://www.youtube.com/watch?v={video.id}"
                 info = ydl.extract_info(url, download=False)
         except Exception as e:
-            raise Trouble(why(str(e))) from e
+            text = why(str(e))
+            raise (Busy if text == BUSY else Trouble)(text) from e
         parts = info.get("requested_formats") or [info]
         # YouTube hands it out only once its adverts would be over.
         wait = max(p.get("available_at") or 0 for p in parts) - time.time()
         stopped.wait(min(max(wait, 0), 60))
-        return Place(
-            [p["url"] for p in parts],
-            dict(parts[0].get("http_headers") or {}),
-            round((info.get("duration") or 0) * 1000),
-        )
+        headers = dict(parts[0].get("http_headers") or {})
+        return Place(parts[0]["url"], parts[-1]["url"], headers)
 
 
 def js_runtime() -> list[str]:
@@ -174,7 +177,7 @@ def js_runtime() -> list[str]:
 def why(said: str) -> str:
     low = said.lower()
     if "rate-limited" in low or "not a bot" in low or "429" in low:
-        return "YouTube wants fewer questions for now. Please try again in an hour."
+        return BUSY
     if "sign in" in low or "age" in low.split() or "private" in low:
         return "YouTube shows this video only to people who are signed in."
     if "requested format" in low:
