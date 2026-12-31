@@ -49,7 +49,8 @@ def start_with_windows(on: bool) -> None:
 
 
 class Background(QObject):
-    """Keeps TuneLink going when its window is closed, if there are channels to watch."""
+    """Keeps TuneLink going when its window is closed, if there are channels to watch
+    or a plugin is on."""
 
     def __init__(self, window: MainWindow, app: Controller):
         super().__init__(window)
@@ -65,9 +66,11 @@ class Background(QObject):
         self._tray.activated.connect(self._activated)
         self._tray.messageClicked.connect(self._open_podcasts)
         app.podcasts.changed.connect(self.refresh)
+        app.plugins.changed.connect(self.refresh)
         app.podcasts.arrived.connect(self._arrived)
         app.podcasts.filled.connect(self._filled)
         self._was: bool | None = None
+        self._starts: bool | None = None
         self.refresh()
 
     @property
@@ -86,17 +89,22 @@ class Background(QObject):
         return bool(self._was) and QSystemTrayIcon.isSystemTrayAvailable()
 
     def refresh(self) -> None:
-        on = self.wanted and bool(self._app.podcasts.channels())
+        looks = self.wanted and bool(self._app.podcasts.channels())
+        on = looks or bool(self._app.plugins.hosts)
         if on != self._was:
             self._was = on
             self._tray.setVisible(on)
-            start_with_windows(on)
+        if looks != self._starts:
+            self._starts = looks
+            start_with_windows(looks)
 
     def explain(self) -> None:
         """Once, when the window is closed for the first time."""
-        if not self._app.store.setting("told_background"):
-            self._app.store.set_setting("told_background", True)
-            text = "It keeps looking for new episodes. To end it, right-click this icon."
+        told = "told_background" if self._starts else "told_background_plugins"
+        if not self._app.store.setting(told):
+            self._app.store.set_setting(told, True)
+            does = "looking for new episodes" if self._starts else "your plugins going"
+            text = f"It keeps {does}. To end it, right-click this icon."
             self._tray.showMessage("TuneLink is still running", text, self._window.windowIcon())
 
     def _activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:

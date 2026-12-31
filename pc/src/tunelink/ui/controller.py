@@ -21,6 +21,7 @@ from .art import DISK_BYTES, Art, track_picture
 from .downloads import Downloads
 from .incoming import Imports
 from .player import Origin, Player
+from .plugin_desk import PluginDesk
 from .podcast_desk import PodcastDesk
 from .tasks import Tasks
 
@@ -34,7 +35,7 @@ class Route:
     """A page and what it shows, like a web address."""
 
     # home, search, library, playlist, card, mine, songs-of, account, devices, settings, playing,
-    # podcasts or watch
+    # podcasts, plugins or watch
     page: str
     value: Any = None  # the query, playlist id, Card or Source; for playing "lyrics" or None
 
@@ -117,6 +118,7 @@ class Controller(QObject):
         self.player.changed.connect(self._note_recent)
         podcasts.songs_first = lambda: self.downloads.is_asking
         self.podcasts = PodcastDesk(podcasts, self)
+        self.plugins = PluginDesk(self, media.root.parent / "plugins")
         self.downloads.finished.connect(self._downloaded)
         self.downloads.failed.connect(self._download_failed)
         self.downloads.joined.connect(self.library_changed)

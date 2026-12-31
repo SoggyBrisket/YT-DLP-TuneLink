@@ -1,0 +1,216 @@
+"""Looks after the plugins: gets, installs, starts and stops them. None is on until the person
+switches it on."""
+
+from __future__ import annotations
+
+import logging
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import QObject, Signal
+
+from tunelink.plugins import featured, package
+from tunelink.plugins.featured import Featured, Offer
+from tunelink.plugins.host import Host
+from tunelink.plugins.package import BadPlugin, Manifest, Package
+from tunelink.releases import numbers
+
+if TYPE_CHECKING:
+    from .controller import Controller
+
+log = logging.getLogger(__name__)
+
+ON, NUMBER = "plugins_on", "plugins_list"  # names of settings
+MAX_SETTINGS = 50_000
+STEADY = 60.0  # seconds. One that ran so long before it broke is started again
+
+
+class PluginDesk(QObject):
+    changed = Signal()  # which are here, on or offered, or how a download goes
+    panel_changed = Signal(str)  # a plugin's id
+    updated = Signal(str, str, object)  # plugin, item, value
+    confirm = Signal(object)  # a Package that was downloaded: ask the person, then install() it
+
+    def __init__(self, app: Controller, root: Path):
+        super().__init__(app)
+        self._app, self._root = app, root
+        self.here: dict[str, Manifest] = package.installed(root)
+        self.hosts: dict[str, Host] = {}
+        self._started: dict[str, float] = {}
+        self._hears: set[str] = set()  # those that get the music's sound
+        self.featured: Featured | None = None
+        self.busy = ""  # the id of the plugin that is downloaded, or "list"
+        self.note = ""
+        app.player.sound.connect(self._give_sound)
+
+    # --- state ----------------------------------------------------------------------
+
+    def _on(self) -> list[str]:
+        value = self._app.store.setting(ON)
+        return [i for i in value if isinstance(i, str)] if isinstance(value, list) else []
+
+    def is_on(self, id: str) -> bool:
+        return id in self.hosts
+
+    def offers(self) -> list[Offer]:
+        return list(self.featured.offers) if self.featured else []
+
+    def update_for(self, id: str) -> Offer | None:
+        """A newer version of one that is here."""
+        have = self.here.get(id)
+        for o in self.offers():
+            if have and o.id == id and numbers(o.version) > numbers(have.version):
+                return o
+        return None
+
+    @property
+    def badges(self) -> list[str]:
+        return [h.badge for h in self.hosts.values() if h.badge]
+
+    # --- the list -------------------------------------------------------------------
+
+    def start(self) -> None:
+        """Those that were on, when TuneLink opens."""
+        for id in self._on():
+            if id in self.here:
+                self._run(id)
+        if self.here:
+            self.look()  # one of them may have turned out to be bad
+
+    def look(self) -> None:
+        if self.busy:
+            return
+        self.busy = "list"
+        self.changed.emit()
+
+        def done(found: Featured) -> None:
+            self.busy = ""
+            if found.number >= (self._app.store.setting(NUMBER) or 0):
+                self._app.store.set_setting(NUMBER, found.number)
+                self.featured, self.note = found, ""
+                self._stop_blocked()
+            self.changed.emit()
+
+        self._app.tasks.run(lambda _: featured.get_list(), done, self._failed)
+
+    def _failed(self, e: Exception) -> None:
+        self.busy = ""
+        known = isinstance(e, BadPlugin)
+        self.note = str(e) if known else "Couldn't reach GitHub. Please try again later."
+        self.changed.emit()
+
+    def _stop_blocked(self) -> None:
+        for id, m in self.here.items():
+            if (id, m.version) in self.featured.blocked and id in self._on():
+                self.switch(id, False)
+                self._app.say(f"{m.name} was switched off, because something is wrong with it")
+
+    def is_blocked(self, id: str) -> bool:
+        m = self.here.get(id)
+        return bool(self.featured and m and (id, m.version) in self.featured.blocked)
+
+    # --- getting one ----------------------------------------------------------------
+
+    def get(self, offer: Offer) -> None:
+        """Download and check it. Then the person is asked, and only then it is installed."""
+        if self.busy:
+            return
+        self.busy, self.note = offer.id, ""
+        self.changed.emit()
+
+        def done(found: Package) -> None:
+            self.busy = ""
+            self.changed.emit()
+            self.confirm.emit(found)
+
+        self._app.tasks.run(lambda _: featured.get_plugin(offer), done, self._failed)
+
+    def install(self, found: Package) -> None:
+        id = found.manifest.id
+        was_on = self.is_on(id)
+        self._stop(id)
+        try:
+            package.install(found, self._root)
+        except (OSError, BadPlugin) as e:
+            log.warning("could not install the plugin %s: %r", id, e)
+            self.note = "The plugin couldn't be installed. Please try again."
+        self.here = package.installed(self._root)
+        if was_on and id in self.here:
+            self._run(id)
+        self.changed.emit()
+
+    def remove(self, id: str) -> None:
+        self.switch(id, False)
+        try:
+            package.remove(id, self._root)
+        except OSError:
+            log.warning("could not remove the plugin %s", id, exc_info=True)
+            self.note = "The plugin couldn't be removed completely. Please try again."
+        else:
+            self._app.store.set_setting(f"plugin:{id}", None)
+        self.here = package.installed(self._root)
+        self.changed.emit()
+
+    # --- running --------------------------------------------------------------------
+
+    def switch(self, id: str, on: bool) -> None:
+        was = self.is_on(id)
+        others = [i for i in self._on() if i != id]
+        self._app.store.set_setting(ON, [*others, id] if on else others)
+        if on and not was and id in self.here:
+            self._run(id)
+        elif not on and was:
+            self._stop(id)
+            if text := self.here[id].after_off:
+                self._app.say(text)
+        self.changed.emit()
+
+    def _run(self, id: str) -> None:
+        settings = self._app.store.setting(f"plugin:{id}")
+        host = Host(
+            self.here[id], self._root / id, settings if isinstance(settings, dict) else {}, self
+        )
+        self.hosts[id] = host
+        self._started[id] = time.monotonic()
+        host.changed.connect(lambda: self.panel_changed.emit(id))
+        host.updated.connect(lambda item, value: self.updated.emit(id, item, value))
+        host.said.connect(self._app.say)
+        host.saved.connect(lambda settings: self._save(id, settings))
+        host.sound_wanted.connect(lambda on: self._let_hear(id, on))
+        host.ended.connect(lambda broke: self._ended(id, host, broke))
+
+    def _save(self, id: str, settings: dict[str, Any]) -> None:
+        if len(repr(settings)) <= MAX_SETTINGS:
+            self._app.store.set_setting(f"plugin:{id}", settings)
+
+    def _let_hear(self, id: str, on: bool) -> None:
+        self._hears.add(id) if on else self._hears.discard(id)
+        self._app.player.share_sound(bool(self._hears))
+
+    def _give_sound(self, pcm: bytes) -> None:
+        for id in self._hears & self.hosts.keys():
+            self.hosts[id].sound(pcm)
+
+    def _stop(self, id: str) -> None:
+        if host := self.hosts.get(id):
+            host.stop()
+
+    def _ended(self, id: str, host: Host, broke: bool) -> None:
+        if self.hosts.get(id) is not host:
+            return
+        del self.hosts[id]
+        host.deleteLater()
+        self._let_hear(id, False)
+        if broke and time.monotonic() - self._started[id] > STEADY:
+            self._run(id)
+        elif broke:
+            self._app.store.set_setting(ON, [i for i in self._on() if i != id])
+            self._app.say(f"{self.here[id].name} stopped by itself, so it was switched off")
+        self.panel_changed.emit(id)
+        self.changed.emit()
+
+    def stop(self) -> None:
+        """TuneLink closes. They are on again next time."""
+        for id in list(self.hosts):
+            self._stop(id)

@@ -1,0 +1,188 @@
+"""Runs one plugin in a process of its own, and talks to it.
+
+TuneLink writes to the plugin's standard input. Each message is a letter, the length of what follows
+(4 bytes, little-endian), and that many bytes: `J` for JSON, or `S` for sound, which is 48 kHz mono
+in 16 bits. The plugin answers on its standard output with one JSON object on a line. When its input
+ends, a plugin has to end too.
+
+To the plugin, by `t`:
+    hello   v (this version of the messages), settings (what it saved last, or {})
+    set     id, value: the person changed something on its panel
+    press   id: the person pressed a button there
+From the plugin:
+    panel   items: what to show on its card, see ITEMS
+    update  id, value: a new value for one of them
+    save    settings: an object to be given back at the next start
+    sound   on: whether it wants the music's sound. Only with the permission `sound`
+    badge   text: shown in the player bar, or nothing if empty
+    say     text: a short message
+Anything else is passed over, so that both sides can learn new words.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import struct
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+
+from tunelink.media.updater import python
+
+from .package import API, PROGRAM, Manifest, is_link
+
+log = logging.getLogger(__name__)
+
+MAX_LINE = 100_000
+MAX_WAITING = 200_000  # bytes of sound that the plugin hasn't taken; two seconds
+MAX_MESSAGES = 100  # in a second
+END_MS = 1500
+# The fields of each kind of item besides id, with the type each must have.
+ITEMS: dict[str, dict[str, type]] = {
+    "text": {"text": str},
+    "warning": {"text": str},
+    "switch": {"text": str, "value": bool},
+    "slider": {"text": str, "value": int},  # 0 to 100
+    "choice": {"text": str, "value": str, "options": list},
+    "button": {"text": str},
+    "link": {"text": str, "url": str},
+    "meter": {"text": str, "value": int},  # 0 to 100
+}
+
+
+def checked_items(value: object) -> list[dict[str, Any]]:
+    """What can be shown of a panel."""
+    items = []
+    for n, item in enumerate(value[:40] if isinstance(value, list) else []):
+        if not isinstance(item, dict) or not isinstance(kind := item.get("kind"), str):
+            continue
+        fields = ITEMS.get(kind)
+        if fields is None or any(type(item.get(k)) is not t for k, t in fields.items()):
+            continue
+        if kind == "link" and not is_link(item["url"]):
+            continue
+        made = {k: item[k][:1000] if fields[k] is str else item[k] for k in fields}
+        if kind == "choice":
+            made["options"] = [
+                (o[0][:300], o[1][:200])
+                for o in item["options"][:100]
+                if isinstance(o, list) and len(o) == 2 and all(isinstance(x, str) for x in o)
+            ]
+        given = item.get("id")
+        id = given[:60] if isinstance(given, str) else f"#{n}"
+        items.append({"id": id, "kind": kind, "enabled": item.get("enabled") is not False, **made})
+    return items
+
+
+class Host(QObject):
+    changed = Signal()  # its panel or its badge
+    updated = Signal(str, object)  # one item's new value
+    said = Signal(str)
+    saved = Signal(object)
+    sound_wanted = Signal(bool)
+    ended = Signal(bool)  # whether it ended by itself, which it shouldn't
+
+    def __init__(self, manifest: Manifest, folder: Path, settings: dict, parent: QObject):
+        super().__init__(parent)
+        self.manifest, self.folder = manifest, folder
+        self.items: list[dict[str, Any]] = []
+        self.badge = ""
+        self._stopping = False
+        self._line = b""
+        self._process = QProcess(self)
+        self._process.setWorkingDirectory(str(folder))
+        self._process.readyReadStandardOutput.connect(self._read)
+        self._process.readyReadStandardError.connect(self._read_errors)
+        self._process.finished.connect(lambda *_: self._over())
+        self._process.errorOccurred.connect(self._failed)
+        # -I also keeps Python from loading anything that lies beside main.py.
+        self._process.start(python(), ["-I", "-u", str(folder / PROGRAM)])
+        self.send("hello", v=API, settings=settings)
+        self._second = QTimer(self, interval=1000)
+        self._second.timeout.connect(self._new_second)
+        self._second.start()
+        self._messages = 0
+
+    # --- to the plugin --------------------------------------------------------------
+
+    def send(self, t: str, **fields: Any) -> None:
+        raw = json.dumps({"t": t, **fields}).encode()
+        self._write(b"J", raw)
+
+    def sound(self, pcm: bytes) -> None:
+        if self._process.bytesToWrite() < MAX_WAITING:  # else it hangs: let this part go
+            self._write(b"S", pcm)
+
+    def _write(self, kind: bytes, raw: bytes) -> None:
+        if self._process.state() != QProcess.ProcessState.NotRunning and not self._stopping:
+            self._process.write(kind + struct.pack("<I", len(raw)) + raw)
+
+    # --- from the plugin ------------------------------------------------------------
+
+    def _new_second(self) -> None:
+        self._messages = 0
+
+    def _read_errors(self) -> None:
+        text = self._process.readAllStandardError().data()[-4000:].decode("utf-8", "replace")
+        log.info("plugin %s: %s", self.manifest.id, text.strip())
+
+    def _read(self) -> None:
+        *lines, self._line = (self._line + self._process.readAllStandardOutput().data()).split(
+            b"\n"
+        )
+        if len(self._line) > MAX_LINE:
+            self._line = b""
+        for line in lines:
+            self._messages += 1
+            if self._messages > MAX_MESSAGES or len(line) > MAX_LINE or self._stopping:
+                continue
+            try:
+                message = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(message, dict):
+                self._take(message)
+
+    def _take(self, m: dict[str, Any]) -> None:
+        t, text = m.get("t"), m.get("text")
+        if t == "panel":
+            self.items = checked_items(m.get("items"))
+            self.changed.emit()
+        elif t == "update" and type(m.get("value")) in (int, bool, str):
+            for item in self.items:
+                if item["id"] == m.get("id") and type(item.get("value")) is type(m["value"]):
+                    item["value"] = m["value"]
+                    self.updated.emit(item["id"], m["value"])
+        elif t == "save" and isinstance(m.get("settings"), dict):
+            self.saved.emit(m["settings"])
+        elif t == "sound" and "sound" in self.manifest.permissions:
+            self.sound_wanted.emit(m.get("on") is True)
+        elif t == "badge" and isinstance(text, str):
+            self.badge = " ".join(text.split())[:60]
+            self.changed.emit()
+        elif t == "say" and isinstance(text, str):
+            self.said.emit(" ".join(text.split())[:200])
+
+    # --- the end --------------------------------------------------------------------
+
+    def _failed(self, error: QProcess.ProcessError) -> None:
+        if error is QProcess.ProcessError.FailedToStart:
+            self._over()
+
+    def _over(self) -> None:
+        self._second.stop()
+        self.items, self.badge = [], ""
+        self.ended.emit(not self._stopping)
+
+    def stop(self) -> None:
+        """Returns once it is gone, and doesn't wait long for that."""
+        if self._stopping:
+            return
+        self._stopping = True
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            self._process.closeWriteChannel()
+            if not self._process.waitForFinished(END_MS):
+                self._process.kill()
+                self._process.waitForFinished(END_MS)

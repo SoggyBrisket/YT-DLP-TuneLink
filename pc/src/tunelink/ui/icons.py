@@ -33,6 +33,7 @@ _SHAPES = {
     "later": "M19 4.5v5h-5M18.6 9.3a7.8 7.8 0 1 0 1 5.2",
     "expand": "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     "shrink": "M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5",
+    "plugin": "M9 3.5v5M15 3.5v5M6 8.5h12v4a6 6 0 0 1-12 0zM12 18.5v2.5",
     "plus": "M12 5v14M5 12h14",
     "check": "M5 12.5l4.5 4.5L19 7.5",
     "download": "M12 4v11M7.5 11l4.5 4.5L16.5 11M5 20h14",

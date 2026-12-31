@@ -47,9 +47,31 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             theme.py, icons.py, art.py  the look     devices_stream.py  plays from a device
             podcasts.py, watch.py, podcast_desk.py  episodes    background.py  without the window
             playerbar.py  the player at the bottom   waiting.py  the line about the song that comes
+            plugins.py, plugin_desk.py  the Plugins page, and what is on
+    plugins/ package.py  reads and unpacks one     featured.py  the signed list on GitHub
+            host.py  runs one as a program of its own
 
 `link/stream.py` defines `ByteStream`: read exactly n bytes, write, set a timeout, close.
 Everything above it is finished and does not know what carries the bytes.
+
+## Plugins
+
+Only on the PC. TuneLink comes with none, and none is on until the person switches it on.
+
+- **Featured plugins** are on the repository's `plugins` branch, with their source, their tests and `featured.json`.
+  That list has each version's SHA-256 and is signed with a key of its own, which isn't on GitHub. TuneLink refuses
+  a list with a wrong signature or a lower number than the last one. The list can also switch off a bad version.
+- **Checking runs nothing.** `package.py` reads the zip in memory as plain bytes: no import, no pickle, no other
+  program. One file with an unsafe name or type refuses the whole plugin. What counts as code is judged by the files
+  in it, not by what the plugin says. Only a lone `recipe.json` is "just rules", and this version refuses those.
+- **Before installing**, the person sees that it runs code, what it asks for and what it needs first.
+- **Running.** Each one is a program of its own, in TuneLink's Python with `-I`. It isn't locked in: it can do what the
+  person can. A plugin describes its panel as data and TuneLink draws it. The messages are in `host.py`. If a plugin
+  breaks or hangs, the music goes on.
+- **Its settings** are in the library's local settings and don't sync.
+
+`music-mic` mixes the microphone with TuneLink's sound (`Player.share_sound`) into VB-CABLE, a driver that the person
+installs from VB-Audio. Tested on Linux with simulated devices, **not yet on Windows with the real driver or in a game**.
 
 ## Podcasts
 

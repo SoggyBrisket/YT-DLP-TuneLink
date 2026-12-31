@@ -51,6 +51,7 @@ from .devices import DevicesPage
 from .icons import IconButton, draw
 from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
+from .plugins import BadgeBar, PluginsPage
 from .podcasts import PodcastsPage
 from .remote import RemoteDesk
 from .settings import SettingsPage
@@ -68,7 +69,7 @@ WASH_HEIGHT = 380
 TOAST_MS, TOAST_ACTION_MS = 5000, 12_000
 ICON = Path(__file__).with_name("tunelink.ico")  # also on the shortcuts
 _FIXED = {
-    "home", "devices", "settings", "playing", "account", "library", "podcasts", "watch",
+    "home", "devices", "settings", "playing", "account", "library", "podcasts", "plugins", "watch",
 }  # fmt: skip
 
 
@@ -186,6 +187,7 @@ class MainWindow(QMainWindow):
         self.open(Route("home"))
         self.search_box.setFocus()
         manager.start()
+        self.app.plugins.start()
 
     # --- layout ---------------------------------------------------------------------
 
@@ -268,6 +270,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addLayout(upper, 1)
+        layout.addWidget(BadgeBar(self.app.plugins))
         layout.addWidget(WaitingBar(self.app))
         layout.addWidget(self.player_bar)
         self.setCentralWidget(whole)
@@ -377,6 +380,7 @@ class MainWindow(QMainWindow):
             "settings": lambda: SettingsPage(app, self.updates),
             "playing": lambda: PlayingPage(app),
             "podcasts": lambda: PodcastsPage(app),
+            "plugins": lambda: PluginsPage(app),
             "watch": lambda: WatchPage(app),
         }[route.page]()
 
@@ -425,6 +429,7 @@ class MainWindow(QMainWindow):
             ("YouTube", "video", Route("account", Source.YOUTUBE)),
             ("This app", "", None),
             ("Devices", "devices", Route("devices")),
+            ("Plugins", "plugin", Route("plugins")),
             ("Settings", "settings", Route("settings")),
             ("Playlists", "", None),
             *((p.name, "playlist", Route("playlist", p.id)) for p in lists),
@@ -583,6 +588,7 @@ class MainWindow(QMainWindow):
         self.background.stop()
         if watch := self._pages.get("watch:"):
             watch.stop()
+        app.plugins.stop()
         app.podcasts.stop()
         self.updates.stop()
         app.player.stop()

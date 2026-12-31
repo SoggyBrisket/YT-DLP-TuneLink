@@ -17,7 +17,13 @@ from enum import Enum
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import (
+    QAudioBuffer,
+    QAudioBufferOutput,
+    QAudioFormat,
+    QAudioOutput,
+    QMediaPlayer,
+)
 
 from tunelink.core import score
 from tunelink.core.model import Track
@@ -87,6 +93,7 @@ class Player(QObject):
     queue_changed = Signal()
     moved = Signal(int, int)  # position and length in ms
     said = Signal(str)
+    sound = Signal(bytes)  # what plays, while share_sound is on: 48 kHz mono in 16 bits
     wanted = Signal(object)  # a Track to fetch; call arrived() or gone() afterwards
 
     def __init__(
@@ -129,6 +136,7 @@ class Player(QObject):
 
         self.queue_changed.connect(self._look_again)
         self._audio = QAudioOutput(self)
+        self._shared: QAudioBufferOutput | None = None
         self._media_player = QMediaPlayer(self)
         self._media_player.setAudioOutput(self._audio)
         self._media_player.playbackStateChanged.connect(lambda _: self.changed.emit())
@@ -590,6 +598,27 @@ class Player(QObject):
 
     def set_volume(self, volume: float) -> None:
         self._audio.setVolume(min(1.0, max(0.0, volume)))
+
+    def share_sound(self, on: bool) -> None:
+        """Also hand out the sound of the music. The volume here doesn't change it."""
+        if on == (self._shared is not None):
+            return
+        if not on:
+            self._media_player.setAudioBufferOutput(None)
+            self._shared.deleteLater()
+            self._shared = None
+            return
+        form = QAudioFormat()
+        form.setSampleRate(48_000)
+        form.setChannelCount(1)
+        form.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        self._shared = QAudioBufferOutput(form, self)
+        self._shared.audioBufferReceived.connect(self._share)
+        self._media_player.setAudioBufferOutput(self._shared)
+
+    def _share(self, buffer: QAudioBuffer) -> None:
+        if buffer.isValid():
+            self.sound.emit(bytes(buffer.constData()))
 
     def stop(self) -> None:
         self._end_stream()
