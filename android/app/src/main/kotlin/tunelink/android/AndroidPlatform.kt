@@ -11,9 +11,7 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -52,6 +50,7 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import tunelink.media.Chosen
 import tunelink.phone.ChosenFiles
 import tunelink.phone.ChosenFolder
@@ -203,50 +202,29 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
 
     @Composable
     override fun SignInPage(onSignIn: (String) -> Unit, modifier: Modifier) {
-        val cookies = remember { CookieManager.getInstance() }
         val view = remember { WebView(activity) }
+        val isSignedIn = remember { AtomicBoolean() }
         LaunchedEffect(Unit) {
             view.setBackgroundColor(Color.WHITE)
-            view.settings.javaScriptEnabled = true
-            view.settings.domStorageEnabled = true
-            view.settings.allowFileAccess = false
-            view.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                    !(request.url.scheme == "https" && isGoogle(request.url.host.orEmpty()))
-
-                override fun onPageFinished(view: WebView, url: String) {
-                    val uri = Uri.parse(url)
-                    if (uri.host != "music.youtube.com") return
-                    val found = cookies.getCookie("https://music.youtube.com") ?: return
-                    if ("__Secure-3PAPISID=" in found) onSignIn(found)
-                }
+            SignInBrowser.prepare(view) { found ->
+                isSignedIn.set(true)
+                onSignIn(found)
             }
             // Start clean, so that an earlier half-finished try isn't in the way.
-            cookies.removeAllCookies { view.loadUrl(SIGN_IN) }
+            CookieManager.getInstance().removeAllCookies { view.loadUrl(SignInBrowser.SIGN_IN) }
         }
         DisposableEffect(Unit) {
             onDispose {
-                // Forgotten here without signing out: only the encrypted copy stays, and nothing else renews it.
                 view.stopLoading()
                 view.destroy()
-                cookies.removeAllCookies(null)
-                cookies.flush()
-                android.webkit.WebStorage.getInstance().deleteAllData()
+                // Once signed in, it stays in the app's own storage: only a browser can renew it.
+                if (isSignedIn.get()) CookieManager.getInstance().flush() else SignInBrowser.clear()
             }
         }
         AndroidView({ view }, modifier)
     }
 
-    /** The sign-in never leaves these sites. Google also sends people to its own country addresses. */
-    private fun isGoogle(host: String) =
-        SITES.any { host == it || host.endsWith(".$it") } || Regex("accounts\\.google\\.[a-z.]{2,6}").matches(host)
-
     private companion object {
-        const val SIGN_IN = "https://accounts.google.com/ServiceLogin?service=youtube&continue=" +
-            "https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26next%3D" +
-            "https%253A%252F%252Fmusic.youtube.com%252F"
-        val SITES = listOf("google.com", "youtube.com")
-
         /** Where the picker starts: Android doesn't let anyone choose the whole storage or Download. */
         val MUSIC_FOLDER: Uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Music")
     }

@@ -15,7 +15,7 @@ Google sometimes asks for a recovery phone or email after signing in. If that pa
 **Skip to YouTube Music** at the top of the window. The button appears only once Google counts you as signed in,
 and leaves that page as it is. If Google really needs something first, it shows its page again.
 
-This signs in only TuneLink. The window is private: the account isn't added to Windows or to a browser, and the
+This signs in only TuneLink. The window has a browser of its own: the account isn't added to Windows or to a browser, and the
 Windows account isn't used to sign in. Google may email you about a new sign-in on Windows, which is this one.
 
 Both can be cancelled at any time. The window closes after 15 minutes, and YouTube's answer is awaited for 45
@@ -41,9 +41,9 @@ seconds.
 - The safest way to gather music is from public playlists: search for one, or paste its link into the search, and
   press **Download all** (on the phone, in its menu). TuneLink reads it without the account, and uses the account only for the
   songs that YouTube wants a sign-in for. A playlist of your own works like this too once it is public or unlisted.
-- YouTube can end the sign-in at any time. TuneLink then says so, and you sign in again. How long
-  the window's sign-in lasts isn't known yet: YouTube renews part of it in a browser every few minutes, and
-  TuneLink doesn't. If it keeps ending, use Firefox.
+- YouTube ends a copied sign-in after a while, because it renews parts of it in a browser all the time. So
+  TuneLink keeps the window's browser, and lets it renew the sign-in when YouTube says it has ended (see below).
+  Google can still ask for the person at any time. TuneLink then says so, and you sign in again.
 - **Sign out** removes the sign-in from this PC. To make it useless everywhere, also remove that session at
   myaccount.google.com, under Security, Your devices.
 
@@ -78,7 +78,9 @@ seconds.
 - **Use my account for songs that need a sign-in** in Settings switches it off for songs. It is on at first.
 - YouTube asks for a sign-in for songs with an age limit, for some private ones, and sometimes for every song,
   when it isn't sure that a person is asking ("confirm you're not a bot").
-- Once the window's sign-in has ended, it is only tried again if you press Refresh.
+- When YouTube says that the sign-in has ended, the window's browser opens YouTube Music once, unseen, and hands
+  over the renewed sign-in. It never does that by itself or at start. If Google asks for the person, TuneLink says
+  that the sign-in has ended, and it is only tried again if you press Refresh.
 - Opening a page takes a few requests, because long lists arrive in parts.
 
 ## What each page gets
@@ -101,7 +103,8 @@ download: that isn't tested.
 - The last pages are kept in `account-pages.bin`, encrypted the same way: your two pages and the last 30
   playlists and mixes you opened. They never sync. Signing out deletes them, and so does a new sign-in.
 - The sign-in window is a separate program (`ui/signin_window.py`), so nothing in it can freeze or crash TuneLink.
-  Its browser runs in private mode with an empty folder, which is deleted afterwards. It hands the cookies over
+  Its browser is WebView2 with its files in `account-browser` beside the library, for TuneLink alone. WebView2
+  encrypts its cookies for this Windows user. Autofill is off. Signing out deletes the folder. It hands the cookies over
   through stdout, never through a file or a command line. It only opens Google's and YouTube's own addresses, and
   shows which one it is on. It closes without signing out, because that would end TuneLink's sign-in too.
 - `media/account.py` refuses any request with the sign-in that isn't on a short list of reading ones.
@@ -140,8 +143,10 @@ in one helper process. It loads on Python 3.12 on Linux with only ytmusicapi, re
 
 **Signing in, recommended:** open the YouTube Music sign-in in a WebView on the phone, take
 `CookieManager.getCookie("https://music.youtube.com")` when it contains `__Secure-3PAPISID`, and pass that text
-to `account.sign_in(...)`, which accepts bare cookies. Then clear the WebView's cookies without signing out, so
-nothing else renews the same sign-in. Google may refuse to sign in inside a WebView, so try this before
+to `account.sign_in(...)`, which accepts bare cookies. The WebView's cookies stay in the app's own storage, where other apps can't read
+them, and are never backed up. When a question is answered with "expired", a WebView opens YouTube Music once,
+unseen (`SignInBrowser.kt`), `account.renew(...)` takes its cookies, and the question is asked again. After a
+failure it waits 10 minutes, unless the person presses Refresh. Signing out clears the WebView. Google may refuse to sign in inside a WebView, so try this before
 building on it. If it is refused, the phone works without an account.
 
 **Not recommended: taking the sign-in from the PC.** The link is encrypted, so the transfer itself would be

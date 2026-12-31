@@ -1,5 +1,7 @@
 package tunelink.media
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.Base64
 import tunelink.core.Lyrics
@@ -116,14 +118,56 @@ interface YouTube {
     suspend fun savedHome(source: Source): Dated<List<Shelf>>?
 }
 
-class HelperYouTube(private val helper: Helper) : YouTube {
+/** The browser that the person signed in with. Only a browser can renew a sign-in. */
+interface KeptBrowser {
+    /** Opens YouTube Music unseen, and returns its cookies, or null if the person has to sign in again. */
+    suspend fun renew(): String?
+    suspend fun forget()
+}
+
+class HelperYouTube(
+    private val helper: Helper, private val browser: KeptBrowser? = null,
+    private val now: () -> Long = System::nanoTime,
+) : YouTube {
+    private val renewing = Mutex()
+    private var renewedAt: Long? = null
+    private var failedAt: Long? = null
+
+    /** YouTube ends a copied sign-in after a while. Then the browser renews it once, and the question is asked again. */
+    private suspend fun <T> signedIn(refresh: Boolean = false, ask: suspend () -> T): T {
+        val started = now()
+        try {
+            return ask()
+        } catch (e: SignInExpired) {
+            if (browser == null) throw e
+            renewing.withLock {
+                if (renewedAt?.let { it - started > 0 } == true) return@withLock // for another question meanwhile
+                if (!refresh && failedAt?.let { now() - it < REST_NANOS } == true) throw e
+                val cookies = browser.renew()
+                if (cookies == null) {
+                    failedAt = now()
+                    throw e
+                }
+                helper.ask("renew", "cookies" to cookies)
+                renewedAt = now()
+                failedAt = null
+            }
+        }
+        try {
+            return ask()
+        } catch (e: SignInExpired) {
+            failedAt = now()
+            throw e
+        }
+    }
+
     override suspend fun search(query: String, source: Source) =
         helper.ask("search", "query" to query, "source" to source.name).list(::trackOf)
 
     override suspend fun shelves(query: String) = helper.ask("shelves", "query" to query).list(::shelf)
 
     override suspend fun open(card: Card, own: Boolean, refresh: Boolean) =
-        dated(helper.ask("open", "card" to fields(card), "own" to own, "refresh" to refresh), ::page)!!
+        dated(signedIn(refresh) { helper.ask("open", "card" to fields(card), "own" to own, "refresh" to refresh) }, ::page)!!
 
     override suspend fun savedPage(card: Card, own: Boolean) =
         dated(helper.ask("saved_page", "card" to fields(card), "own" to own), ::page)
@@ -137,7 +181,7 @@ class HelperYouTube(private val helper: Helper) : YouTube {
     }
 
     override suspend fun home(source: Source, refresh: Boolean) =
-        dated(helper.ask("home", "source" to source.name, "refresh" to refresh)) { it.list(::shelf) }!!
+        dated(signedIn(refresh) { helper.ask("home", "source" to source.name, "refresh" to refresh) }) { it.list(::shelf) }!!
 
     override suspend fun savedHome(source: Source) =
         dated(helper.ask("saved_home", "source" to source.name)) { it.list(::shelf) }
@@ -168,13 +212,14 @@ class HelperYouTube(private val helper: Helper) : YouTube {
             "track" to fieldsOf(track), "folder" to folder.path, "lrclib" to lrclib, "account" to account,
             "have" to have?.path,
         )
-        val r = helper.ask("download", *args, settle = true, onProgress = onProgress).asObject()!!
+        val r = signedIn { helper.ask("download", *args, settle = true, onProgress = onProgress) }.asObject()!!
         return Downloaded(File(r["path"] as String), r["mime"] as String, r["extras"].asObject()?.let(::found))
     }
 
     override suspend fun fetchToPlay(track: Track, folder: File, account: Int, arrival: PlayedSongs.Arrival): File {
         val args = arrayOf("track" to fieldsOf(track), "folder" to folder.path, "account" to account)
-        return File(helper.ask("play", *args, settle = true, onWait = arrival::held, onProgress = arrival).asObject()!!["path"] as String)
+        val r = signedIn { helper.ask("play", *args, settle = true, onWait = arrival::held, onProgress = arrival) }
+        return File(r.asObject()!!["path"] as String)
     }
 
     override suspend fun extras(track: Track, need: Set<String>, lrclib: Boolean): Found =
@@ -188,8 +233,22 @@ class HelperYouTube(private val helper: Helper) : YouTube {
     )
 
     override suspend fun account() = accountInfo(helper.ask("account"))
-    override suspend fun signIn(cookies: String) = accountInfo(helper.ask("sign_in", "cookies" to cookies))
-    override suspend fun signOut() = accountInfo(helper.ask("sign_out"))
+
+    override suspend fun signIn(cookies: String): AccountInfo {
+        val account = try {
+            accountInfo(helper.ask("sign_in", "cookies" to cookies))
+        } catch (e: MediaFailed) {
+            browser?.forget()
+            throw e
+        }
+        failedAt = null
+        return account
+    }
+
+    override suspend fun signOut(): AccountInfo {
+        browser?.forget()
+        return accountInfo(helper.ask("sign_out"))
+    }
 
     private fun <T> Any?.list(read: (Map<String, Any?>) -> T) = (this as List<*>).map { read(it.asObject()!!) }
 
@@ -205,6 +264,10 @@ class HelperYouTube(private val helper: Helper) : YouTube {
 
     private fun shelf(s: Map<String, Any?>) =
         Shelf(s["title"] as String, s["cards"].list(::card), s["tracks"].list(::trackOf))
+
+    private companion object {
+        const val REST_NANOS = 600_000_000_000 // 10 minutes
+    }
 }
 
 /** A song as the helper knows it. */

@@ -93,7 +93,7 @@ class TuneLinkApplication : Application() {
                 connector = LinkConnector(identity, store, audio, Build.MODEL),
                 dialer = dialer,
                 settings = settings,
-                youtube = HelperYouTube(runtime.helper),
+                youtube = HelperYouTube(runtime.helper, SignInBrowser(this@TuneLinkApplication)),
                 songFiles = HelperSongFiles(runtime.helper),
                 shrink = ::shrinkCover,
                 isActive = combine(isOnScreen, player.state) { seen, p -> seen || p.isPlaying }

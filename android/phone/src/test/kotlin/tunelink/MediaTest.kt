@@ -30,6 +30,7 @@ import tunelink.media.Downloads
 import tunelink.media.Extras
 import tunelink.media.Helper
 import tunelink.media.HelperYouTube
+import tunelink.media.KeptBrowser
 import tunelink.media.Kind
 import tunelink.media.MediaFailed
 import tunelink.media.Refused
@@ -111,6 +112,29 @@ class MediaTest {
         assertTrue(kept.isEmpty())
         val problem = assertThrows<MediaFailed> { runBlocking { youtube.signIn("nothing useful") } }
         assertTrue("copied YouTube request" in problem.message!!, problem.message)
+    }
+
+    @Test fun `the browser renews an ended sign-in once`(): Unit = runBlocking {
+        val answers = ArrayDeque(listOf("SID=a; __Secure-3PAPISID=new", null))
+        var asked = 0
+        var forgotten = 0
+        val browser = object : KeptBrowser {
+            override suspend fun renew(): String? = answers.removeFirst().also { asked++ }
+            override suspend fun forget() { forgotten++ }
+        }
+        val web = HelperYouTube(helper, browser)
+        web.signIn("SID=a; __Secure-3PAPISID=b")
+        suspend fun mix() = web.home(Source.YOUTUBE_MUSIC, refresh = true).content.first().cards.first().title
+        repeat(2) { mix() } // the made-up account answers twice for each sign-in
+        assertEquals(0, asked)
+        assertEquals("Mix 1", mix())
+        assertEquals(1 to AccountInfo.State.SIGNED_IN, asked to web.account().state)
+        mix()
+        assertThrows<SignInExpired> { runBlocking { mix() } }
+        assertThrows<SignInExpired> { runBlocking { web.home(Source.YOUTUBE) } } // rests now
+        assertEquals(2, asked)
+        web.signOut()
+        assertEquals(1, forgotten)
     }
 
     @Test fun `finds what a song lacks`() = runBlocking {

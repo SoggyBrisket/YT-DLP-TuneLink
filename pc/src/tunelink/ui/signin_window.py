@@ -1,10 +1,12 @@
 """The window in which the person signs in to Google, as a program of its own.
 
-    python -m tunelink.ui.signin_window FOLDER      started by media/account.py
+    python -m tunelink.ui.signin_window [--renew] FOLDER      started by media/account.py
 
-It shows Google's own page in a private WebView2 browser. TuneLink never sees the password: once
-YouTube Music opens signed in, only its cookies are handed over. It doesn't pretend to be another
-browser. Google may refuse to sign in here, and then the window says so.
+It shows Google's own page in a WebView2 browser that only TuneLink uses. FOLDER keeps its files.
+With --renew nothing is shown: the browser only opens YouTube Music again, which renews the sign-in.
+TuneLink never sees the password: once YouTube Music opens signed in, only its cookies are handed
+over. It doesn't pretend to be another browser. Google may refuse to sign in here, and then the
+window says so.
 
 The answer is one line of JSON on stdout, because a command line or a file could be read by others:
 {"status": "signed_in", "cookies": {...}}, or a status from the constants below. The window closes
@@ -57,6 +59,8 @@ _START_SECONDS = 30
 _LIMIT_SECONDS = 15 * 60
 _SETTLE_MS = 1500  # the page renews some cookies just after it opens
 _STILL_MS = 2000  # a page that stays this long isn't only passing by
+_RENEW_SECONDS = 45
+_ASKS_LOOKS = 4  # Google wants the person if its page still stays after so many looks
 
 
 def is_google(address: str) -> bool:
@@ -88,9 +92,12 @@ class SignInWindow(QWidget):
         site: str = MUSIC,
         allowed=is_google,
         google: str = GOOGLE,
+        quiet: bool = False,
     ):
-        """All but the folder are for tests with a made-up site."""
+        """`quiet`: it is never shown, and only sees whether the browser is still signed in, which
+        renews that. The others are for tests with a made-up site."""
         super().__init__()
+        self._quiet, self._stays = quiet, 0
         self._start, self._site, self._allowed, self._google = start, site, allowed, google
         self._refused = self._finished = False
         self.setWindowTitle("Sign in to YouTube - TuneLink")
@@ -116,7 +123,7 @@ class SignInWindow(QWidget):
         layout.addWidget(self._place, 1)
 
         self._starting = self._after(_START_SECONDS, WINDOW_FAILED)
-        self._after(_LIMIT_SECONDS, WINDOW_SLOW)
+        self._after(_RENEW_SECONDS if quiet else _LIMIT_SECONDS, WINDOW_SLOW)
         self._settle = QTimer(self, singleShot=True, interval=_SETTLE_MS)
         self._settle.timeout.connect(self._look)
         self._seen = ""
@@ -156,7 +163,8 @@ class SignInWindow(QWidget):
         self._starting.stop()
         self._fit()
         self._browser.open(self._start)
-        self._browser.focus()
+        if not self._quiet:
+            self._browser.focus()
         self._still.start()
 
     def _offer_skip(self) -> None:
@@ -169,6 +177,10 @@ class SignInWindow(QWidget):
         stayed, self._seen = address == self._seen, address
         if address.startswith(f"{self._site}/"):
             self.skip.hide()
+        elif self._quiet:
+            self._stays = self._stays + 1 if stayed and self._browser.has_loaded else 0
+            if self._stays == _ASKS_LOOKS:
+                self._finish({"status": WINDOW_CLOSED, "detail": "Google asks for the person"})
         elif stayed and self.skip.isHidden():
             self._browser.cookies(self._google, self._show_skip)
 
@@ -262,15 +274,17 @@ def main(**site) -> None:
     app.setWindowIcon(QIcon(str(Path(__file__).with_name("tunelink.ico"))))
     app.setQuitOnLastWindowClosed(False)
     answers: list[dict] = []
-    window = SignInWindow(Path(sys.argv[1]), **site)
+    quiet = "--renew" in sys.argv
+    window = SignInWindow(Path(sys.argv[-1]), quiet=quiet, **site)
     # quit() would ask the window first, and that says no.
     window.finished.connect(lambda answer: (answers.append(answer), app.exit()))
     watch = QTimer(interval=300)
     watch.timeout.connect(lambda: window.close() if _is_alone() else None)
     watch.start()
-    window.show()
-    window.raise_()
-    window.activateWindow()
+    if not quiet:
+        window.show()
+        window.raise_()
+        window.activateWindow()
     app.exec()
     sys.stdout.write(json.dumps(answers[0] if answers else {"status": WINDOW_CLOSED}))
     sys.stdout.flush()

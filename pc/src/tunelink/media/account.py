@@ -9,6 +9,8 @@ The sign-in opens the whole YouTube account, so treat it like a password:
 - it is stored only through `core/secrets.py`, never in the library, which syncs;
 - it is never put in a log, an error message, a command line or a plain file;
 - requests that carry it can only read (`_ReadOnly` refuses the rest);
+- the window's browser keeps its own files beside it, encrypted by itself, because only a browser
+  can renew a sign-in. It is opened only for signing in, and once more when the sign-in has ended;
 - it is used only when it is required: to sign in, when the person opens or refreshes one of
   their pages and there is no copy from the last day, and for a song that YouTube refuses to
   give a guest (`lend`, with the rules in fetch.py). Nothing asks YouTube at start or by itself.
@@ -27,7 +29,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -152,6 +153,10 @@ def parse_pasted(text: str) -> SignIn:
     return SignIn(cookies, channel[1] if channel else None)
 
 
+def _clean(cookies: dict[str, str]) -> dict[str, str]:
+    return {n: v for n, v in cookies.items() if _NAME.fullmatch(n) and _VALUE.fullmatch(v)}
+
+
 def firefox_available() -> bool:
     root = os.environ.get("APPDATA")
     return bool(root) and any(Path(root, "Mozilla/Firefox/Profiles").glob("*/cookies.sqlite"))
@@ -171,18 +176,13 @@ def _from_firefox() -> SignIn:
     return SignIn(cookies, firefox=True)
 
 
-_WINDOW_FOLDER = "tunelink-sign-in-"
-
-
-def _delete_window_folders(folder: Path | None = None) -> None:
-    """The browser's files. They hold no sign-in, because it runs in private mode. Its programs
-    need a moment to let go of them; what stays is deleted the next time."""
-    folders = [folder] if folder else list(Path(tempfile.gettempdir()).glob(f"{_WINDOW_FOLDER}*"))
-    for each in folders:
-        for _ in range(10 if folder else 1):
-            shutil.rmtree(each, ignore_errors=True)
-            if not each.exists():
-                break
+def _delete(folder: Path, tries: int = 10) -> None:
+    """The browser's programs need a moment to let go of its files."""
+    for n in range(tries):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return
+        if n + 1 < tries:
             time.sleep(0.3)
 
 
@@ -251,7 +251,9 @@ class Account:
         """`store` keeps the sign-in and `pages` the last pages; with a path for the first, both
         are files there. `components` says where a newer yt-dlp is. `feed` can be
         `feed_in_process`, for the phone. The rest is for tests."""
+        self._browser: Path | None = None  # the files of the sign-in window's browser
         if isinstance(store, Path):
+            self._browser = store.with_name(f"{store.stem}-browser")
             pages = pages or SecretFile(store.with_name(f"{store.stem}-pages{store.suffix}"))
             store = SecretFile(store)
         self._store, self._clock = store, clock
@@ -262,6 +264,7 @@ class Account:
         self._make_music, self._feed = music or _music_client, feed or self._run_feed
         self._lock = threading.Lock()  # held only briefly, never while asking YouTube
         self._preparing = threading.Lock()
+        self._browsing = threading.Lock()  # one window at a time uses the browser's files
         self._running: set[subprocess.Popen[bytes]] = set()
         self._window: subprocess.Popen[bytes] | None = None
         self._attempt = object()  # replaced when signing in starts or is cancelled
@@ -269,6 +272,8 @@ class Account:
         self._sign_in: SignIn | None = None
         self._state = SIGNED_OUT
         self._load()
+        if self._state == SIGNED_OUT and self._browser:
+            _delete(self._browser, tries=1)  # what was still open when they signed out
 
     @property
     def state(self) -> str:
@@ -284,16 +289,28 @@ class Account:
         """With cookies or a copied request. The phone gives what its own window got."""
         attempt = self._begin()
         self._accept(parse_pasted(pasted), attempt)
+        self._forget_browser()
 
     def sign_in_firefox(self) -> None:
         """Use whatever Firefox is signed in to, now and from here on."""
         attempt = self._begin()
         self._accept(_from_firefox(), attempt)
+        self._forget_browser()
 
     def sign_in_window(self, checking: Callable[[], None] = lambda: None) -> None:
         """Let the person sign in on Google's page in a window of its own. Blocks until they are
         done with it. `checking` is called when only YouTube's answer is still missing."""
         attempt = self._begin()
+        with self._browsing:
+            try:
+                if self._state == SIGNED_OUT:
+                    _delete(self._browser)  # so that it doesn't know anybody
+                self._sign_in_window(attempt, checking)
+            finally:
+                if self._state == SIGNED_OUT:
+                    _delete(self._browser)
+
+    def _sign_in_window(self, attempt: object, checking: Callable[[], None]) -> None:
         answer = self._ask_window(attempt)
         status = answer.get("status")
         if status == WINDOW_CLOSED:
@@ -303,11 +320,7 @@ class Account:
             raise AccountError(
                 _WINDOW_SAYS.get(status, "The sign-in window didn't work. Please try again.")
             )
-        cookies = {
-            name: value
-            for name, value in answer["cookies"].items()
-            if _NAME.fullmatch(name) and _VALUE.fullmatch(value)
-        }
+        cookies = _clean(answer["cookies"])
         if not cookies.get(NEEDED):
             raise AccountError("The sign-in window didn't work. Please try again.")
         checking()
@@ -329,39 +342,69 @@ class Account:
         with self._lock:
             return self._attempt
 
-    def _ask_window(self, attempt: object) -> dict[str, Any]:
-        _delete_window_folders()  # of a window that was cut off
-        folder = Path(tempfile.mkdtemp(prefix=_WINDOW_FOLDER))
-        try:
-            process = subprocess.Popen(
-                [python(), "-m", "tunelink.ui.signin_window", str(folder)],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            self._running.add(process)
-            try:
-                with self._lock:
-                    cancelled = self._attempt is not attempt
-                    if not cancelled:
-                        self._window = process
-                if cancelled:
-                    raise SignInCancelled
-                if sys.platform == "win32":  # or it could open behind TuneLink
-                    import ctypes
+    def _renewed(self) -> dict[str, str]:
+        """The sign-in as the window's own browser renews it, like any browser does when it is
+        opened again. Nothing is shown. Google decides whether that is enough."""
+        with self._browsing:
+            with self._lock:
+                attempt = self._attempt
+            answer = self._ask_window(attempt, quiet=True)
+        if answer.get("status") == WINDOW_SIGNED_IN:
+            cookies = _clean(answer["cookies"])
+            if cookies.get(NEEDED):
+                log.info("the YouTube sign-in was renewed")
+                return cookies
+        log.warning(
+            "the YouTube sign-in wasn't renewed: %s %s", answer.get("status"), answer.get("detail")
+        )
+        if answer.get("status") in (WINDOW_CLOSED, WINDOW_MISSING):  # only the person can do it
+            raise SignInExpired
+        raise _Trouble("Your YouTube sign-in could not be renewed just now. Please try again.")
 
-                    ctypes.windll.user32.AllowSetForegroundWindow(process.pid)
-                out = process.stdout.read()
-            finally:
-                with self._lock:
-                    if self._window is process:
-                        self._window = None
-                process.kill()
-                process.wait()
-                self._running.discard(process)
+    def _forget_browser(self) -> None:
+        """Doesn't block for long. What is still open is deleted a little later."""
+        if self._browser is None:
+            return
+        _delete(self._browser, tries=1)
+        if self._browser.exists():
+
+            def later() -> None:
+                with self._browsing:
+                    if self._state == SIGNED_OUT or self._sign_in and self._sign_in.firefox:
+                        _delete(self._browser)
+
+            threading.Thread(target=later, name="forget browser", daemon=True).start()
+
+    def _ask_window(self, attempt: object, quiet: bool = False) -> dict[str, Any]:
+        self._browser.mkdir(parents=True, exist_ok=True)
+        how = ["--renew"] if quiet else []
+        process = subprocess.Popen(
+            [python(), "-m", "tunelink.ui.signin_window", *how, str(self._browser)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self._running.add(process)
+        try:
+            with self._lock:
+                cancelled = self._attempt is not attempt
+                if not cancelled:
+                    self._window = process
+            if cancelled:
+                raise SignInCancelled
+            if sys.platform == "win32" and not quiet:  # or it could open behind TuneLink
+                import ctypes
+
+                ctypes.windll.user32.AllowSetForegroundWindow(process.pid)
+            out = process.stdout.read()
         finally:
-            _delete_window_folders(folder)
+            with self._lock:
+                if self._window is process:
+                    self._window = None
+            process.kill()
+            process.wait()
+            self._running.discard(process)
         with self._lock:
             if self._attempt is not attempt:
                 raise SignInCancelled
@@ -379,6 +422,7 @@ class Account:
             self._store.clear()
             self._pages.clear()
         self.stop()
+        self._forget_browser()
 
     def stop(self) -> None:
         """End what is running, for when the app closes."""
@@ -562,8 +606,9 @@ class Account:
         return AccountError("You are not signed in to YouTube.")
 
     def _with_sign_in(self, work: Callable[[Any, SignIn], Any], refresh: bool) -> Any:
-        """Do the work as the person. Firefox renews its sign-in, so an ended one is read again.
-        An ended copied one is tried again only when they ask for a refresh."""
+        """Do the work as the person. A browser renews its sign-in, so once it has ended for us,
+        it is read again: from Firefox, or from the window's own browser. If that doesn't help,
+        only a refresh or a new sign-in tries it again."""
         for renew in (False, True):
             s = self._sign_in
             if s is None:
@@ -579,7 +624,7 @@ class Account:
                         self._state = SIGNED_IN
                 return result
             except SignInExpired:
-                if s.firefox and not renew:
+                if not renew and (s.firefox or self._browser and self._browser.is_dir()):
                     continue
                 with self._lock:
                     if self._sign_in is s:  # not if they signed in again or out meanwhile
@@ -593,8 +638,8 @@ class Account:
                 if self._sign_in is not s:
                     raise AccountError("You signed out meanwhile.")
                 client = self._client
-            if s.firefox and (renew or not s.cookies):
-                cookies = _from_firefox().cookies
+            if renew or not s.cookies:
+                cookies = _from_firefox().cookies if s.firefox else self._renewed()
                 s.cookies.clear()
                 s.cookies.update(cookies)
                 client = None
@@ -604,7 +649,19 @@ class Account:
                 if self._sign_in is not s:
                     raise AccountError("You signed out meanwhile.")
                 self._client = client
+                if renew and not s.firefox:
+                    self._save(s)
             return client, s
+
+    def renew(self, cookies: str) -> None:
+        """For the phone, whose own window keeps the browser: the same sign-in, renewed there."""
+        new = parse_pasted(cookies)
+        with self._preparing, self._lock:
+            if self._sign_in is None:
+                raise self._not_signed_in()
+            self._sign_in = SignIn(new.cookies, self._sign_in.channel, name=self._sign_in.name)
+            self._client, self._state = None, SIGNED_IN
+            self._save(self._sign_in)
 
     def _run_feed(self, s: SignIn, url: str, limit: int) -> list[dict[str, Any]]:
         folder = self._components()

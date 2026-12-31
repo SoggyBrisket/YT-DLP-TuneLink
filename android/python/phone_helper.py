@@ -249,6 +249,10 @@ class Helper:
         self._account.sign_in(cookies)
         return self._do_account()
 
+    def _do_renew(self, _id, _cancel, cookies: str) -> Any:
+        self._account.renew(cookies)
+        return self._do_account()
+
     def _do_sign_out(self, _id, _cancel) -> Any:
         self._account.sign_out()
         return self._do_account()

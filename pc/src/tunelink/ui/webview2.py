@@ -16,6 +16,7 @@ LOADER = Path(__file__).with_name("WebView2Loader.dll")  # put there by packagin
 
 _ENVIRONMENT = "ee0eb9df-6f12-46ce-b53f-3f47b9c928e0"  # ICoreWebView2Environment10
 _VIEW_2 = "9e8f0cf8-e670-4b5e-b2bc-73e061e3184c"  # ICoreWebView2_2
+_SETTINGS_4 = "cb56846c-4168-4d53-b04f-03b6d6796ff2"  # ICoreWebView2Settings4
 _ON_ENVIRONMENT = "4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d"
 _ON_CONTROLLER = "6c4819f3-c9b7-4260-8127-c9f5bde7f68c"
 _ON_COOKIES = "5a4f5069-5c15-47c3-8646-f4de1c116670"
@@ -119,7 +120,7 @@ class _Handler:
 
 
 class Browser:
-    """A private browser inside a window: it starts with no cookies and keeps none."""
+    """A browser of its own inside a window. All it knows is in its folder."""
 
     def __init__(
         self,
@@ -132,7 +133,7 @@ class Browser:
         arrived: Callable[[str], None],
         new_window: Callable[[str], None],
     ):
-        """`folder` is for the browser's own files, and can be deleted afterwards. `allowed` says
+        """`folder` keeps the browser's own files, with the cookies encrypted. `allowed` says
         whether an address may be opened, and `arrived` hears of each one that was."""
         self._window, self._ready, self._failed = window, ready, failed
         self._allowed, self._arrived, self._new_window = allowed, arrived, new_window
@@ -141,6 +142,7 @@ class Browser:
         self._view: _Object | None = None
         self._bounds = Rect()
         self._closed = False
+        self.has_loaded = False  # the last page, without an error
         try:
             loader = ctypes.WinDLL(str(LOADER))
         except OSError as e:
@@ -173,7 +175,6 @@ class Browser:
         except OSError as e:
             raise Missing("too old") from e
         options = environment.object(20)  # CreateCoreWebView2ControllerOptions
-        options.call(6, (c_int, 1))  # put_IsInPrivateModeEnabled
         done = self._handler(_ON_CONTROLLER, self._has_controller, c_long)
         environment.call(21, (c_void_p, self._window), (c_void_p, options._pointer), done)
         self._environment = environment
@@ -185,6 +186,8 @@ class Browser:
         settings = view.object(3)
         settings.call(6, (c_int, 0))  # put_IsWebMessageEnabled
         settings.call(16, (c_int, 0))  # put_AreHostObjectsAllowed
+        # Its files stay, so it must not keep what is typed. It never offers to keep passwords.
+        settings.as_(_SETTINGS_4).call(28, (c_int, 0))  # put_IsGeneralAutofillEnabled
         for place, interface, called in (
             (7, _ON_STARTING, self._starting),
             (15, _ON_COMPLETED, self._completed),
@@ -199,7 +202,8 @@ class Browser:
         if not self._allowed(event.text(3)):
             event.call(8, (c_int, 1))  # put_Cancel
 
-    def _completed(self, *_) -> None:
+    def _completed(self, _, pointer: int | None) -> None:
+        self.has_loaded = bool(_Object(pointer, add_reference=True).get(3, c_int))  # get_IsSuccess
         self._arrived(self.address)
 
     def _opens_window(self, _, pointer: int | None) -> None:

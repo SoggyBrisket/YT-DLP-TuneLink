@@ -21,10 +21,11 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from tunelink.media.account import NEEDED, _delete_window_folders
+from tunelink.media.account import NEEDED, _delete
 from tunelink.ui.signin_window import SignInWindow
 
 SECRET = "made-up-value"
+KEPT = "; Max-Age=86400"  # like Google's
 SCRIPTS = {
     "/login": "window.open('/help');"
     "setTimeout(() => location = 'http://127.0.0.1:1/away', 700);"
@@ -43,12 +44,12 @@ class Site(BaseHTTPRequestHandler):
         elif self.path == "/go":
             self.send_response(302)
             self.send_header("Location", "/music/")
-            self.send_header("Set-Cookie", f"{NEEDED}={SECRET}; Secure; HttpOnly; Path=/")
+            self.send_header("Set-Cookie", f"{NEEDED}={SECRET}; Secure; HttpOnly; Path=/{KEPT}")
             self.send_header("Set-Cookie", "OTHER=1; Path=/")
         else:
             self.send_response(200)
             if self.path == "/asks":  # signed in, but this page stays
-                self.send_header("Set-Cookie", "SID=1; Path=/")
+                self.send_header("Set-Cookie", f"SID=1; Path=/{KEPT}")
         self.send_header("Content-Type", "text/html")
         self.end_headers()
         page = f"<h1>A made-up sign-in page</h1><script>{SCRIPTS.get(self.path, '')}</script>"
@@ -58,20 +59,29 @@ class Site(BaseHTTPRequestHandler):
         pass
 
 
-def run(app: QApplication, base: str, start: str, then=lambda window: None) -> tuple[list, list]:
+def run(
+    app: QApplication,
+    base: str,
+    start: str,
+    then=lambda window: None,
+    folder: Path | None = None,
+    quiet: bool = False,
+) -> tuple[list, list]:
+    """With a folder, the browser's files stay there."""
     answers, seen = [], []
 
     def allowed(address: str) -> bool:
         seen.append(address)
         return address.startswith(base)
 
-    folder = Path(tempfile.mkdtemp(prefix="tunelink-sign-in-"))
-    window = SignInWindow(folder, base + start, base + "/music", allowed, base)
+    keep, folder = folder, folder or Path(tempfile.mkdtemp(prefix="tunelink-sign-in-"))
+    window = SignInWindow(folder, base + start, base + "/music", allowed, base, quiet)
     window._new_window = seen.append  # opens no other browser here
     if window._browser:
         window._browser._new_window = seen.append
     window.finished.connect(lambda answer: (answers.append(answer), app.exit()))
-    window.show()
+    if not quiet:
+        window.show()
     then(window)
     limit = QTimer(singleShot=True, interval=60_000)
     limit.timeout.connect(app.exit)
@@ -83,7 +93,8 @@ def run(app: QApplication, base: str, start: str, then=lambda window: None) -> t
             kept += file.is_file() and SECRET.encode() in file.read_bytes()
         except OSError:
             pass  # still open
-    _delete_window_folders(folder)
+    if not keep:
+        _delete(folder)
     print(
         start, answers, "files with the cookie:", kept, "folder left:", folder.exists(), flush=True
     )
@@ -92,7 +103,7 @@ def run(app: QApplication, base: str, start: str, then=lambda window: None) -> t
 
 
 def main() -> None:
-    faulthandler.dump_traceback_later(150, exit=True)
+    faulthandler.dump_traceback_later(240, exit=True)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://localhost:{server.server_port}"
@@ -145,6 +156,16 @@ def main() -> None:
         {"status": "signed_in", "cookies": {NEEDED: SECRET, "OTHER": "1", "SID": "1"}}
     ]
 
+    # The next time, without being shown, the browser still knows who is signed in.
+    folder = Path(tempfile.mkdtemp(prefix="tunelink-sign-in-"))
+    answers, _ = run(app, base, "/asks", past, folder)
+    assert answers[0]["status"] == "signed_in"
+    answers, _ = run(app, base, "/asks", folder=folder, quiet=True)
+    assert answers[0]["status"] == "signed_in" and answers[0]["cookies"][NEEDED] == SECRET
+    answers, _ = run(app, base, "/again", folder=folder, quiet=True)  # a page that wants somebody
+    assert answers[0]["status"] == "closed"
+    _delete(folder)
+
     # As its own program, the way TuneLink starts it: it goes when TuneLink's end of stdin does.
     code = (
         "from tunelink.ui.signin_window import main;"
@@ -164,7 +185,7 @@ def main() -> None:
         assert json.loads(child.stdout.read()) == {"status": "closed"} and child.wait(10) == 0
     finally:
         child.kill()
-    _delete_window_folders(folder)
+    _delete(folder)
     print("all good")
 
 

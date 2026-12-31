@@ -830,23 +830,96 @@ def window_that(monkeypatch, tmp_path, code):
     monkeypatch.setattr(
         account.subprocess,
         "Popen",
-        lambda args, **options: real([sys.executable, str(program), args[-1]], **options),
+        lambda args, **options: real([sys.executable, str(program), *args[3:]], **options),
     )
-    monkeypatch.setattr(account.tempfile, "tempdir", str(tmp_path))
 
 
 def answer(**content):
     return f"print(json.dumps({content!r}))"
 
 
-def test_the_window_signs_in_and_leaves_no_files(web, file, tmp_path, monkeypatch):
+def browser_files(file):
+    return [p.name for p in file.with_name("account-browser").glob("*")]
+
+
+def test_the_window_signs_in_and_keeps_its_browser_until_signing_out(
+    web, file, tmp_path, monkeypatch
+):
+    old = file.with_name("account-browser")
+    old.mkdir()
+    (old / "somebody").touch()  # left behind, and not to be signed in as
     code = "open(sys.argv[1] + '/browser', 'w').close();"
     cookies = {**COOKIES, "bad name": "x"}
     window_that(monkeypatch, tmp_path, code + answer(status="signed_in", cookies=cookies))
     a, steps = Account(file), []
     a.sign_in_window(lambda: steps.append(a.state))
     assert (a.state, a._sign_in.cookies, steps) == (SIGNED_IN, COOKIES, ["signed_out"])
-    assert not list(tmp_path.glob("tunelink-sign-in-*"))
+    assert browser_files(file) == ["browser"]
+    assert Account(file).state == SIGNED_IN and browser_files(file) == ["browser"]
+    a.sign_out()
+    assert not old.exists()
+
+
+def ends_for(web, value):
+    """YouTube no longer accepts this value of the sign-in."""
+    real = web.request
+
+    def request(session, method, url, **options):
+        web.status = 401 if value in options["headers"].get("cookie", "") else 200
+        return real(session, method, url, **options)
+
+    web.request = request
+
+
+def signed_in_by_window(monkeypatch, tmp_path, file, renewal):
+    first = answer(status="signed_in", cookies=COOKIES)
+    note = "open(sys.argv[-1] + '/renewals', 'a').write('x')"
+    code = f"if sys.argv[1] == '--renew':\n {note}; {renewal}\nelse:\n {first}"
+    window_that(monkeypatch, tmp_path, code)
+    Account(file).sign_in_window()
+    return Account(file)  # after a restart
+
+
+def renewals(file):
+    path = file.with_name("account-browser") / "renewals"
+    return len(path.read_text()) if path.exists() else 0
+
+
+def test_an_ended_sign_in_is_renewed_by_its_browser(web, file, tmp_path, monkeypatch):
+    new = {**COOKIES, "__Secure-3PAPISID": "renewed"}
+    a = signed_in_by_window(monkeypatch, tmp_path, file, answer(status="signed_in", cookies=new))
+    assert a.home(Source.YOUTUBE_MUSIC) and renewals(file) == 0  # only when it is needed
+    ends_for(web, COOKIES["__Secure-3PAPISID"])
+    assert a.home(Source.YOUTUBE_MUSIC, refresh=True)
+    assert (a.state, a.name, renewals(file)) == (SIGNED_IN, "Sample Person", 1)
+    again = Account(file)
+    assert again._sign_in.cookies == new and again.saved_home(Source.YOUTUBE_MUSIC)
+    assert again.home(Source.YOUTUBE_MUSIC, refresh=True) and renewals(file) == 1
+
+
+@pytest.mark.parametrize(
+    "status, error, state",
+    [("closed", SignInExpired, EXPIRED), ("slow", AccountError, SIGNED_IN)],
+)
+def test_a_renewal_that_fails(web, file, tmp_path, monkeypatch, status, error, state):
+    a = signed_in_by_window(monkeypatch, tmp_path, file, answer(status=status))
+    ends_for(web, COOKIES["__Secure-3PAPISID"])
+    with pytest.raises(error):
+        a.home(Source.YOUTUBE_MUSIC)
+    assert a.state == state and renewals(file) == 1
+    if state == EXPIRED:  # not again by itself
+        with pytest.raises(SignInExpired):
+            a.home(Source.YOUTUBE_MUSIC)
+        assert renewals(file) == 1
+
+
+def test_the_phone_brings_a_renewed_sign_in(start, web):
+    a = start()
+    ends_for(web, COOKIES["__Secure-3PAPISID"])
+    with pytest.raises(SignInExpired):
+        a.home(Source.YOUTUBE_MUSIC)
+    a.renew("; ".join(f"{k}={v}" for k, v in {**COOKIES, "__Secure-3PAPISID": "new"}.items()))
+    assert a.home(Source.YOUTUBE_MUSIC) and (a.state, a.name) == (SIGNED_IN, "Sample Person")
 
 
 @pytest.mark.parametrize(
@@ -868,6 +941,7 @@ def test_a_window_without_a_sign_in_changes_nothing(
     with pytest.raises(error, match=says):
         a.sign_in_window()
     assert a.state == SIGNED_OUT and not file.exists() and not web.asked
+    assert not file.with_name("account-browser").exists()
 
 
 def test_cancelling_closes_the_window(web, file, tmp_path, monkeypatch):

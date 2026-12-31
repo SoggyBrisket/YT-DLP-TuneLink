@@ -355,5 +355,5 @@ private val RISKS = listOf(
     "YouTube doesn't offer a sign-in for apps like this one. Using an account this way can get it blocked, for a while or for good.",
     "TuneLink keeps that risk small. It only reads your pages, and uses your account for a song only if YouTube won't give it to you without a sign-in. A second Google account avoids the risk, but has its own mixes.",
     "The safest way to gather music is from public playlists. TuneLink reads those without your account.",
-    "The sign-in stays on this phone, encrypted. It never goes to your PC.",
+    "The sign-in stays on this phone, where other apps can't read it. It never goes to your PC.",
 )

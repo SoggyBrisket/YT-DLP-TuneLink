@@ -108,10 +108,10 @@ class Client:
     homes = 0
 
     def get_home(self, limit):
-        Client.homes += 1
-        if Client.homes > 2:
+        self.homes += 1
+        if self.homes > 2:
             raise SignInExpired
-        mix = {"playlistId": "RDTMAK5uy_x", "title": f"Mix {Client.homes}", "description": "For you"}
+        mix = {"playlistId": "RDTMAK5uy_x", "title": f"Mix {self.homes}", "description": "For you"}
         return [{"title": "Mixed for you", "contents": [mix]}]
 
     def get_library_playlists(self, limit):
