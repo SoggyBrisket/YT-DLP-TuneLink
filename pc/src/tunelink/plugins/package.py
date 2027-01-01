@@ -21,13 +21,14 @@ from typing import Any
 
 MANIFEST, PROGRAM, RULES = "plugin.json", "main.py", "recipe.json"
 # Of the messages between TuneLink and a plugin, see host.py. A plugin says which one it needs.
-API, OLDEST_API = 5, 1
+API, OLDEST_API = 6, 1
 MAX_PACKAGE, MAX_UNPACKED, MAX_FILES, MAX_MANIFEST = 10_000_000, 30_000_000, 200, 64_000
 # What a plugin may ask TuneLink for, in words for the person.
 PERMISSIONS = {
     "sound": "It gets the sound of the music that plays.",
     "song": "It sees which song plays and its lyrics, and can go on to the next song.",
     "cover": "It can show a video in place of the large cover.",
+    "devices": "It sees the names of your linked devices, and can send messages to TuneLink there.",
 }
 
 _ID = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")

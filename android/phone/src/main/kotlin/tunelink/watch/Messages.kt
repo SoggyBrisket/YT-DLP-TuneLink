@@ -22,6 +22,9 @@ object Paths {
     const val LYRICS = "/tunelink/lyrics"
     const val COVER = "/tunelink/cover"
     const val UPDATE = "/tunelink/update"
+
+    /** Both ways, for [tunelink.headset.HeadsetDesk]: docs/headset.md. */
+    const val HEADSET = "/tunelink/headset"
 }
 
 data class Node(val id: String, val name: String)

@@ -113,7 +113,7 @@ class Devices(
         store,
         onChange = { peer -> refresh(peer) },
         onLibraryChanged = { peer -> device(peer)?.syncs?.trySend(Unit) },
-        onRemote = { peer, message -> onRemote(peer, message) },
+        onRemote = { peer, message -> if (message["t"] == "plugin") heardPlugin(peer, message) else onRemote(peer, message) },
     )
 
     private val wifiAllowed = MutableStateFlow(wifi.isAllowed)
@@ -139,6 +139,19 @@ class Devices(
 
     /** What a PC says about what it plays. Runs on a background thread and must not block. */
     @Volatile var onRemote: (Peer, Map<String, Any?>) -> Unit = { _, _ -> }
+
+    /** What a plugin on a PC says to the one with this id here. Runs on a background thread and must not block. */
+    @Volatile var onPlugin: (Peer, String, Map<String, Any?>) -> Unit = { _, _, _ -> }
+
+    private fun heardPlugin(peer: Peer, message: Map<String, Any?>) {
+        @Suppress("UNCHECKED_CAST") // JSON has only text as keys
+        onPlugin(peer, message["plugin"] as? String ?: return, message["data"] as? Map<String, Any?> ?: return)
+    }
+
+    /** To the plugin with this id on a PC. Lost if it isn't connected or has no such plugin. */
+    fun sendPlugin(peer: Peer, plugin: String, data: Map<String, Any?>) {
+        wifi.best(peer)?.sendPlugin(plugin, data)
+    }
 
     /** The PCs that can be reached now. */
     fun connected(): List<Peer> = views.value.map { it.peer }.filter { wifi.best(it) != null }

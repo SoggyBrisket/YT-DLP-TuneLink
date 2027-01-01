@@ -24,6 +24,7 @@ import tunelink.core.Store
 import tunelink.core.Track
 import tunelink.devices.Devices
 import tunelink.devices.Dialer
+import tunelink.headset.HeadsetDesk
 import tunelink.link.LinkConnector
 import tunelink.media.AccountInfo
 import tunelink.media.Downloads
@@ -98,6 +99,9 @@ class App(
         Devices(scope, store, connector, dialer, settings, { library.reload() }, extras::refresh, isActive, dialNetwork = homeNetwork::dial)
     /** For TuneLink on a watch. Null where there is no way to reach one. */
     var watch: WatchDesk? = null
+
+    /** Null where the phone has no Bluetooth. */
+    var headset: HeadsetDesk? = null
 
     /** Null where the phone can't do that. */
     var watchInstall: WatchInstall? = null

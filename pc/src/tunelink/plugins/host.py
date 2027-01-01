@@ -17,6 +17,9 @@ To the plugin, by `t`:
             source and lines, each with its time in ms or null. Without a song, id is "".
             Only with the permission `song` (4). Also file: where the whole song lies on this PC,
             or "", and large: whether its large cover is on the screen (5)
+    devices devices: the linked devices that can be reached now, each with id and name, whenever
+            that changes. Only with the permission `devices` (6)
+    heard   device, name, data: from the same plugin on a linked device. Needs `devices` too (6)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them
@@ -34,7 +37,9 @@ From the plugin:
             while that song plays. It has to come from this PC (http://127.0.0.1:…). shifts says
             where the song is in it: a list of [from which ms of the song on, by how many ms the
             video is later]. Without a url, the cover comes back. Needs the permission `cover` (5)
-(2), (3), (4) and (5) came with that version of the messages. Anything else is passed over, so
+    tell    device (its id), data: an object of at most 4,000 bytes for the same plugin on that
+            device. Lost if it can't be reached. Needs the permission `devices` (6)
+(2), (3), (4), (5) and (6) came with that version of the messages. Anything else is passed over, so
 that both sides can learn new words.
 """
 
@@ -140,6 +145,7 @@ class Host(QObject):
     pause_wanted = Signal()
     next_wanted = Signal()
     cover_wanted = Signal(object)  # a CoverVideo or None
+    tells = Signal(str, object)  # a linked device's id, and data for it
     asks = Signal(str, object)  # another plugin's id, and data for it
     answers = Signal(str, object)
     ended = Signal(bool)  # whether it ended by itself, which it shouldn't
@@ -248,6 +254,10 @@ class Host(QObject):
             self.next_wanted.emit()
         elif t == "cover" and "cover" in self.manifest.permissions:
             self.cover_wanted.emit(checked_cover(m))
+        elif t == "tell" and "devices" in self.manifest.permissions:
+            device, data = m.get("device"), m.get("data")
+            if isinstance(device, str) and isinstance(data, dict):
+                self.tells.emit(device, data)
         elif t == "say" and isinstance(text, str):
             self.said.emit(" ".join(text.split())[:200])
 

@@ -47,6 +47,8 @@ import tunelink.core.Removals
 import tunelink.devices.DeviceView
 import tunelink.devices.Radio
 import tunelink.devices.Status
+import tunelink.headset.EarsState
+import tunelink.headset.HeadsetDesk
 import tunelink.link.HandshakeFailed
 import tunelink.link.InvalidPairingCode
 import tunelink.link.PairingCode
@@ -98,6 +100,7 @@ fun DevicesPage(app: App, nav: Nav) {
                 else SideButton(text, Icons.Scan, canScan, scan)
             }
         }
+        item { app.headset?.let { HeadsetPanel(app, it, allow) } }
         item { app.watch?.let { WatchPanel(app, it) } }
     }
     leaving?.let { peer ->
@@ -175,6 +178,53 @@ private fun DevicePanel(app: App, d: DeviceView, radio: Radio, onForget: () -> U
             }
             if (d.isConnected && copying == null) PanelButton("Sync", Icons.Refresh, !d.isSyncing) { app.devices.syncNow() }
             if (d.status == Status.AWAY && (radio == Radio.READY || d.hasNetwork)) PanelButton("Connect", Icons.Refresh) { app.devices.connectNow() }
+        }
+    }
+}
+
+/** Hands a headset from one device to another. Off until the person switches it on. */
+@Composable
+private fun HeadsetPanel(app: App, desk: HeadsetDesk, allow: () -> Unit) {
+    val isOn by app.settings.headset.state.collectAsState()
+    val view by desk.view.collectAsState()
+    val mine by desk.trouble.collectAsState()
+    LaunchedEffect(isOn) { desk.askAll() }
+    val small = MaterialTheme.typography.bodyMedium
+    Panel {
+        Toggle("Hand over a headset", "Moves a Bluetooth headset between this phone, your watch and your PCs with one press.", isOn) {
+            app.settings.headset.set(it)
+            if (it) allow()
+        }
+        if (!isOn) return@Panel
+        if (mine.trouble == EarsState.Trouble.NOT_ALLOWED) {
+            Text("Android calls the permission for this Nearby devices.", style = small, color = look.muted)
+            return@Panel PanelButton("Allow", onClick = allow)
+        }
+        if (view.headset == null) {
+            return@Panel Text("No headset yet. Pair it with this phone in Android's Bluetooth settings.", style = small, color = look.text)
+        }
+        val all = desk.headsets()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Headset, null, tint = if (view.spots.any { it.isOn }) look.accent else look.muted)
+            Text(view.name, Modifier.weight(1f).padding(horizontal = 14.dp), style = MaterialTheme.typography.bodyLarge, color = look.text)
+            if (all.size > 1) Menu("Another headset", all.map { h -> Action(h.name, Icons.Headset) { app.settings.headsetChosen.set(h.id) } })
+        }
+        for (spot in view.spots) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val about = when {
+                spot.id == view.moving -> "On its way"
+                spot.isOn -> "The headset is here"
+                !spot.isPaired -> "Pair the headset with it once, in its Bluetooth settings"
+                else -> "Ready"
+            }
+            Column(Modifier.weight(1f)) {
+                Text(if (spot.id == view.you) "This phone" else spot.name, style = MaterialTheme.typography.bodyLarge, color = look.text)
+                Text(about, style = MaterialTheme.typography.bodySmall, color = if (spot.isOn) look.accent else look.muted)
+            }
+            if (!spot.isOn && spot.isPaired) PanelButton("Move here", isEnabled = view.moving == null) { desk.move(view.headset!!, spot.id) }
+        }
+        view.problem?.let { Text(it, style = small, color = look.text) }
+        if (view.spots.size == 1) {
+            Text("For a PC, switch on the Headset plugin in TuneLink there. For the watch, open TuneLink on it.", style = small, color = look.muted)
         }
     }
 }

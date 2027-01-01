@@ -126,6 +126,7 @@ class _QrCode(QWidget):
 class DevicesPage(QWidget):
     library_changed = Signal()
     paired = Signal(str)
+    state_changed = Signal()  # one connected or went, among others
     _event = Signal(object)  # carries events from the manager's threads to this one
 
     def __init__(self, manager: LinkManager):
@@ -241,6 +242,7 @@ class DevicesPage(QWidget):
             self.hide_code()
             self.paired.emit(event.peer.name)
         self._refresh()
+        self.state_changed.emit()
 
     def _refresh(self) -> None:
         broken = self._manager.key_problem is not None

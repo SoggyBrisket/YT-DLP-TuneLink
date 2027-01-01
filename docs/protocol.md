@@ -67,6 +67,7 @@ The phone sends hello first, and the PC answers with its own.
 | `ping` | | Sent after 15 quiet seconds. 45 seconds of silence means the link is gone |
 | `unpaired` | | Forget me. The link then closes |
 | `remote.on`, `remote.off`, `remote.do`, `remote.now` | | See Remote control |
+| `plugin` | `plugin`, `data` | For the plugin with this id on the other device. See Plugins |
 
 `req` is chosen by the asker, from 1 to 2^32-1. Ignore unknown types and fields. A missing `marks` means none. Close the link on a
 malformed message. At most 32 requests may be open.
@@ -102,6 +103,12 @@ seconds after the last question. A PC before 0.7 never answers, and then the pho
 `song` has `picture`, a web address or null, instead of `cover`; the phone only loads it from YouTube's own picture sites. `ago` is
 how many milliseconds ago it started to play, or null if it hasn't. `playing` is also true while a song is on its way, and
 `pause` stops that too. An episode's id is `episode:<video id>`.
+
+## Plugins
+
+A plugin on the PC with the permission `devices` can talk to the same plugin on a linked device. `data` is an object of at
+most 4,000 bytes. There is no `req`, and a message is lost if the link is, or if nobody there has a plugin with that id.
+The phone app has one built in, `headset`: `docs/headset.md`. Versions before 0.15 ignore the message.
 
 ## Home network without Bluetooth
 

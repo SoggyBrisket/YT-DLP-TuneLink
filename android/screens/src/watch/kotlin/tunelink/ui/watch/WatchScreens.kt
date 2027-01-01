@@ -73,6 +73,10 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import tunelink.headset.EarsState
+import tunelink.headset.HandoffView
+import tunelink.headset.Spot
+import tunelink.headset.WatchEars
 import tunelink.play.Repeat
 import tunelink.ui.Icons
 import tunelink.ui.LOOKS
@@ -106,6 +110,7 @@ const val PAGES = 3
 @Composable
 fun WatchRoot(
     remote: Remote, updates: Updates?, version: String, pager: PagerState, size: IntSize, turned: Int,
+    headset: WatchEars? = null, /** Asks for the permission that it needs. */ onAllow: () -> Unit = {},
     decode: (ByteArray) -> ImageBitmap?,
 ) {
     val view by remote.state.collectAsState()
@@ -129,7 +134,7 @@ fun WatchRoot(
                         when (page) {
                             PLAYER -> PlayerPage(remote, now, if (behind == null) look.muted else lerp(look.muted, look.text, 0.85f))
                             LYRICS -> LyricsPage(remote, view)
-                            else -> MorePage(remote, now, updates, version)
+                            else -> MorePage(remote, now, updates, version, headset, onAllow)
                         }
                     }
                     if (pager.currentPage != MORE) Ring(remote, now)
@@ -277,7 +282,9 @@ private fun Follow(list: LazyListState, sung: Int) {
 }
 
 @Composable
-private fun MorePage(remote: Remote, now: Now, updates: Updates?, version: String) = LazyColumn(
+private fun MorePage(
+    remote: Remote, now: Now, updates: Updates?, version: String, headset: WatchEars?, onAllow: () -> Unit,
+) = LazyColumn(
     Modifier.fillMaxSize().softEdges(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 37.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
@@ -291,6 +298,7 @@ private fun MorePage(remote: Remote, now: Now, updates: Updates?, version: Strin
         }
         items(now.others.drop(1)) { Line(Icons.Devices, it.name, "Change to it", false, { remote.control(it) }) }
     }
+    if (headset != null) item { HeadsetLines(headset, onAllow) }
     if (!now.isEpisode) item { Line(Icons.Shuffle, "Smart shuffle", if (now.isSmart) "On" else "Off", now.isSmart, remote::toggleSmart) }
     if (!now.isEpisode) item {
         val how = when (now.repeat) { Repeat.OFF -> "Off"; Repeat.ALL -> "The queue"; Repeat.ONE -> "This song" }
@@ -298,6 +306,30 @@ private fun MorePage(remote: Remote, now: Now, updates: Updates?, version: Strin
     }
     if (!now.isEpisode) item { Line(Icons.Queue, "Up next", now.next ?: "Nothing", false, if (now.next == null) null else remote::next) }
     item { UpdateLine(updates, version) }
+}
+
+/** Where the headset is, and the devices that it can go to. Nothing while the phone has this switched off. */
+@Composable
+private fun HeadsetLines(headset: WatchEars, onAllow: () -> Unit) {
+    val view = headset.view.collectAsState().value ?: return
+    val state by headset.state.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (state.trouble == EarsState.Trouble.NOT_ALLOWED) Line(Icons.Headset, "Headset", "Press to let it come to this watch", false, onAllow, 2)
+        if (view.headset == null) return@Column Line(Icons.Headset, "Headset", "Pair one with the phone first", false, null, 2)
+        val moving = view.moving
+        val at = view.spots.find { it.isOn }
+        fun name(s: Spot) = if (s.id == view.you) "this watch" else if (s.id == HandoffView.PHONE) "the phone" else s.name
+        val about = when {
+            moving != null -> "Going to ${view.spots.find { it.id == moving }?.let(::name) ?: "another device"}"
+            view.problem != null -> view.problem
+            at != null -> "On ${name(at)}"
+            else -> "Not connected"
+        }
+        Line(Icons.Headset, view.name, about.orEmpty(), at != null, null, if (view.problem != null) 6 else 1)
+        if (moving == null) for (s in view.spots) {
+            if (!s.isOn && s.isPaired) Line(Icons.Devices, "To ${name(s)}", "Hand it over", false, { headset.move(s.id) })
+        }
+    }
 }
 
 @Composable

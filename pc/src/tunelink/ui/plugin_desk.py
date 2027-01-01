@@ -3,6 +3,7 @@ switches it on."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -17,6 +18,8 @@ from tunelink.plugins.package import BadPlugin, Manifest, Package
 from tunelink.releases import numbers
 
 if TYPE_CHECKING:
+    from tunelink.core.model import Peer
+
     from .controller import Controller
 
 log = logging.getLogger(__name__)
@@ -24,6 +27,7 @@ log = logging.getLogger(__name__)
 # ALLOWED: which plugins may ask which other ones for something: {asked: {asking: true or false}}
 ON, NUMBER, ALLOWED = "plugins_on", "plugins_list", "plugins_allowed"  # names of settings
 MAX_SETTINGS = 50_000
+MAX_DATA = 4_000  # bytes of one message from a plugin to a linked device
 STEADY = 60.0  # seconds. One that ran so long before it broke is started again
 
 
@@ -34,6 +38,7 @@ class PluginDesk(QObject):
     pause_wanted = Signal()  # a plugin plays something itself
     cover_changed = Signal()
     installed = Signal(str)  # one that wasn't here before
+    _heard = Signal(object, object)  # carries messages from the links' threads to this one
     confirm = Signal(object)  # a Package that was downloaded: ask the person, then install() it
 
     def __init__(self, app: Controller, root: Path):
@@ -44,6 +49,7 @@ class PluginDesk(QObject):
         self._started: dict[str, float] = {}
         self._open: set[tuple[str, str]] = set()  # who asked whom, and has no answer yet
         self._hears: set[str] = set()  # those that get the music's sound
+        self._devices: dict[str, list[dict[str, str]]] = {}  # the devices that each knows of
         self._told: dict[str, dict[str, Any]] = {}  # what each knows of the song that plays
         self._cover: tuple[str, CoverVideo] | None = None  # the plugin that shows it
         self._large = False
@@ -55,6 +61,8 @@ class PluginDesk(QObject):
         app.player.changed.connect(self._tell_song)
         app.extras_changed.connect(self._tell_song)
         app.library_changed.connect(self._tell_song)  # a paired device may have brought lyrics
+        self._heard.connect(self._pass_on)
+        app.manager.on_plugin = self._heard.emit
         app.played_changed.connect(self._tell_song)  # the song's file may be complete now
 
     # --- state ----------------------------------------------------------------------
@@ -235,6 +243,35 @@ class PluginDesk(QObject):
             if asker in self.hosts:
                 self.hosts[asker].send("answer", by=id, data=data)
 
+    # --- the same plugin on linked devices ------------------------------------------
+
+    def _reached(self) -> list[Peer]:
+        return [d.peer for d in self._app.manager.devices() if d.connected]
+
+    def tell_devices(self) -> None:
+        """Those that may know them, if one came or went."""
+        curious = [i for i, h in self.hosts.items() if "devices" in h.manifest.permissions]
+        if not curious:
+            return
+        devices = [{"id": p.device_id, "name": p.name} for p in self._reached()]
+        for id in curious:
+            if self._devices.get(id) != devices:
+                self._devices[id] = devices
+                self.hosts[id].send("devices", devices=devices)
+
+    def _send(self, id: str, device: str, data: dict[str, Any]) -> None:
+        peer = next((p for p in self._reached() if p.device_id == device), None)
+        if peer and len(json.dumps(data)) <= MAX_DATA:
+            message = {"t": "plugin", "plugin": id, "data": data}
+            self._app.manager.send_remote(peer.static_key, message)
+
+    def _pass_on(self, peer: Peer, message: dict[str, Any]) -> None:
+        id, data = message.get("plugin"), message.get("data")
+        host = self.hosts.get(id) if isinstance(id, str) else None
+        if host and "devices" in host.manifest.permissions and isinstance(data, dict):
+            self.tell_devices()  # so that it knows the one that it hears from
+            host.send("heard", device=peer.device_id, name=peer.name, data=data)
+
     # --- running --------------------------------------------------------------------
 
     def switch(self, id: str, on: bool) -> None:
@@ -263,12 +300,14 @@ class PluginDesk(QObject):
         host.pause_wanted.connect(self.pause_wanted)
         host.next_wanted.connect(self._app.player.next)
         host.cover_wanted.connect(lambda video: self._set_cover(id, video))
+        host.tells.connect(lambda device, data: self._send(id, device, data))
         host.asks.connect(lambda other, data: self._ask(id, other, data))
         host.answers.connect(lambda other, data: self._answer(id, other, data))
         host.saved.connect(lambda settings: self._save(id, settings))
         host.sound_wanted.connect(lambda on: self._let_hear(id, on))
         host.ended.connect(lambda broke: self._ended(id, host, broke))
         self._tell_song()
+        self.tell_devices()
 
     def _save(self, id: str, settings: dict[str, Any]) -> None:
         if len(repr(settings)) <= MAX_SETTINGS:
@@ -325,6 +364,7 @@ class PluginDesk(QObject):
         host.deleteLater()
         self._let_hear(id, False)
         self._told.pop(id, None)
+        self._devices.pop(id, None)
         self._set_cover(id, None)
         self._open = {pair for pair in self._open if id not in pair}
         if broke and time.monotonic() - self._started[id] > STEADY:

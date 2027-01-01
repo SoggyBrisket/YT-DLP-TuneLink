@@ -218,6 +218,9 @@ class LinkSession internal constructor(
     /** One of the messages of the remote control. Doesn't wait. */
     fun sendRemote(type: String, vararg fields: Pair<String, Any?>) = send(encode("remote.$type", *fields))
 
+    /** To the plugin with this id on the other device. Doesn't wait. */
+    fun sendPlugin(plugin: String, data: Map<String, Any?>) = send(encode("plugin", "plugin" to plugin, "data" to data))
+
     /** The lyrics that the other device has. Throws [RemoteError] if there are none. */
     fun lyrics(trackId: String): Lyrics? = readLyrics(trackId)
 
@@ -502,7 +505,7 @@ class LinkSession internal constructor(
             "sync.part", "sync.end", "files.part", "files.end", "extras.part", "extras.end", "lyrics", "error" ->
                 waiting[m.long("req")]?.put(Message(m))
             "library.changed" -> announce(changeAnnounced) { onLibraryChanged() }
-            "remote.now" -> callbacks.execute { onRemote(m) }
+            "remote.now", "plugin" -> callbacks.execute { onRemote(m) }
             "wifi.want" -> announce(wifiAnnounced) { onWifiWanted() }
             "unpaired" -> {
                 store.removePeer(peer)
