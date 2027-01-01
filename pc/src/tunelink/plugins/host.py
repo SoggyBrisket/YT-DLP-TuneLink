@@ -16,7 +16,9 @@ To the plugin, by `t`:
             ms (its length or null), playing, looking (for lyrics), and lyrics: null, or timed,
             source and lines, each with its time in ms or null. Without a song, id is "".
             Only with the permission `song` (4). Also file: where the whole song lies on this PC,
-            or "", and large: whether its large cover is on the screen (5)
+            or "", and large: whether its large cover is on the screen (5). Also cover: where
+            TuneLink keeps the song's picture (JPEG, PNG or WebP), or "". A song that is only
+            streamed has one too, while the sound file may have none in it (6)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them

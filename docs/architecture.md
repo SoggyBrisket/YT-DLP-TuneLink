@@ -219,6 +219,8 @@ ytmusicapi client without one.
 1. YouTube Music's page for the playing song gives the album, the year, the cover and often lyrics.
 2. If there is no such cover, the song's own picture or the video's still is used. Pictures come only from
    ytimg.com, ggpht.com and googleusercontent.com.
+   Of a video's still the plain JPEG is taken, because the address in a search gives a WebP, which can't be written
+   into the file. A plugin is told where the saved cover lies, so a streamed song has one there too.
 3. If YouTube Music has no lyrics with times, [LRCLIB](https://lrclib.net) is asked, a free lyrics site that needs no key.
    **It is sent the song's title, artist, album and length, and like any website it sees the internet address
    of the device.** Nothing else is sent. A switch in Settings turns this off; it is on at first. Its
