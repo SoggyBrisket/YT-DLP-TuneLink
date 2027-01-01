@@ -25,7 +25,7 @@ jobs:
           cat > /tmp/edit.py <<'P'
           import re
           p = "android/device-tests/run-on-fold.sh"; s = open(p).read()
-          old = 'timeout 900 adb logcat -G 16M; adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"'
+          old = 'timeout 900 adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"'
           assert old in s
           bt = 'echo "@@ bt $n"; adb shell dumpsys bluetooth_manager | grep -iE -A30 "^ *(enabled|state|Enable log|Bluetooth Status|.*crash)" | head -60; '
           new = 'for n in 0; do ' + bt + 'echo "@@ run $n"; adb logcat -G 16M; adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"; done; n=end; ' + bt
