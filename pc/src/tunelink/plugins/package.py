@@ -26,7 +26,8 @@ MAX_PACKAGE, MAX_UNPACKED, MAX_FILES, MAX_MANIFEST = 10_000_000, 30_000_000, 200
 # What a plugin may ask TuneLink for, in words for the person.
 PERMISSIONS = {
     "sound": "It gets the sound of the music that plays.",
-    "song": "It sees which song plays and its lyrics, and can go on to the next song.",
+    "song": "It sees which song plays, its lyrics and files of your songs, and can go on to the"
+    " next song.",
     "cover": "It can show a video in place of the large cover.",
     "devices": "It sees the names of your linked devices, and can send messages to TuneLink there.",
 }

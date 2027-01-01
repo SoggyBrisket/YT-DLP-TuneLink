@@ -15,7 +15,7 @@ from test_ui_podcasts import until
 
 from tunelink.core.model import Track
 from tunelink.plugins import package
-from tunelink.plugins.host import CoverVideo, checked_cover
+from tunelink.plugins.host import CoverVideo, checked_cover, checked_items
 from tunelink.ui.controller import Route
 from tunelink.ui.player import Player
 
@@ -142,3 +142,52 @@ def test_only_a_plugin_that_may_gets_the_place_of_the_cover(app, window, song): 
     assert not desk._song()["large"]
     desk.switch("may", False)
     until(app, lambda: desk.cover is None)
+
+
+def test_a_plugin_shows_a_video_on_its_page(app, window, web):  # noqa: F811
+    bad = {"kind": "video", "id": "v", "text": "Preview", "url": "http://example.com/video"}
+    assert checked_items([bad]) == []
+    desk = window.app.plugins
+    window.show()
+    desk.install(package.read_package(packed()))
+    desk.switch("small", True)
+    until(app, lambda: desk.hosts["small"].items)
+    host = desk.hosts["small"]
+    host._take({"t": "panel", "items": [bad | {"url": web + "video"}]})
+    preview = window.page.panel._widgets["v"].inner
+    playing = lambda: not preview._player.source().isEmpty()  # noqa: E731
+    until(app, lambda: not preview._picture.isNull())
+    assert preview._player.audioOutput() is None and playing()
+    assert abs(preview.width() / preview.height() - 16 / 9) < 0.05 and preview.width() > 300
+    window.resize(1240, 900)
+    until(app, lambda: preview.width() == 560)
+    box = window.page.panel._widgets["v"]
+    assert box.height() < preview.height() + 50  # no gaps
+    window.open(Route("home"))
+    assert not playing()
+    window.open(Route("plugin", "small"))
+    assert window.page.panel._widgets["v"].inner._url == web + "video"
+    desk.stop()
+
+
+def test_a_plugin_gets_any_song_for_its_preview(app, window, tmp_path, monkeypatch):  # noqa: F811
+    desk, a = window.app.plugins, window.app
+    assert desk._sample() == {"id": "", "title": "", "file": "", "cover": ""}
+    for id in "ab":
+        song = Track(id=f"yt:abcdefghij{id}", title=f"Song {id}", artists=("Rosa",))
+        a.store.add_track(song)
+        (tmp_path / id).write_bytes(id.encode() * 1000)
+        a.media.adopt(song.id, tmp_path / id, "audio/mp4")
+    titles = [desk._sample()["title"] for _ in range(6)]
+    assert set(titles) == {"Song a", "Song b"}
+    assert all(x != y for x, y in zip(titles, titles[1:], strict=False))
+    assert os.path.isfile(desk._sample()["file"])
+    asked = []
+    monkeypatch.setattr(desk, "_sample", lambda: asked.append(1) or {"file": ""})
+    for id, may in (("may", ["song"]), ("maynot", ["cover"])):
+        manifest = MANIFEST | {"id": id, "permissions": may}
+        desk.install(package.read_package(packed(manifest=manifest)))
+        desk.switch(id, True)
+        desk.hosts[id]._take({"t": "sample"})
+    assert asked == [1]
+    desk.stop()

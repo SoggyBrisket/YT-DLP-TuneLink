@@ -22,6 +22,8 @@ To the plugin, by `t`:
     devices devices: the linked devices that can be reached now, each with id and name, whenever
             that changes. Only with the permission `devices` (6)
     heard   device, name, data: from the same plugin on a linked device. Needs `devices` too (6)
+    sample  id, title, file and cover (its picture's file, or "") of a song on this PC, as an
+            answer to `sample`. All are "" if there is none (6)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them
@@ -41,6 +43,8 @@ From the plugin:
             video is later]. Without a url, the cover comes back. Needs the permission `cover` (5)
     tell    device (its id), data: an object of at most 4,000 bytes for the same plugin on that
             device. Lost if it can't be reached. Needs the permission `devices` (6)
+    sample  asks for any song on this PC, to show on its page what it does. Only with the
+            permission `song` (6)
 (2), (3), (4), (5) and (6) came with that version of the messages. Anything else is passed over, so
 that both sides can learn new words.
 """
@@ -79,6 +83,8 @@ ITEMS: dict[str, dict[str, type]] = {
     "button": {"text": str},
     "link": {"text": str, "url": str},
     "meter": {"text": str, "value": int},  # 0 to 100
+    # A silent one that goes on and on while the page is open. url is like that of `cover` (6)
+    "video": {"text": str, "url": str},
 }
 
 
@@ -124,6 +130,8 @@ def checked_items(value: object) -> list[dict[str, Any]]:
             continue
         if kind == "link" and not is_link(item["url"]):
             continue
+        if kind == "video" and not _HERE.fullmatch(item["url"]):
+            continue
         made = {k: item[k][:1000] if fields[k] is str else item[k] for k in fields}
         if kind == "choice":
             made["options"] = [
@@ -146,6 +154,7 @@ class Host(QObject):
     search_wanted = Signal(str)
     pause_wanted = Signal()
     next_wanted = Signal()
+    sample_wanted = Signal()
     cover_wanted = Signal(object)  # a CoverVideo or None
     tells = Signal(str, object)  # a linked device's id, and data for it
     asks = Signal(str, object)  # another plugin's id, and data for it
@@ -254,6 +263,8 @@ class Host(QObject):
             self.pause_wanted.emit()
         elif t == "next" and "song" in self.manifest.permissions:
             self.next_wanted.emit()
+        elif t == "sample" and "song" in self.manifest.permissions:
+            self.sample_wanted.emit()
         elif t == "cover" and "cover" in self.manifest.permissions:
             self.cover_wanted.emit(checked_cover(m))
         elif t == "tell" and "devices" in self.manifest.permissions:
