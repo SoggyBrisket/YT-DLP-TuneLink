@@ -6,8 +6,11 @@ import android.os.Build
 import android.os.SystemClock
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.disk.DiskCache
 import coil3.disk.directory
+import coil3.network.ConnectivityChecker
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +34,8 @@ import tunelink.link.IdentityFile
 import tunelink.link.LinkConnector
 import tunelink.media.HelperSongFiles
 import tunelink.media.HelperYouTube
+import tunelink.media.PictureLog
+import tunelink.media.pictureClient
 import tunelink.phone.BluetoothDialer
 import tunelink.phone.PreferenceValues
 import tunelink.phone.SongDecoder
@@ -79,13 +84,18 @@ class TuneLinkApplication : Application() {
     /** Null for a moment after the start. */
     val app: StateFlow<App?> = built.asStateFlow()
 
+    private val pictures = PictureLog()
+
+    @OptIn(ExperimentalCoilApi::class)
     override fun onCreate() {
         super.onCreate()
         SingletonImageLoader.setSafe { context ->
             val most = settings.pictureSpace.state.value.takeIf { it > 0 } ?: Long.MAX_VALUE
             // The folder that Coil uses by itself, which earlier versions of the app left to it.
             val cache = DiskCache.Builder().directory(context.cacheDir.resolve("coil3_disk_cache")).maxSizeBytes(most)
-            ImageLoader.Builder(context).diskCache { cache.build() }.build()
+            // Coil would ask for nothing while Android calls the network offline, which it can do with a VPN that works.
+            val web = OkHttpNetworkFetcherFactory(callFactory = { pictureClient(pictures) }, connectivityChecker = { ConnectivityChecker.ONLINE })
+            ImageLoader.Builder(context).diskCache { cache.build() }.components { add(web) }.build()
         }
         scope.launch(Dispatchers.IO) {
             val store = Store(AndroidDatabase(this@TuneLinkApplication))
@@ -111,6 +121,7 @@ class TuneLinkApplication : Application() {
                 ),
                 homeNetwork = HomeNetwork(wifi::open, wifi::isOnVpn),
                 listening = SongDecoder,
+                pictures = pictures,
                 makePlayer = { player.also { p -> p.use(it) } },
             )
             app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)

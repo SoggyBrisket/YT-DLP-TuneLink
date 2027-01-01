@@ -437,13 +437,15 @@ class ScreensTest {
         val cover = "https://lh3.googleusercontent.com/x=w120-h120"
         val still = "https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"
         stage.platform.broken[cover] = 0
+        val other = "https://img.youtube.com/vi/abcdefghijk/mqdefault.jpg"
         stage.platform.broken[still] = 0
+        stage.platform.broken[other] = 0
         val scene = ImageComposeScene(100, 100, Density(1f), screenThread) {
             CompositionLocalProvider(LocalPlatform provides stage.platform) { Picture(cover, "yt:abcdefghijk", Modifier) }
         }
         try {
-            scene.settle()
-            assertEquals(mapOf(cover to 1, still to 1), stage.platform.broken.toMap()) // both, and then it rests
+            repeat(2) { scene.settle() }
+            assertEquals(mapOf(cover to 1, still to 1, other to 1), stage.platform.broken.toMap()) // each once, and then it rests
             stage.platform.broken.remove(cover) // the internet is back
             val end = System.nanoTime() + 5_000_000_000
             while (cover !in stage.platform.pictures && System.nanoTime() < end) scene.settle()
@@ -453,6 +455,24 @@ class ScreensTest {
             scene.close()
         }
         assertEquals(listOf(2_000L, 10_000L, 30_000L, 60_000L, 60_000L), (1..5).map(::pauseAfter))
+    }
+
+    @Test fun `settings say why pictures didn't load`() {
+        val log = stage.app.pictures
+        repeat(41) { log.loaded() }
+        repeat(12) { log.failed("i.ytimg.com", "no answer in time") }
+        repeat(3) { log.failed("lh3.googleusercontent.com", "refused with code 429") }
+        log.troubled("i.ytimg.com", "no answer in time over IPv6")
+        assertEquals(
+            "Since the start, 41 loaded and 15 tries failed.\ni.ytimg.com: no answer in time (12×)\n" +
+                "lh3.googleusercontent.com: refused with code 429 (3×)\ni.ytimg.com: no answer in time over IPv6 (1×)",
+            pictureTrouble(log.report.value),
+        )
+        both { shape ->
+            nav.open(Route.Settings)
+            nav.settingsTab = SettingsTab.STORAGE
+            settle("$shape-settings-picture-trouble")
+        }
     }
 
     @Test fun `a song that is on its way`() = both { shape ->

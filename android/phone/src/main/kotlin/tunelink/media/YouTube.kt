@@ -50,6 +50,9 @@ val Track.largePicture: String?
 /** The small still that every video has. */
 fun stillOf(videoId: String) = "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
 
+/** The same still from YouTube's own site, for when the picture site can't be reached. */
+fun otherStillOf(videoId: String) = "https://img.youtube.com/vi/$videoId/mqdefault.jpg"
+
 /** For a tile in a row. The page that it opens has the large one. */
 val Card.picture: String?
     get() = safePicture(thumbnailUrl)?.let { smallPicture(it, CARD_SIDE) }

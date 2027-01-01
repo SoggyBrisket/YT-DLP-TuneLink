@@ -29,6 +29,7 @@ import tunelink.media.AccountInfo
 import tunelink.media.Downloads
 import tunelink.media.Extras
 import tunelink.media.Imports
+import tunelink.media.PictureLog
 import tunelink.media.SongFiles
 import tunelink.media.Translations
 import tunelink.media.YouTube
@@ -65,6 +66,8 @@ class App(
     val homeNetwork: HomeNetwork = HomeNetwork(),
     /** For [levels]. */
     listening: Listening = Listening { throw IOException("nothing listens") },
+    /** Why pictures from the web didn't load. */
+    val pictures: PictureLog = PictureLog(),
     makePlayer: (App) -> Player,
 ) {
     val library = Library(store, audio) { devices.libraryEdited() }

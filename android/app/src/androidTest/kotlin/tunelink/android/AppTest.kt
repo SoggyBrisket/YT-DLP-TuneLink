@@ -363,7 +363,7 @@ class AppTest {
         if (gear.isNotEmpty()) rule.onNodeWithContentDescription("Settings").performClick() else rule.onNodeWithText("Settings").performClick()
         rule.onNodeWithText("Play songs from YouTube when the queue reaches them").assertExists() // what is further down isn't made yet
         rule.onNode(hasText("Storage") and !isSelected()).performClick()
-        rule.onNodeWithText("Space for pictures").assertExists()
+        waitFor("the sizes on the storage tab") { rule.onAllNodesWithText("Space for pictures").fetchSemanticsNodes().isNotEmpty() }
         picture("settings")
     }
 

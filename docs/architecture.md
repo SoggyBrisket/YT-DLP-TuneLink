@@ -233,6 +233,9 @@ Translate switched on and looks at lyrics that aren't surely in their language. 
 own browser tools use. It needs no key, but isn't documented, so it can stop working: then the lyrics say so and stay
 as they are. **It is sent the words of the song and the language to translate to, and sees the internet address of
 the device.** No title, no account. The answer is kept with the song.
+Google also names a language for each line, but often a wrong one, so that decides nothing: a line has no translation
+only if Google gives the same words back. Lines in Chinese characters are sent as Japanese if the song has kana, or
+else as Chinese.
 
 A download looks these up at the same time and waits at most 10 seconds for them. They are saved, and written
 into the file if it is an m4a, before its SHA-256 is taken. Files that were already saved, and other types, are

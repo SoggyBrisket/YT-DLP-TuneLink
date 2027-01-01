@@ -10,6 +10,7 @@ dependencies {
     api(project(":core"))
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("com.google.zxing:core:3.6.0")
+    api("com.squareup.okhttp3:okhttp:4.12.1") // the one that Coil brings
     compileOnly("org.robolectric:android-all:16-robolectric-13921718-2")
 
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")

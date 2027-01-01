@@ -26,24 +26,51 @@ class Web:
     def json(self):
         if self.body is not None:
             return json.loads(self.body)
-        return [self.words.get(q, [f"<{q}>", "ja"]) for q in self.asked[-1][2]]
+        found = [self.words.get(q, [f"new {q}", "ja"]) for q in self.asked[-1][2]]
+        return found if self.asked[-1][1]["sl"] == "auto" else [words for words, _ in found]
 
 
 def test_each_line_gets_its_own_translation():
-    web = Web({"Oh yeah": ["Oh yeah", "en"], "Adiós": ["Bye\nbye", "es"], "Taxi": ["taxi", "fr"]})
-    lines = ["夜", "", "Oh yeah", "夜", "♪ …", "Adiós", "Taxi"]
-    assert translate(lines, "en", web) == ["<夜>", "", "", "<夜>", "", "Bye bye", ""]
+    # The languages are as wrong as Google's often are.
+    web = Web(
+        {
+            "Noche": ["Night", "en"],
+            "Oh yeah": ["Oh yeah", "en"],
+            "Adiós": ["Bye\nbye", "es"],
+            "Taxi": ["taxi", "fr"],
+        }
+    )
+    lines = ["Noche", "", "Oh yeah", "Noche", "♪ …", "Adiós", "Taxi"]
+    assert translate(lines, "en", web) == ["Night", "", "", "Night", "", "Bye bye", ""]
     [(url, params, sent)] = web.asked
     assert url.startswith("https://translate.googleapis.com/")
     assert params == {"client": "gtx", "sl": "auto", "tl": "en"}
-    assert sent == ["夜", "Oh yeah", "Adiós", "Taxi"]  # nothing else, and each once
+    assert sent == ["Noche", "Oh yeah", "Adiós", "Taxi"]  # nothing else, and each once
+
+
+def test_chinese_characters_are_chinese_unless_there_is_kana():
+    def asked(lines, to="en"):
+        web = Web()
+        got = translate(lines, to, web)
+        return got, [(params["sl"], sent) for _, params, sent in web.asked]
+
+    got, sent = asked(["Unrest is", "潮汐退去時", "但或許"])
+    assert got == ["new Unrest is", "new 潮汐退去時", "new 但或許"]
+    assert sent == [("auto", ["Unrest is"]), ("zh-CN", ["潮汐退去時", "但或許"])]
+    assert asked(["夜に", "夜空"])[1] == [("auto", ["夜に"]), ("ja", ["夜空"])]
+    assert asked(["夜に", "夜空"], "ja") == (["new 夜に", ""], [("auto", ["夜に"])])
+
+
+def test_only_the_same_words_need_no_translation():
+    web = Web({"¡Fonsi!": ["Fonsi!", "es"], "Vi": ["I saw", "en"], "Sí, sí": ["Yes, yes", "en"]})
+    assert translate(["¡Fonsi!", "Vi", "Sí, sí"], "en", web) == ["", "I saw", "Yes, yes"]
 
 
 def test_long_lyrics_are_sent_in_parts():
     lines = [f"línea {n} " + "x" * 90 for n in range(150)] + ["y" * 5000, "fin"]
     web = Web()
     got = translate(lines, "en", web)
-    assert got[149] == f"<{lines[149]}>" and got[150] == "" and got[151] == "<fin>"
+    assert got[149] == f"new {lines[149]}" and got[150] == "" and got[151] == "new fin"
     assert all(sum(map(len, sent)) <= 4000 for _, _, sent in web.asked)
 
 

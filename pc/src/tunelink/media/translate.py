@@ -8,6 +8,7 @@ translate to, nothing else: docs/architecture.md.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -32,6 +33,10 @@ LANGUAGES = {
     "zh-CN": "简体中文", "zh-TW": "繁體中文",
 }  # fmt: skip
 
+_SIGNS = re.compile("[\u3400-\u4dbf\u4e00-\u9fff]")
+_KANA = re.compile("[\u3041-\u30fa]")
+_KANA_HANGUL = re.compile("[\u3041-\u30fa\uac00-\ud7a3]")
+
 
 class TranslateError(Exception):
     """Its text is for the person."""
@@ -49,8 +54,19 @@ def checked_language(code: Any, system: str = "en") -> str:
 
 
 def translate(lines: Sequence[str], to: str, web: Any = None) -> list[str]:
-    """One for each line. Empty if it has no words, or is already in that language."""
+    """One for each line. Empty if it has no words, or Google gives the same back."""
     todo = list(dict.fromkeys(line for line in lines if any(map(str.isalpha, line))))
+    # Google takes some lines in Chinese characters for another language, so it is told which it is.
+    signs = [line for line in todo if _SIGNS.search(line) and not _KANA_HANGUL.search(line)]
+    rest = [line for line in todo if line not in set(signs)]
+    language = "ja" if any(map(_KANA.search, rest)) else "zh-CN"
+    done = _all(rest, "auto", to, web)
+    if language != to:
+        done |= _all(signs, language, to, web)
+    return [done.get(line, "") for line in lines]
+
+
+def _all(todo: list[str], language: str, to: str, web: Any) -> dict[str, str]:
     done: dict[str, str] = {}
     while todo:
         some, length = [], 0
@@ -60,12 +76,12 @@ def translate(lines: Sequence[str], to: str, web: Any = None) -> list[str]:
         if not some:  # a single line this long isn't a line of a song
             todo.pop(0)
             continue
-        done.update(zip(some, _ask(some, to, web or requests), strict=True))
-    return [done.get(line, "") for line in lines]
+        done.update(zip(some, _ask(some, language, to, web or requests), strict=True))
+    return done
 
 
-def _ask(lines: list[str], to: str, web: Any) -> list[str]:
-    ask = {"client": "gtx", "sl": "auto", "tl": to}
+def _ask(lines: list[str], language: str, to: str, web: Any) -> list[str]:
+    ask = {"client": "gtx", "sl": language, "tl": to}
     try:
         r = web.post(ADDRESS, params=ask, data={"q": lines}, timeout=TIMEOUT, allow_redirects=False)
     except requests.RequestException as e:
@@ -80,12 +96,20 @@ def _ask(lines: list[str], to: str, web: Any) -> list[str]:
         answer = r.json()
         if len(answer) != len(lines):
             raise ValueError("another number of lines")
-        return [_said(line, *pair, to) for line, pair in zip(lines, answer, strict=True)]
+        # Only asked to find out the language, it says for each line which it was. That is often
+        # wrong, also for lines that it translated well, so it isn't used.
+        said = [words for words, _ in answer] if language == "auto" else answer
+        return [_new(line, words) for line, words in zip(lines, said, strict=True)]
     except (AttributeError, TypeError, ValueError) as e:
         log.info("no translation: %s", type(e).__name__)
         raise TranslateError(_ODD) from e
 
 
-def _said(line: str, words: str, language: str, to: str) -> str:
+def _new(line: str, words: str) -> str:
+    """Empty if it only says the same again."""
     words = clean(words).replace("\n", " ")
-    return "" if language == to or words.casefold() == line.casefold() else words
+    return "" if _letters(words) == _letters(line) else words
+
+
+def _letters(text: str) -> str:
+    return "".join(filter(str.isalnum, text.casefold()))

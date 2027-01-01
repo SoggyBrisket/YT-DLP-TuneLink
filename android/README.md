@@ -110,6 +110,8 @@ For Wi-Fi, keep one `val wifi = WifiLinks(connector, store, onChange, onLibraryC
   be used is in `docs/account.md`.
 - `Extras` keeps covers, details and lyrics, and looks up what songs lack while the app is open or playing. The
   screens take saved covers from `LocalPictures`, as `file://` addresses.
+- `pictureClient` loads pictures from the web, with short waits, because a VPN can leave a connection without any
+  answer. `PictureLog` counts what went wrong, by site, for Settings, Storage.
 - The queue holds songs that aren't here yet. `SongDataSource` finds each one when the player opens it: on
   this phone, on a connected PC, or on YouTube. From there it plays while
   it arrives, into `PlayedSongs`, which keeps the last few and gives `Downloads` its copy when one is saved.

@@ -45,8 +45,10 @@ class Lyrics:
 
     @property
     def mark(self) -> str:
-        """Changes with the words, not with their times. A translation belongs to it."""
-        words = "\n".join(words for _, words in self.lines())
+        """Changes with the words, not with their times. A translation belongs to it.
+
+        The number in front makes all translations anew: those of 0.14.0 lacked lines."""
+        words = "2\n" + "\n".join(words for _, words in self.lines())
         return hashlib.sha256(words.encode()).hexdigest()
 
     @property

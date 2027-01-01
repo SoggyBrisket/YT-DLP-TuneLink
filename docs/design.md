@@ -205,7 +205,8 @@ lightest part needs: at most 38% lightness under the title and buttons, 22% unde
   device can send any address. Never wait for them. A cover saved on the device is used first. On the phone, songs show a small one until they are played or
   downloaded; then the large one is fetched and kept, for a song that was only played as long as its copy. One that
   can't be loaded is asked for again after 2, 10, 30 and then every 60 seconds while it is in sight; meanwhile a
-  song shows the still of its video, or a coloured stand-in. The others take
+  song shows the still of its video, from i.ytimg.com or else img.youtube.com, or a coloured stand-in. An address that doesn't answer is given
+  up after seconds, IPv4 ones come first, and Settings, Storage lists why pictures didn't load. The others take
   1 GB on disk, or what the person chose in Settings, up to no limit; the oldest go first. The PC keeps 64 MB in memory.
 - **Lyrics** open with the lyrics button of the player. On the PC they share the place of the queue in Now
   playing; on the phone they take the place of the cover. With times, the line being sung is in Text,

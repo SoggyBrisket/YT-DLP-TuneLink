@@ -31,9 +31,12 @@ data class Lyrics(
             lines().any { it.words.isNotBlank() }
     }
 
-    /** Changes with the words, not with their times. A translation belongs to it. */
+    /**
+     * Changes with the words, not with their times. A translation belongs to it. The number in front makes all
+     * translations anew: those of 0.14.0 lacked lines.
+     */
     val mark: String get() =
-        MessageDigest.getInstance("SHA-256").digest(lines().joinToString("\n") { it.words }.toByteArray())
+        MessageDigest.getInstance("SHA-256").digest(("2\n" + lines().joinToString("\n") { it.words }).toByteArray())
             .joinToString("") { "%02x".format(it) }
 
     /**

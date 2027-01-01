@@ -53,6 +53,7 @@ import tunelink.media.Card
 import tunelink.media.Download
 import tunelink.media.Kind
 import tunelink.media.picture
+import tunelink.media.otherStillOf
 import tunelink.media.stillOf
 
 /** The covers saved on this phone, by track id. */
@@ -71,7 +72,7 @@ fun Picture(url: String?, seed: String, modifier: Modifier, shape: Shape = Corne
     val colors = remember(seed) { coverColors(seed).toList() }
     Box(modifier.clip(shape).background(Brush.linearGradient(colors)), Alignment.Center) {
         Icon(Icons.Music, null, Modifier.fillMaxSize(0.4f), tint = Color.White.copy(alpha = 0.75f))
-        val places = remember(url, seed) { listOfNotNull(url, Track(seed, "").videoId?.let(::stillOf)).distinct() }
+        val places = remember(url, seed) { (listOfNotNull(url) + stills(seed)).distinct() }
         if (url == null) return@Box
         var failures by remember(places) { mutableStateOf(0) }
         var tried by remember(places) { mutableStateOf(0) } // is behind the failures while it waits
@@ -84,6 +85,8 @@ fun Picture(url: String?, seed: String, modifier: Modifier, shape: Shape = Corne
         }
     }
 }
+
+private fun stills(id: String) = Track(id, "").videoId?.let { listOf(stillOf(it), otherStillOf(it)) }.orEmpty()
 
 /** Milliseconds until a picture is asked for again, once all its addresses failed so many times. */
 internal fun pauseAfter(rounds: Int): Long = listOf(2_000L, 10_000L, 30_000L).getOrElse(rounds - 1) { 60_000L }

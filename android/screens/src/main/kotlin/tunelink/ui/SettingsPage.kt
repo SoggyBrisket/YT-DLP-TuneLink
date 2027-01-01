@@ -56,6 +56,7 @@ import tunelink.App
 import tunelink.Storage
 import tunelink.media.AccountInfo
 import tunelink.media.MediaFailed
+import tunelink.media.PictureReport
 import tunelink.media.Translations
 import tunelink.play.PlayedSongs
 import tunelink.play.Sleep
@@ -284,6 +285,7 @@ private fun StoragePanel(app: App) {
     val kept by app.settings.playedSongs.state.collectAsState()
     var chosen by remember(kept) { mutableStateOf(kept) } // counts once the finger is lifted
     val space by app.settings.pictureSpace.state.collectAsState()
+    val web by app.pictures.report.collectAsState()
     val s = storage
     Panel {
         if (s == null) return@Panel Text("One moment", color = look.muted)
@@ -320,8 +322,20 @@ private fun StoragePanel(app: App) {
                 "choice counts from the next start of TuneLink.",
             style = MaterialTheme.typography.bodySmall, color = look.muted,
         )
+        if (web.problems.isNotEmpty()) {
+            Text("Trouble with pictures", style = MaterialTheme.typography.bodyLarge, color = look.text)
+            Text(pictureTrouble(web), style = MaterialTheme.typography.bodySmall, color = look.muted)
+        }
     }
 }
+
+/** For the person to read out or photograph, so that the cause can be found. */
+internal fun pictureTrouble(report: PictureReport): String {
+    val most = report.problems.entries.sortedByDescending { it.value }.take(MOST_TROUBLES).map { (what, times) -> "$what ($times×)" }
+    return (listOf("Since the start, ${report.loaded} loaded and ${report.failed} tries failed.") + most).joinToString("\n")
+}
+
+private const val MOST_TROUBLES = 6
 
 private val PICTURE_SPACE =
     listOf("250 MB" to 250_000_000L, "1 GB" to 1_000_000_000L, "5 GB" to 5_000_000_000L, "No limit" to 0L)
