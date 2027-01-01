@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QCursor
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
 from tunelink.core.podcasts import Episode
@@ -15,6 +15,7 @@ from .icons import IconButton
 from .pages import Button, Choice
 from .playerbar import Elided, LineSlider
 from .podcast_desk import day_text
+from .sound_output import Output
 from .theme import PAGE_MARGIN
 from .video import Video, keep_screen_on
 
@@ -79,7 +80,7 @@ class WatchPage(QWidget):
         self._mouse = QPoint()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
-        self._audio = QAudioOutput(self)
+        self._audio = Output(self)
         self.player = QMediaPlayer(self)
         self.player.setAudioOutput(self._audio)
         self.video = Video()

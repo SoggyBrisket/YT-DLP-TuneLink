@@ -23,7 +23,6 @@ from PySide6.QtMultimedia import (
     QAudioBuffer,
     QAudioBufferOutput,
     QAudioFormat,
-    QAudioOutput,
     QMediaPlayer,
 )
 
@@ -36,6 +35,7 @@ from tunelink.media.played import PlayedSongs, Reading
 from tunelink.media.service import SUFFIX_BY_MIME, MediaFolder
 
 from .devices_stream import RemoteAudio, RemoteDevice
+from .sound_output import Output
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ class Player(QObject):
         self._fill_timer.timeout.connect(self._fill)
 
         self.queue_changed.connect(self._look_again)
-        self._audio = QAudioOutput(self)
+        self._audio = Output(self)
         self._shared: QAudioBufferOutput | None = None
         self._volume = self._audio.volume()  # what the person chose
         self._evens = True
