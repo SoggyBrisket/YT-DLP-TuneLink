@@ -131,19 +131,7 @@ def main() -> None:
         wait.timeout.connect(look)
         wait.start()
 
-    lines: list[str] = []
-
-    def look_at_options(window: SignInWindow) -> None:
-        picture(window)
-        ask = threading.Thread(target=lambda: lines.append(browser_command_lines()), daemon=True)
-        QTimer.singleShot(2000, ask.start)
-
-    answers, seen = run(app, base, "/login", look_at_options)
-    # Or Google would tie the sign-in to this browser, and it would end soon for TuneLink.
-    off = [part for line in lines for part in line.split() if "DeviceBoundSessions" in part]
-    print("switched off:", off[:1])
-    assert off and all("disable-features" in part for part in off)
-    assert all("EnableBoundSessionCredentials" in part for part in off)
+    answers, seen = run(app, base, "/login", picture)
     print("addresses:", seen, "\nbrowser:", asked[0][2])
     assert answers == [{"status": "signed_in", "cookies": {NEEDED: SECRET, "OTHER": "1"}}]
     assert "http://127.0.0.1:1/away" in seen and base + "/help" in seen
@@ -153,6 +141,24 @@ def main() -> None:
     answers, _ = run(app, base, "/again", lambda w: QTimer.singleShot(6000, w.close))
     assert answers == [{"status": "closed"}]
     assert [cookie for path, cookie, _ in asked if path == "/again"] == [""]
+
+    # Google must not tie the sign-in to this browser, or it would end soon for TuneLink.
+    lines: list[str] = []
+
+    def look_at_options(window: SignInWindow) -> None:
+        """While the browser runs. The window stays open until the answer is there."""
+        ask = threading.Thread(target=lambda: lines.append(browser_command_lines()), daemon=True)
+        QTimer.singleShot(4000, window, ask.start)
+        wait = QTimer(window, interval=200)
+        wait.timeout.connect(lambda: lines and (wait.stop(), window.close()))
+        wait.start()
+
+    run(app, base, "/options", look_at_options)
+    options = [part for part in " ".join(lines).split() if part.startswith("--")]
+    off = [part for part in options if "DeviceBoundSessions" in part]
+    print(f"the browser has {len(options)} options, among them: {off[:1]}")
+    assert options and off and all(part.startswith("--disable-features=") for part in off)
+    assert all("EnableBoundSessionCredentials" in part for part in off)
 
     # Google sometimes asks for more after signing in. There is a way past that page.
     def past(window: SignInWindow) -> None:
