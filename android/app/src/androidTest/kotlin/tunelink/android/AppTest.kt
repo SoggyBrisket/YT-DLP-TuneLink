@@ -8,6 +8,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.webkit.CookieManager
+import android.webkit.WebView
 import android.view.ViewGroup
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
@@ -42,6 +44,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 import kotlin.math.PI
@@ -63,6 +66,7 @@ import org.junit.runner.RunWith
 import tunelink.App
 import tunelink.core.Track
 import tunelink.link.IdentityFile
+import tunelink.media.Renewal
 import tunelink.phone.SecretFile
 import tunelink.phone.SongDecoder
 import tunelink.phone.WifiSockets
@@ -371,6 +375,51 @@ class AppTest {
         // Search needs the internet; whether anyone is signed in does not.
         app.lookAtAccount()
         waitFor("the helper") { app.account.value != null }
+    }
+
+    /** Google isn't asked without a sign-in. A page that doesn't load must not look like an ended one. */
+    @Test fun theBrowserTellsTroubleFromAnEndedSignIn() {
+        val cookies = CookieManager.getInstance()
+        val browser = SignInBrowser(rule.activity)
+        try {
+            val empty = runBlocking { browser.forget(); browser.renew() }
+            assertTrue("$empty", empty is Renewal.Ended)
+            cookies.setCookie("https://music.youtube.com", "__Secure-3PAPISID=made-up; Secure; Path=/")
+            shell("svc wifi disable")
+            shell("svc data disable")
+            val offline = runBlocking { browser.renew() }
+            assertTrue("$offline", offline is Renewal.Unclear)
+        } finally {
+            shell("svc wifi enable")
+            shell("svc data enable")
+            runBlocking { browser.forget() }
+        }
+    }
+
+    /** The sign-in's pages are stood in for by made-up cookies and a made-up page at the real address. */
+    @Test fun theBrowserHandsOverTheNewestCookiesAndThenCloses() {
+        val cookies = CookieManager.getInstance()
+        val found = AtomicReference<String>()
+        val times = AtomicInteger()
+        val view = AtomicReference<WebView>()
+        rule.runOnUiThread {
+            view.set(WebView(rule.activity))
+            SignInBrowser.prepare(view.get()) { found.set(it); times.incrementAndGet() }
+            cookies.setCookie("https://music.youtube.com", "__Secure-3PAPISID=made-up; Secure; Path=/")
+            cookies.setCookie("https://music.youtube.com", "TURN=old; Secure; Path=/")
+            val page = "<script>setTimeout(() => document.cookie = 'TURN=new; Secure; Path=/', 300)</script>"
+            view.get().loadDataWithBaseURL("https://music.youtube.com/", page, "text/html", "utf-8", "https://music.youtube.com/")
+        }
+        try {
+            waitFor("the cookies") { found.get() != null }
+            assertTrue(found.get(), "TURN=new" in found.get() && "made-up" in found.get())
+            Thread.sleep(2500)
+            assertEquals(1, times.get())
+            rule.runOnUiThread { assertEquals("about:blank", view.get().url) }
+        } finally {
+            rule.runOnUiThread { view.get().destroy() }
+            runBlocking { SignInBrowser(rule.activity).forget() }
+        }
     }
 
     /**

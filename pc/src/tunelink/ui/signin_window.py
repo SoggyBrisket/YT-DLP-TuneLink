@@ -180,7 +180,8 @@ class SignInWindow(QWidget):
         elif self._quiet:
             self._stays = self._stays + 1 if stayed and self._browser.has_loaded else 0
             if self._stays == _ASKS_LOOKS:
-                self._finish({"status": WINDOW_CLOSED, "detail": "Google asks for the person"})
+                host = urlsplit(address).hostname or "Google"
+                self._finish({"status": WINDOW_CLOSED, "detail": f"{host} asks for you"})
         elif stayed and self.skip.isHidden():
             self._browser.cookies(self._google, self._show_skip)
 

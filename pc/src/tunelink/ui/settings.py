@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -312,8 +313,15 @@ class SettingsPage(ScrollPage):
                 " out removes the sign-in from this PC."
             )
             add(label(text, "muted", wrap=True))
+            if account.is_bound:
+                text = (
+                    "Google tied this sign-in to one browser, so it ends often. Sign out and sign"
+                    " in again once to get one that lasts."
+                )
+                add(label(text, "strong", wrap=True))
             self._song_switch()
             self._public_tip()
+            self._history()
             add(Button("Sign out", self._sign_out), 0, Qt.AlignmentFlag.AlignLeft)
             return
         if account.state == "expired":
@@ -351,6 +359,21 @@ class SettingsPage(ScrollPage):
         )
         add(label(text, "muted", wrap=True))
         self._public_tip()
+        self._history()
+
+    def _history(self) -> None:
+        """Says why a sign-in ended, in words that the person can pass on."""
+        history = self.app.account.history
+        if len(history) < 2:  # it only began
+            return
+        self._account.addWidget(label("What happened to your sign-in", "strong"))
+        lines = [
+            f"{time.strftime('%d %b, %H:%M', time.localtime(at))}: {what}"
+            for at, what in reversed(history)
+        ]
+        said = label("\n".join(lines), "muted", wrap=True)
+        said.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._account.addWidget(said)
 
     def _song_switch(self) -> None:
         fetcher = self.app.service.fetcher

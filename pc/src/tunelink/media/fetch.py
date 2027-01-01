@@ -98,6 +98,13 @@ class Fetcher:
                 why, with_cookies, cancel, lambda: _empty(folder), to_keep=to_keep
             )
         except SignInNeeded as e:
+            if e.refused:  # about the connection, so signing in again wouldn't help
+                raise YtDlpError(
+                    "YouTube isn't sure about this internet connection, and refuses songs even with"
+                    " your account. You are still signed in. This often happens with a VPN: try"
+                    " another server, or try again later.",
+                    refused=True,
+                ) from None
             raise YtDlpError(
                 f"{e.why} It didn't accept your sign-in for it either. If this happens with every"
                 " song, sign out and in again under Settings.",

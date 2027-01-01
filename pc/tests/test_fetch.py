@@ -181,9 +181,13 @@ def test_only_numbers_of_the_slider_count():
 
 def test_a_refused_account_is_not_tried_again(tmp_path):
     ytdlp = FakeYtDlp(guest=BOT, member=BOT)
-    with pytest.raises(YtDlpError, match="didn't accept your sign-in") as e:
+    with pytest.raises(YtDlpError, match="still signed in.*VPN") as e:
         ask(tmp_path, ytdlp)
-    assert e.value.refused and ytdlp.asked == [None, "cookies"]
+    assert e.value.refused and ytdlp.asked == [None, "cookies"] and not e.value.sign_in
+    with pytest.raises(YtDlpError, match="didn't accept your sign-in"):
+        other = tmp_path / "other"
+        other.mkdir()
+        ask(other, FakeYtDlp(guest=AGE, member=AGE))
 
 
 @pytest.fixture
