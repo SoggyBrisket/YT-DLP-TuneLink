@@ -5,11 +5,22 @@ from __future__ import annotations
 import colorsys
 import math
 import random
+import zlib
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
-from sound import SIZE, Ear
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QGuiApplication,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
+from sound import SIZE, Ear, place, reach
 
 WIDTH, HEIGHT = 1280, 720  # what everything is measured in. The picture can be smaller
 MIDDLE = QPointF(WIDTH / 2, HEIGHT / 2)
@@ -33,6 +44,12 @@ COLOURS = {  # hue from 0 to 1, saturation, value
 }
 GROUNDS = {"black": "Black", "tint": "A dark shade of the colors", "cover": "The cover, blurred"}
 STARS = 220
+SCALED = ("bars", "blocks")  # the shapes that can have a scale
+HERTZ = {50: "50 Hz", 100: "100", 200: "200", 500: "500", 1000: "1k", 2000: "2k", 5000: "5k",
+         10_000: "10k"}  # fmt: skip
+MIRRORED = (100, 500, 2000, 10_000)  # there is half the room
+DECIBELS = {0: "0 dB", **{n: f"\u2212{n}" for n in range(10, 60, 10)}}
+LETTERS = 24  # high
 _ROUND = Qt.PenCapStyle.RoundCap
 _ADD = QPainter.CompositionMode.CompositionMode_Plus
 
@@ -48,6 +65,7 @@ class Look:
     calm: float = 0.5
     mirror: bool = False
     glow: bool = True
+    scale: bool = False
 
 
 READY = {
@@ -71,43 +89,102 @@ def between(a: QColor, b: QColor, t: float) -> QColor:
     return QColor.fromHsvF((h1 + way * t) % 1, s1 + (s2 - s1) * t, v1 + (v2 - v1) * t)
 
 
-def colours_of(cover: QImage) -> tuple[QColor, QColor] | None:
-    """The two strongest colours of a picture, bright enough to be seen. None if it has none."""
+def across_cover(a: QColor, b: QColor, t: float) -> QColor:
+    """Between two colours of a cover. The hues between them may not be in it, so unless they are close,
+    one goes over into the other quickly."""
+    way = abs((b.hsvHueF() - a.hsvHueF() + 0.5) % 1 - 0.5)
+    if way < 0.2:
+        return between(a, b, t)
+    t = max(0.0, min(1.0, (t - 0.35) / 0.3))
+    t = t * t * (3 - 2 * t)
+    return QColor.fromRgbF(
+        *(x + (y - x) * t for x, y in zip(a.getRgbF()[:3], b.getRgbF()[:3], strict=True))
+    )
+
+
+def colours_of(cover: QImage) -> tuple[QColor, QColor]:
+    """The two strongest colours of a picture, made bright enough to be seen. Dark covers often have some
+    too. One in black and white gives silver."""
     small = cover.scaled(24, 24, mode=Qt.TransformationMode.SmoothTransformation)
     weights = [[0.0, 0.0, 0.0] for _ in range(12)]
     for y in range(small.height()):
         for x in range(small.width()):
             h, s, v = colorsys.rgb_to_hsv(*small.pixelColor(x, y).getRgbF()[:3])
-            w = weights[int(h * 12) % 12]
-            w[0] += s * s * v
-            w[1] += s * s * v * h
-            w[2] += s * s * v * s
+            if (strong := s * v) > 0.04:  # less is a grey with a cast
+                w = weights[int(h * 12) % 12]
+                w[0] += strong
+                w[1] += strong * h
+                w[2] += strong * s
+    if sum(w[0] for w in weights) < 0.015 * 24 * 24:
+        return QColor.fromHsvF(0.6, 0.06, 1.0), QColor.fromHsvF(0.6, 0.4, 0.95)
     best = max(range(12), key=lambda i: weights[i][0])
-    if weights[best][0] < 2:
-        return None
     others = [i for i in range(12) if 2 <= (i - best) % 12 <= 10]
     second = max(others, key=lambda i: weights[i][0])
-    if weights[second][0] < weights[best][0] * 0.08:
-        second = None
 
     def bright(i: int, turn: float = 0.0) -> QColor:
         total, hue, saturation = weights[i]
-        return QColor.fromHsvF((hue / total + turn) % 1, min(0.85, saturation / total + 0.2), 1.0)
+        full = min(0.85, max(0.4, saturation / total + 0.15))
+        return QColor.fromHsvF((hue / total + turn) % 1, full, 1.0)
 
-    return bright(best), bright(best, 0.1) if second is None else bright(second)
+    if weights[second][0] < weights[best][0] * 0.08:
+        return bright(best), bright(best, 0.1)
+    return bright(best), bright(second)
+
+
+def colours_for(name: str) -> tuple[QColor, QColor]:
+    """For a song without a cover: always the same ones, but others for another song."""
+    hue = zlib.crc32(name.encode()) / 2**32
+    return QColor.fromHsvF(hue, 0.7, 1.0), QColor.fromHsvF((hue + 0.16) % 1, 0.7, 1.0)
+
+
+def make_labels(heights: list[int]) -> dict[tuple[int, str], QImage]:
+    """The numbers of the scale, for pictures of these heights. Only the main thread may use fonts, so
+    they are drawn once, before anything else."""
+    app = None if QGuiApplication.instance() else QGuiApplication([])
+    out = {}
+    for high in set(heights):
+        font = QFont()
+        font.setPixelSize(round(LETTERS * high / HEIGHT))
+        metrics = QFontMetricsF(font)
+        for text in (*HERTZ.values(), *(HERTZ[f] for f in MIRRORED), *DECIBELS.values()):
+            size = math.ceil(metrics.horizontalAdvance(text)) + 2, math.ceil(metrics.height())
+            image = QImage(*size, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(0)
+            p = QPainter(image)
+            p.setFont(font)
+            p.setPen(QColor(255, 255, 255, 165))
+            p.drawText(QPointF(1, metrics.ascent()), text)
+            p.end()
+            out[high, text] = image
+    if app:
+        app.shutdown()
+    return out
 
 
 class Painter:
     """One song's pictures."""
 
-    def __init__(self, cover: QImage | None, size: tuple[int, int], fps: int) -> None:
-        self._cover, self._size, self._fps = cover, size, fps
-        self._own = colours_of(cover) if cover else None
+    def __init__(
+        self,
+        cover: QImage | None,
+        size: tuple[int, int],
+        fps: int,
+        name: str = "",
+        labels: dict[tuple[int, str], QImage] | None = None,
+    ) -> None:
+        self._size, self._fps, self._labels = size, fps, labels or {}
         self._look: Look | None = None
+        self._own = colours_for(name)
+        self._cover = None
+        if cover:
+            self.set_cover(cover)
         self._sky: list[list[float]] = []
         self._random = random.Random(1)
         self._turn = self._drift = 0.0
         self._caps: list[float] = []
+
+    def set_cover(self, cover: QImage) -> None:
+        self._cover, self._own, self._look = cover, colours_of(cover), None
 
     def draw(self, look: Look, ear: Ear, frame: int) -> QImage:
         if look != self._look:
@@ -152,10 +229,10 @@ class Painter:
 
     def _prepare(self, look: Look) -> None:
         self._look = look
-        own = self._own or (colour("purple"), colour("cyan"))
-        one = own[0] if look.first == "cover" else colour(look.first)
-        two = own[1] if look.second == "cover" else colour(look.second)
-        self._colours = [between(one, two, n / 63) for n in range(64)]
+        one = self._own[0] if look.first == "cover" else colour(look.first)
+        two = self._own[1] if look.second == "cover" else colour(look.second)
+        blend = across_cover if look.first == look.second == "cover" else between
+        self._colours = [blend(one, two, n / 63) for n in range(64)]
         self._caps = []
         across = QLinearGradient(0, 0, WIDTH, 0)
         for n in range(0, 64, 9):
@@ -186,9 +263,53 @@ class Painter:
             fill.setColorAt(0, one.darker(700))
             fill.setColorAt(1, two.darker(900))
             p.fillRect(0, 0, WIDTH, HEIGHT, fill)
+        if look.scale and look.shape in SCALED:
+            self._left, self._right, self._floor, self._most = (
+                WIDTH * 0.07, WIDTH * 0.97, HEIGHT * 0.88, HEIGHT * 0.79,
+            )  # fmt: skip
+            self._draw_scale(p, look)
+        elif look.shape == "blocks":
+            self._left, self._right, self._floor, self._most = (
+                WIDTH * 0.04, WIDTH * 0.96, HEIGHT * 0.92, HEIGHT * 0.84,
+            )  # fmt: skip
+        else:
+            self._left, self._right, self._floor, self._most = (
+                WIDTH * 0.05, WIDTH * 0.95, HEIGHT * 0.72, HEIGHT * 0.6,
+            )  # fmt: skip
         p.end()
         self._ground = ground
         self._disc = self._make_disc(one, two) if look.shape == "circle" else None
+
+    def _draw_scale(self, p: QPainter, look: Look) -> None:
+        """Behind the bars: where which frequency is, and how many dB below the loudest."""
+        thin = QPen(QColor(255, 255, 255, 30), 1.5)
+
+        def write(text: str, x: float, y: float, right: bool = False) -> None:
+            if label := self._labels.get((self._size[1], text)):
+                ratio = HEIGHT / self._size[1]
+                wide, high = label.width() * ratio, label.height() * ratio
+                at = QRectF(x - wide if right else x - wide / 2, y - high / 2, wide, high)
+                p.drawImage(at, label)
+
+        for down, text in DECIBELS.items():
+            if (part := down / reach(look.strength)) < 0.98:
+                y = self._floor - self._most * (1 - part)
+                p.setPen(thin)
+                p.drawLine(QPointF(self._left, y), QPointF(self._right, y))
+                write(text, self._left - 10, y, right=True)
+        middle = (self._left + self._right) / 2
+        for hz, text in HERTZ.items():
+            if not look.mirror:
+                places = [self._left + (self._right - self._left) * place(hz)]
+            elif hz in MIRRORED:
+                off = (self._right - middle) * place(hz)
+                places = [middle - off, middle + off]
+            else:
+                continue
+            for x in places:
+                p.setPen(thin)
+                p.drawLine(QPointF(x, self._floor + 4), QPointF(x, self._floor + 14))
+                write(text, x, self._floor + 32)
 
     def _colour(self, t: float, alpha: float = 1.0) -> QColor:
         c = QColor(self._colours[round(max(0.0, min(1.0, t)) * 63)])
@@ -198,29 +319,36 @@ class Painter:
     # --- the shapes ---------------------------------------------------------------------
 
     def _bars(self, p: QPainter, bars: list[float], ear: Ear) -> None:
-        step = WIDTH * 0.9 / len(bars)
-        wide, floor, most = step * 0.66, HEIGHT * 0.72, HEIGHT * 0.6
+        step = (self._right - self._left) / len(bars)
+        wide, floor, most = step * 0.66, self._floor, self._most
         for n, v in enumerate(bars):
-            x, h = WIDTH * 0.05 + n * step + (step - wide) / 2, max(wide * 0.5, v * most)
+            x = self._left + n * step + (step - wide) / 2
+            h = max(4, v * most) if self._look.scale else max(wide * 0.5, v * most)
             t = n / max(1, len(bars) - 1)
             r = min(wide / 2, 8)
             p.setBrush(self._colour(t))
             p.drawRoundedRect(QRectF(x, floor - h, wide, h), r, r)
+            if self._look.scale:
+                continue
             p.setBrush(self._colour(t, 0.18))  # as if it stood on glass
             p.drawRoundedRect(QRectF(x, floor + 8, wide, h * 0.35), r, r)
 
     def _blocks(self, p: QPainter, bars: list[float], ear: Ear) -> None:
-        rows, step = 18, WIDTH * 0.92 / len(bars)
-        high, wide = HEIGHT * 0.84 / rows, step * 0.8
+        rows, step = 18, (self._right - self._left) / len(bars)
+        high, wide = self._most / rows, step * 0.8
         if len(self._caps) != len(bars):
             self._caps = [0.0] * len(bars)
         self._caps = [max(v, c - 0.35 / self._fps) for v, c in zip(bars, self._caps, strict=True)]
         for n, v in enumerate(bars):
-            x, lit, cap = WIDTH * 0.04 + n * step, round(v * rows), round(self._caps[n] * rows)
+            x, lit, cap = (
+                self._left + (n + 0.1) * step,
+                round(v * rows),
+                round(self._caps[n] * rows),
+            )
             for row in range(rows):
                 on = row < lit or (row == cap - 1)
                 p.setBrush(self._colour(row / (rows - 1), 1.0 if on else 0.09))
-                p.drawRect(QRectF(x, HEIGHT * 0.92 - (row + 1) * high, wide, high * 0.72))
+                p.drawRect(QRectF(x, self._floor - (row + 1) * high, wide, high * 0.72))
 
     def _wave(self, p: QPainter, bars: list[float], ear: Ear) -> None:
         self._drift += (0.4 + ear.bass) / self._fps

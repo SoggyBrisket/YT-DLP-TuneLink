@@ -21,8 +21,9 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
   piece by piece, and saves nothing. It needs TuneLink 0.13. Its search on
   YouTube was only tried with made-up results.
 - `visualizer`: pictures that move with the song, in place of its large cover: five looks and one to make
-  yourself. It reads the song's file and draws on this PC, and sends nothing anywhere. TuneLink gets the
-  pictures as a video that is never stored. If `music-video` has a video, that is shown. It needs
+  yourself, in the colors of the song's cover. Bars and blocks can have a scale in Hz and dB. It reads the
+  song's file and draws on this PC, and only asks YouTube for the cover of a song that has none in its
+  file. TuneLink gets the pictures as a video that is never stored. If `music-video` has a video, that is shown. It needs
   TuneLink 0.13.
 - `shared/mic_path.py`: how plugins share one microphone and one cable. Every plugin that changes the voice
   should use it, and then works together with the others.

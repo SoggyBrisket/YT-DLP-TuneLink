@@ -2,10 +2,10 @@
   "tunelink_plugin": 5,
   "id": "visualizer",
   "name": "Visualizer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "about": "Pictures that move with the song, in place of its large cover. Choose bars, blocks, a wave, a circle or stars, or make your own.",
   "permissions": ["song", "cover"],
   "need": {
-    "text": "It draws while a song's large cover is open, and rests while the music is paused or TuneLink is minimized. It works on this PC and sends nothing anywhere. If Music videos is on too, a video takes the place when there is one."
+    "text": "It draws while a song's large cover is open, and rests while the music is paused or TuneLink is minimized. It works on this PC. Only if a song's file has no cover in it, it gets the cover from YouTube, as TuneLink does. If Music videos is on too, a video takes the place when there is one."
   }
 }
