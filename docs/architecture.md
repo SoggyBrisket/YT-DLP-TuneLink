@@ -83,6 +83,8 @@ through `shared/mic_path.py` on that branch, so the music is added after the fil
 `song-finder` listens after a press, makes a fingerprint on the PC and asks Shazam in an unofficial way. No recording
 leaves the PC. Checked against the real Shazam, but **the PC's own sound is not yet tried on Windows**.
 
+`headset` hands a Bluetooth headset to the phone or watch. It is the first that talks to linked devices: `docs/headset.md`.
+
 `world-radio` has a window of its own with a map, and plays the stations itself. Its stations come from Radio Browser and
 are asked for only once the map is near and stands still. **Not yet tried on real Windows with sound.**
 

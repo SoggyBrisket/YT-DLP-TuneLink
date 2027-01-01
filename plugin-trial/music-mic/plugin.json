@@ -1,0 +1,14 @@
+{
+  "tunelink_plugin": 1,
+  "id": "music-mic",
+  "name": "Music through my mic",
+  "version": "1.2.0",
+  "about": "Plays your music through your microphone, together with your voice, so that teammates hear it in the voice chat of games like Warzone and Squad.",
+  "permissions": ["sound"],
+  "need": {
+    "text": "Needs VB-CABLE first, a free driver by VB-Audio that adds a virtual microphone to Windows. Unpack the download, right-click VBCABLE_Setup_x64.exe and choose Run as administrator. Then restart the PC.",
+    "link": "https://vb-audio.com/Cable/",
+    "link_text": "Get VB-CABLE from VB-Audio"
+  },
+  "after_off": "Teammates can't hear you through CABLE Output now. Choose your own microphone in the game again."
+}

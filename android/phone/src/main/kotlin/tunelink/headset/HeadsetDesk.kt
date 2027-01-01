@@ -1,8 +1,10 @@
 package tunelink.headset
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,8 +57,14 @@ class HeadsetDesk(
     private val moving = MutableStateFlow<Pair<String, String>?>(null) // headset and device
     private val problem = MutableStateFlow<String?>(null)
     private val now = MutableStateFlow(HandoffView())
-    private var job: Job? = null
     private val messages = AtomicLong()
+    private val changed = Channel<Unit>(Channel.CONFLATED)
+
+    /** What came in, one after the other, or an old word could count as the last one. */
+    private val inbox = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    /** Devices that know nothing yet, or forgot it. */
+    private val wantsView = ConcurrentHashMap.newKeySet<String>()
 
     /** With `you` as this phone. */
     val view: StateFlow<HandoffView> = now.asStateFlow()
@@ -68,6 +76,7 @@ class HeadsetDesk(
 
     fun start() {
         devices.onPlugin = ::heardPc
+        scope.launch { for (message in inbox) message() }
         scope.launch {
             settings.headset.state.collect { on ->
                 if (on) {
@@ -87,9 +96,20 @@ class HeadsetDesk(
             }
         }
         scope.launch {
-            combine(ears.state, places, moving, problem, settings.headsetChosen.state) { _, _, _, _, _ -> look() }.distinctUntilChanged().collect {
-                now.value = it
-                if (settings.headset.state.value) for (place in places.value.values) show(place)
+            combine(ears.state, places, moving, problem, settings.headsetChosen.state) { _, _, _, _, _ -> }.collect { changed.trySend(Unit) }
+        }
+        scope.launch { // one sender, or an old view could arrive after a newer one
+            val told = HashMap<String, HandoffView>()
+            for (x in changed) {
+                val view = look()
+                now.value = view
+                if (!settings.headset.state.value) { told.clear(); continue }
+                for (place in places.value.values) {
+                    if (wantsView.remove(place.id)) told -= place.id
+                    if (!place.isOpen || told[place.id] == view) continue
+                    told[place.id] = view
+                    say(place, view.copy(you = place.id).toFields())
+                }
             }
         }
     }
@@ -107,10 +127,6 @@ class HeadsetDesk(
         return HandoffView(HandoffView.PHONE, headset?.id, headset?.name.orEmpty(), spots, moving.value?.second, problem.value)
     }
 
-    private suspend fun show(place: Place) {
-        if (place.isOpen) say(place, now.value.copy(you = place.id).toFields())
-    }
-
     private suspend fun say(place: Place, fields: Map<String, Any?>) {
         if (place.peer != null) tell(place.peer, fields) else line.send(place.id, Paths.HEADSET, fields.toBytes())
     }
@@ -125,13 +141,14 @@ class HeadsetDesk(
     }
 
     private fun heardPc(peer: Peer, plugin: String, data: Map<String, Any?>) {
-        if (plugin == PLUGIN) heard(peer.deviceId, peer.name, peer, data)
+        if (plugin == PLUGIN) inbox.trySend { heard(peer.deviceId, peer.name, peer, data) }
     }
 
     /** From a watch. */
     fun heardWatch(node: String, data: ByteArray) {
         val f = fields(data) ?: return
-        scope.launch { heard(node, line.nodes()?.find { it.id == node }?.name?.ifEmpty { null } ?: "Watch", null, f) }
+        if (!settings.headset.state.value) return // and ask for nothing
+        inbox.trySend { heard(node, line.nodes()?.find { it.id == node }?.name?.ifEmpty { null } ?: "Watch", null, f) }
     }
 
     private fun heard(id: String, name: String, peer: Peer?, f: Map<*, *>) {
@@ -140,9 +157,8 @@ class HeadsetDesk(
             "state" -> {
                 val before = places.value[id]
                 val place = Place(id, name, peer, EarsState.from(f), messages.incrementAndGet(), peer != null || f["show"] == true || before?.isOpen == true)
+                if (before == null || f["show"] == true) wantsView += id
                 places.update { it + (id to place) }
-                // The change may show nowhere else, and then nothing would be sent.
-                if (before == null || f["show"] == true) scope.launch { look().let { now.value = it }; show(place) }
             }
             "move" -> move(f["headset"] as? String ?: return, f["to"] as? String ?: return)
             "closed" -> places.update { all -> all[id]?.let { all + (id to it.copy(isOpen = false)) } ?: all }
@@ -152,11 +168,11 @@ class HeadsetDesk(
 
     /** The person wants the headset there. Does nothing while another move runs. */
     @Synchronized
-    fun move(headset: String, to: String) {
-        if (job?.isActive == true || !settings.headset.state.value) return
-        job = scope.launch {
-            problem.value = null
-            moving.value = headset to to
+    fun move(headset: String, to: String): Job? {
+        if (moving.value != null || !settings.headset.state.value) return null
+        problem.value = null
+        moving.value = headset to to
+        return scope.launch {
             settings.headsetChosen.set(headset)
             try {
                 problem.value = hand(headset, to)
@@ -182,7 +198,7 @@ class HeadsetDesk(
 
     /** What went wrong, for the person, or null. */
     private suspend fun hand(headset: String, to: String): String? {
-        refreshWatch()
+        askAgain()
         val target = stateOf(to) ?: return "That device can't be reached now."
         if (isOn(headset, to)) return null
         if (target.trouble != EarsState.Trouble.REFUSED) trouble(target, to)?.let { return it } // an update may have changed that
@@ -215,15 +231,17 @@ class HeadsetDesk(
         EarsState.Trouble.REFUSED -> "The system on ${nameOf(id)} doesn't let TuneLink connect headsets. Choose it in the Bluetooth settings there."
     }
 
-    /** TuneLink on a watch only runs when it is spoken to, so what it said before can be old. */
-    private suspend fun refreshWatch() {
-        val nodes = line.nodes().orEmpty()
+    /**
+     * What they said before can be old: TuneLink on a watch only runs when it is spoken to, and the plugin on a PC may
+     * have been switched off. One that doesn't answer now can't take part.
+     */
+    private suspend fun askAgain() {
         val before = messages.get()
-        places.update { old -> old.filterValues { p -> p.peer != null || nodes.any { it.id == p.id } } }
-        val asked = nodes.filter { line.send(it.id, Paths.HEADSET, mapOf("kind" to "ask").toBytes()) }.map { it.id }
-        // One without the new app never answers, so only those that did before are waited for.
-        val due = asked.filter { it in places.value }
-        withTimeoutOrNull(patience.answer) { places.first { all -> due.all { (all[it]?.heard ?: Long.MAX_VALUE) > before } } }
+        val nodes = line.nodes().orEmpty().map { it.id }
+        for (place in places.value.values) if (place.peer != null || place.id in nodes) say(place, mapOf("kind" to "ask"))
+        fun isFresh(place: Place) = place.heard > before
+        withTimeoutOrNull(patience.answer) { places.first { all -> all.values.all(::isFresh) } }
+        places.update { all -> all.filterValues(::isFresh) }
     }
 
     companion object {

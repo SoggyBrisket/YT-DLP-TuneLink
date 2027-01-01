@@ -210,6 +210,40 @@ def start_app(root, network=False):
     return {"port": app._listener.server.getsockname()[1]}
 
 
+headset = None  # where the plugin's messages go, and what it says about the headset
+
+
+def app_headset(id, on, ok=True):
+    """Stands in for the plugin on the PC. Without ok, connecting never works."""
+    global headset
+    headset = {"id": id, "on": on, "ok": ok, "told": []}
+
+    def heard(peer, message):
+        data = message["data"]
+        headset["told"].append(data)
+        if data["kind"] == "do":
+            headset["on"] = data["on"] and headset["ok"]
+        if data["kind"] in ("do", "ask"):
+            say(peer, {"kind": "state", "headsets": [{"id": id, "name": "KZ", "on": headset["on"]}]})
+
+    def say(peer, data):
+        app.send_remote(peer.static_key, {"t": "plugin", "plugin": "headset", "data": data})
+
+    app.on_plugin = heard
+    for peer in app._store.peers():
+        heard(peer, {"data": {"kind": "ask"}})
+
+
+def app_headset_move(id, to):
+    for peer in app._store.peers():
+        data = {"kind": "move", "headset": id, "to": to}
+        app.send_remote(peer.static_key, {"t": "plugin", "plugin": "headset", "data": data})
+
+
+def app_headset_told():
+    return headset["told"]
+
+
 remote = []  # what the phone's remote control said
 plays = None  # what this PC answers
 

@@ -1,0 +1,44 @@
+name: Headset plugin on Windows
+on:
+  push:
+    branches: [claude/project-thread-lpctqg]
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: A sound device to look at
+        shell: pwsh
+        run: |
+          Start-Service audiosrv -ErrorAction Continue
+          Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip -OutFile c.zip
+          Expand-Archive c.zip cable
+          Get-AuthenticodeSignature cable/VBCABLE_Setup_x64.exe | Format-List Status, SignerCertificate
+          $cat = Get-ChildItem cable -Filter *.cat | Select-Object -First 1
+          $cert = (Get-AuthenticodeSignature $cat.FullName).SignerCertificate
+          $store = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher","LocalMachine")
+          $store.Open("ReadWrite"); $store.Add($cert); $store.Close()
+          Start-Process -FilePath cable/VBCABLE_Setup_x64.exe -ArgumentList "-i","-h" -WorkingDirectory cable
+          Start-Sleep 25
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+      - run: |
+          pip install -q pytest PySide6
+          cd plugin-trial
+          python -m pytest -q -s tests/test_headset.py
+      - name: The program itself
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          import json, struct, subprocess, sys, time
+          p = subprocess.Popen([sys.executable, "-I", "-u", "plugin-trial/headset/main.py"], stdin=subprocess.PIPE)
+          raw = json.dumps({"t": "hello", "v": 6, "settings": {}}).encode()
+          p.stdin.write(b"J" + struct.pack("<I", len(raw)) + raw); p.stdin.flush()
+          time.sleep(4); p.stdin.close(); print("ended", p.wait(5))
+          '@ | python -

@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import tunelink.watch.Line
 import tunelink.watch.Paths
 
@@ -57,7 +59,10 @@ class WatchEars(private val scope: CoroutineScope, private val line: Line, priva
         }
     }
 
-    private suspend fun tell(node: String, isFresh: Boolean = false) {
+    private val telling = Mutex()
+
+    /** One after the other, so that the last word is the newest. */
+    private suspend fun tell(node: String, isFresh: Boolean = false) = telling.withLock {
         val fields = ears.state.value.toFields()
         line.send(node, Paths.HEADSET, (if (isFresh) fields + ("show" to true) else fields).toBytes())
     }

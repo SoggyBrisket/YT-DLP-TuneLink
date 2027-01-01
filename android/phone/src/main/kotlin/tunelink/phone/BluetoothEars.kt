@@ -38,6 +38,9 @@ class BluetoothEars(private val context: Context) : Ears {
     private var isListening = false
     override val state: StateFlow<EarsState> = now.asStateFlow()
 
+    /** Android's services for headsets are there. Before that, nothing can be connected. */
+    val isReady: Boolean get() = proxies.size == 2
+
     @Synchronized
     override fun refresh() {
         if (!isListening && isAllowed() && adapter != null) listen(adapter)

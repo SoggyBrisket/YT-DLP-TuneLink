@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tunelink"
-version = "0.14.1"
+version = "0.15.0"
 description = "Search YouTube and YouTube Music, organise playlists, sync with your phone"
 requires-python = ">=3.11"
 dependencies = [
