@@ -72,6 +72,10 @@ _FEED_SECONDS = 120
 
 _TAG, _PURPOSE = b"TLACCT1", b"TuneLink YouTube sign-in"
 NEEDED = "__Secure-3PAPISID"  # the part that ytmusicapi and yt-dlp sign requests with
+# Google gives these only to a browser whose sign-in it ties to the PC. They end after minutes, and
+# only that browser can renew them, so a copy of such a sign-in soon ends.
+_BOUND = ("__Secure-1PSIDRTS", "__Secure-3PSIDRTS")
+_HISTORY = 12  # what happened to the sign-in, for the person to look at or pass on
 _NAME = re.compile(r"[A-Za-z0-9_.-]+")
 _VALUE = re.compile(r"[!#-+\--:<-\[\]-~]*")  # what RFC 6265 allows
 # Made for one person: without the sign-in YouTube gives other songs under the same id, or none.
@@ -92,8 +96,12 @@ class SignInExpired(AccountError):
 
     sign_in = True  # as in YtDlpError
 
-    def __init__(self, text: str = "Your YouTube sign-in has ended. Please sign in again."):
+    def __init__(
+        self, text: str = "Your YouTube sign-in has ended. Please sign in again.", why: str = ""
+    ):
+        """`why` is for the history, and never holds anything from the account."""
         super().__init__(text)
+        self.why = why
 
 
 class SignInCancelled(AccountError):
@@ -172,7 +180,10 @@ def _from_firefox() -> SignIn:
         raise AccountError("Firefox's sign-in could not be read. Try the other way.") from None
     cookies = {c.name: c.value or "" for c in jar if c.domain == ".youtube.com"}
     if not cookies.get(NEEDED):
-        raise SignInExpired("Firefox isn't signed in to YouTube. Sign in there, then try again.")
+        raise SignInExpired(
+            "Firefox isn't signed in to YouTube. Sign in there, then try again.",
+            "Firefox isn't signed in",
+        )
     return SignIn(cookies, firefox=True)
 
 
@@ -206,8 +217,10 @@ class _ReadOnly(requests.Session):
         response = super().request(method, url, **{**options, "allow_redirects": False})
         if response.status_code == 429:
             raise _Trouble("YouTube asks to slow down. Please try again in an hour.")
-        if self._signed_in and (response.status_code == 401 or _says_signed_out(response)):
-            raise SignInExpired
+        if self._signed_in and response.status_code == 401:
+            raise SignInExpired(why="YouTube refused it")
+        if self._signed_in and _says_signed_out(response):
+            raise SignInExpired(why="YouTube answered as if nobody was signed in")
         return response
 
 
@@ -271,6 +284,7 @@ class Account:
         self._client: Any = None
         self._sign_in: SignIn | None = None
         self._state = SIGNED_OUT
+        self._history: list[tuple[float, str]] = []
         self._load()
         if self._state == SIGNED_OUT and self._browser:
             _delete(self._browser, tries=1)  # what was still open when they signed out
@@ -282,6 +296,32 @@ class Account:
     @property
     def name(self) -> str | None:
         return self._sign_in.name if self._sign_in else None
+
+    @property
+    def is_bound(self) -> bool:
+        """Whether Google tied this sign-in to the window's browser, so that it ends often.
+        The window asks for an ordinary one since 0.14.2."""
+        s = self._sign_in
+        return bool(s) and not s.firefox and any(n in s.cookies for n in _BOUND)
+
+    @property
+    def history(self) -> list[tuple[float, str]]:
+        """When the sign-in began, ended and was renewed, and why. Oldest first."""
+        with self._lock:
+            return list(self._history)
+
+    def _note(self, what: str) -> None:
+        with self._lock:
+            if self._sign_in is None or self._history and self._history[-1][1] == what:
+                return
+            self._remember(what)
+            try:
+                self._save(self._sign_in)
+            except OSError as e:
+                log.warning("the sign-in's history can't be saved: %s", type(e).__name__)
+
+    def _remember(self, what: str) -> None:
+        self._history = [*self._history, (self._clock(), what)][-_HISTORY:]
 
     # --- signing in and out -----------------------------------------------------------
 
@@ -303,8 +343,9 @@ class Account:
         attempt = self._begin()
         with self._browsing:
             try:
-                if self._state == SIGNED_OUT:
-                    _delete(self._browser)  # so that it doesn't know anybody
+                if self._sign_in is None or self.is_bound:
+                    # So that it doesn't know anybody. Or else Google would go on with the tied one.
+                    _delete(self._browser)
                 self._sign_in_window(attempt, checking)
             finally:
                 if self._state == SIGNED_OUT:
@@ -358,7 +399,8 @@ class Account:
             "the YouTube sign-in wasn't renewed: %s %s", answer.get("status"), answer.get("detail")
         )
         if answer.get("status") in (WINDOW_CLOSED, WINDOW_MISSING):  # only the person can do it
-            raise SignInExpired
+            raise SignInExpired(why=answer.get("detail") or "the browser was closed")
+        self._note(f"Not renewed, will try again: the browser was {answer.get('status')}")
         raise _Trouble("Your YouTube sign-in could not be renewed just now. Please try again.")
 
     def _forget_browser(self) -> None:
@@ -419,6 +461,7 @@ class Account:
         with self._lock:
             self._sign_in = self._client = None
             self._state = SIGNED_OUT
+            self._history = []
             self._store.clear()
             self._pages.clear()
         self.stop()
@@ -439,11 +482,19 @@ class Account:
             if self._attempt is not attempt:
                 raise SignInCancelled
             self._pages.clear()  # they may be another account's
-            self._save(new)
-            self._sign_in, self._client, self._state = new, client, SIGNED_IN
+            self._sign_in, before = new, self._sign_in
+            tied = ", but Google tied it to one browser, so it may end soon"
+            self._remember("Signed in" + (tied if self.is_bound else ""))
+            try:
+                self._save(new)
+            except BaseException:
+                self._sign_in = before
+                raise
+            self._client, self._state = client, SIGNED_IN
 
     def _save(self, s: SignIn) -> None:
         stored = {"firefox": s.firefox, "name": s.name, "channel": s.channel}
+        stored["history"] = self._history
         if not s.firefox:
             stored["cookies"] = s.cookies
         self._store.save(json.dumps(stored).encode())
@@ -457,6 +508,7 @@ class Account:
             self._sign_in = SignIn(
                 stored.get("cookies") or {}, stored["channel"], stored["firefox"], stored["name"]
             )
+            self._history = [(at, what) for at, what in stored.get("history", [])]
             self._state = SIGNED_IN
         except (OSError, secrets.Unreadable, ValueError, KeyError) as e:
             log.warning("the saved YouTube sign-in can't be opened: %s", type(e).__name__)
@@ -596,7 +648,7 @@ class Account:
             try:
                 return work(_cookie_file(s.cookies))
             except SignInEnded:
-                raise SignInExpired from None
+                raise SignInExpired(why="YouTube ended it while a song was loaded") from None
 
         return self._with_sign_in(run, refresh=False)
 
@@ -623,7 +675,8 @@ class Account:
                     if self._sign_in is s:
                         self._state = SIGNED_IN
                 return result
-            except SignInExpired:
+            except SignInExpired as e:
+                self._note(f"Ended: {e.why or 'no reason given'}")
                 if not renew and (s.firefox or self._browser and self._browser.is_dir()):
                     continue
                 with self._lock:
@@ -650,6 +703,7 @@ class Account:
                     raise AccountError("You signed out meanwhile.")
                 self._client = client
                 if renew and not s.firefox:
+                    self._remember("Renewed by TuneLink's own browser")
                     self._save(s)
             return client, s
 
@@ -661,7 +715,16 @@ class Account:
                 raise self._not_signed_in()
             self._sign_in = SignIn(new.cookies, self._sign_in.channel, name=self._sign_in.name)
             self._client, self._state = None, SIGNED_IN
+            self._remember("Renewed by TuneLink's own browser")
             self._save(self._sign_in)
+
+    def not_renewed(self, why: str, ended: bool) -> None:
+        """For the phone. Unless it has `ended`, the browser just couldn't tell, so the next
+        question tries again."""
+        self._note(f"Ended: {why}" if ended else f"Not renewed, will try again: {why}")
+        with self._lock:
+            if self._sign_in is not None:
+                self._state = EXPIRED if ended else SIGNED_IN
 
     def _run_feed(self, s: SignIn, url: str, limit: int) -> list[dict[str, Any]]:
         folder = self.components()
@@ -700,7 +763,7 @@ def _feed_request(s: SignIn, url: str, limit: int) -> dict[str, Any]:
 
 def _entries(answer: dict[str, Any]) -> list[dict[str, Any]]:
     if answer["ended"]:
-        raise SignInExpired
+        raise SignInExpired(why="YouTube ended it while a list was read")
     if answer["error"]:
         kind = _Trouble if answer["trouble"] else AccountError
         raise kind(f"YouTube's page could not be read: {answer['error']}")

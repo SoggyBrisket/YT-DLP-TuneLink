@@ -248,7 +248,8 @@ class Helper:
         return self._ytdlp.version()
 
     def _do_account(self, _id=None, _cancel=None) -> Any:
-        return {"state": self._account.state, "name": self._account.name}
+        history = [[int(at * 1000), what] for at, what in self._account.history]
+        return {"state": self._account.state, "name": self._account.name, "history": history}
 
     def _do_sign_in(self, _id, _cancel, cookies: str) -> Any:
         self._account.sign_in(cookies)
@@ -256,6 +257,10 @@ class Helper:
 
     def _do_renew(self, _id, _cancel, cookies: str) -> Any:
         self._account.renew(cookies)
+        return self._do_account()
+
+    def _do_not_renewed(self, _id, _cancel, why: str, ended: bool) -> Any:
+        self._account.not_renewed(why, ended)
         return self._do_account()
 
     def _do_sign_out(self, _id, _cancel) -> Any:

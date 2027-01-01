@@ -102,6 +102,13 @@ def run(
     return answers, seen
 
 
+def browser_command_lines() -> str:
+    look = "(Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\").CommandLine"
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-Command", look], capture_output=True, text=True, timeout=50
+    ).stdout
+
+
 def main() -> None:
     faulthandler.dump_traceback_later(240, exit=True)
     server = ThreadingHTTPServer(("127.0.0.1", 0), Site)
@@ -124,7 +131,19 @@ def main() -> None:
         wait.timeout.connect(look)
         wait.start()
 
-    answers, seen = run(app, base, "/login", picture)
+    lines: list[str] = []
+
+    def look_at_options(window: SignInWindow) -> None:
+        picture(window)
+        ask = threading.Thread(target=lambda: lines.append(browser_command_lines()), daemon=True)
+        QTimer.singleShot(2000, ask.start)
+
+    answers, seen = run(app, base, "/login", look_at_options)
+    # Or Google would tie the sign-in to this browser, and it would end soon for TuneLink.
+    off = [part for line in lines for part in line.split() if "DeviceBoundSessions" in part]
+    print("switched off:", off[:1])
+    assert off and all("disable-features" in part for part in off)
+    assert all("EnableBoundSessionCredentials" in part for part in off)
     print("addresses:", seen, "\nbrowser:", asked[0][2])
     assert answers == [{"status": "signed_in", "cookies": {NEEDED: SECRET, "OTHER": "1"}}]
     assert "http://127.0.0.1:1/away" in seen and base + "/help" in seen

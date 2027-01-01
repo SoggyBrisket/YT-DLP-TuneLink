@@ -7,12 +7,19 @@ Microsoft's WebView2.idl; published interfaces never change. Everything runs on 
 from __future__ import annotations
 
 import ctypes
+import os
 import uuid
 from collections.abc import Callable
 from ctypes import POINTER, byref, c_int, c_long, c_uint32, c_void_p, c_wchar_p
 from pathlib import Path
 
 LOADER = Path(__file__).with_name("WebView2Loader.dll")  # put there by packaging/build_windows.py
+
+# Edge can have Google tie a sign-in to this browser on this PC (Device Bound Session Credentials).
+# TuneLink's requests come from outside it, so such a sign-in ends for them after minutes or hours,
+# again and again. Without these, Google gives the ordinary one that Firefox gets.
+OPTIONS = "--disable-features=DeviceBoundSessions,EnableBoundSessionCredentials"
+_OPTIONS_NAME = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"  # read by Microsoft's loader
 
 _ENVIRONMENT = "ee0eb9df-6f12-46ce-b53f-3f47b9c928e0"  # ICoreWebView2Environment10
 _VIEW_2 = "9e8f0cf8-e670-4b5e-b2bc-73e061e3184c"  # ICoreWebView2_2
@@ -151,7 +158,8 @@ class Browser:
         create.argtypes = [c_wchar_p, c_wchar_p, c_void_p, c_void_p]
         create.restype = c_long
         handler = self._handler(_ON_ENVIRONMENT, self._has_environment, c_long)
-        # No options, and so Microsoft's defaults: signing in with the Windows account is off.
+        os.environ[_OPTIONS_NAME] = OPTIONS
+        # Otherwise Microsoft's defaults: signing in with the Windows account is off.
         result = create(None, str(folder), None, handler[1])
         if result < 0:
             raise Missing(f"not found, {result & 0xFFFFFFFF:#010x}")
