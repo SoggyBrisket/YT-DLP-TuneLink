@@ -25,6 +25,10 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
   song's file and draws on this PC, and only asks YouTube for the cover of a song that has none in its
   file. TuneLink gets the pictures as a video that is never stored. If `music-video` has a video, that is shown. It needs
   TuneLink 0.13.
+- `headset`: moves a Bluetooth headset between this PC, the phone and the watch. The phone leads, with the part that
+  is built into its app (`docs/headset.md` on `main`). On the PC it asks Windows' own Bluetooth audio driver to connect
+  or disconnect, as [ToothTray](https://github.com/m2jean/ToothTray) does. It needs TuneLink 0.15. **Not yet tried with
+  a real headset.**
 - `shared/mic_path.py`: how plugins share one microphone and one cable. Every plugin that changes the voice
   should use it, and then works together with the others.
 - `featured.json`: the list that the app reads. It is signed, and the app refuses it if the signature

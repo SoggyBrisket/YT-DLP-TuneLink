@@ -64,6 +64,11 @@ PLUGINS = {  # each one's files, and where they are from
         "visualizer/looks.py",
         "visualizer/sound.py",
     ],
+    "headset": [
+        "headset/plugin.json",
+        "headset/main.py",
+        "headset/bluetooth_audio.py",
+    ],
 }
 BLOCKED: list[dict[str, str]] = []  # {"id": …, "version": …} of ones that must be switched off
 
