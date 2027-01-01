@@ -95,6 +95,8 @@ pieces of 1 MB when the player gets there, and passed on over 127.0.0.1. Nothing
 the large cover is on the screen, and leaves YouTube alone for an hour once that wants fewer questions.
 **Only tried with made-up videos**: YouTube isn't reachable where it was built.
 
+- **Version 6 of the messages** lets a plugin show a silent video from this PC on its own page, which only runs while
+  the page is open, and, with the permission `song`, ask for any song on this PC to show there what it does.
 - **Version 5 of the messages** has a permission `cover`: a video from this PC in place of the large cover, with where
   the song is in it. `song` also tells the song's file, once it is all here, and whether the large cover is shown.
 - **Version 4 of the messages** has a permission `song`: which song plays, whether it plays, and its lyrics. A plugin

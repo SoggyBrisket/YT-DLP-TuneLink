@@ -4,6 +4,7 @@ switches it on."""
 from __future__ import annotations
 
 import logging
+import random
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,7 @@ class PluginDesk(QObject):
         self._told: dict[str, dict[str, Any]] = {}  # what each knows of the song that plays
         self._cover: tuple[str, CoverVideo] | None = None  # the plugin that shows it
         self._large = False
+        self._sampled = ""  # the last song that a plugin got for showing what it does
         self.featured: Featured | None = None
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
         self.note = ""
@@ -262,6 +264,7 @@ class PluginDesk(QObject):
         host.search_wanted.connect(lambda words: self._app.open("search", words))
         host.pause_wanted.connect(self.pause_wanted)
         host.next_wanted.connect(self._app.player.next)
+        host.sample_wanted.connect(lambda: host.send("sample", **self._sample()))
         host.cover_wanted.connect(lambda video: self._set_cover(id, video))
         host.asks.connect(lambda other, data: self._ask(id, other, data))
         host.answers.connect(lambda other, data: self._answer(id, other, data))
@@ -313,6 +316,24 @@ class PluginDesk(QObject):
             "lyrics": lyrics
             and {"timed": lyrics.timed, "source": lyrics.source, "lines": lyrics.lines()},
         }
+
+    def _sample(self) -> dict[str, str]:
+        """Any saved song, if possible not the last one again, or else one that was played."""
+        app = self._app
+        saved = [f.track_id for f in app.store.files()]
+        random.shuffle(saved)
+        saved.sort(key=lambda id: id == self._sampled)
+        for id in (*saved, *(t.id for t in app.player.around())):
+            if file := app.player.file_of(id):
+                self._sampled, track = id, app.store.track(id)
+                cover = app.media.covers.find(id)
+                return {
+                    "id": id,
+                    "title": track.title if track else "",
+                    "file": str(file),
+                    "cover": str(cover) if cover else "",
+                }
+        return {"id": "", "title": "", "file": "", "cover": ""}
 
     def _stop(self, id: str) -> None:
         if host := self.hosts.get(id):

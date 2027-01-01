@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QPointF, QRectF, QSize, QSizeF, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPainterPath
+from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QProgressBar,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -35,11 +37,12 @@ RUNS_CODE = (
 )
 
 WIDEST, CONTROL = 880, 420
+PREVIEW = 560  # the widest that a video on a plugin's page gets
 NARROW = 640  # below that, a plugin's buttons are under its text
 # The pictures of those that TuneLink features. Any other gets a plug.
 GLYPHS = {
     "music-mic": "mic", "noise-filter": "wave", "song-finder": "ear", "world-radio": "globe",
-    "music-video": "video",
+    "music-video": "video", "visualizer": "bars",
 }  # fmt: skip
 
 
@@ -100,6 +103,72 @@ def _need(need: Need) -> list[QWidget]:
     return parts
 
 
+class _Preview(QWidget):
+    """A silent video that a plugin gives for its page. It only runs while it is on the screen."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._url = ""
+        self._picture = QImage()
+        self._sink = QVideoSink(self)
+        self._sink.videoFrameChanged.connect(self._came)
+        self._player = QMediaPlayer(self)
+        self._player.setVideoSink(self._sink)
+        self._player.setLoops(QMediaPlayer.Loops.Infinite)
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return min(width, PREVIEW) * 9 // 16  # asked for the whole page's width too
+
+    def sizeHint(self) -> QSize:
+        return QSize(PREVIEW, self.heightForWidth(PREVIEW))
+
+    def show_video(self, url: str) -> None:
+        if url != self._url:
+            self._url = url
+            if self.isVisible():
+                self._start()
+
+    def _start(self) -> None:
+        self._player.setSource(QUrl(self._url))
+        self._player.play()
+
+    def _came(self, frame: QVideoFrame) -> None:
+        if frame.isValid():
+            self._picture = frame.toImage()
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHints(
+            QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+        )
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(self.rect()), 10, 10)
+        p.setClipPath(shape)
+        p.fillRect(self.rect(), QColor("#08080C"))
+        if not self._picture.isNull():
+            size = QSizeF(self._picture.size()).scaled(
+                QSizeF(self.size()), Qt.AspectRatioMode.KeepAspectRatio
+            )
+            box = QRectF(QPointF(0, 0), size)
+            box.moveCenter(QRectF(self.rect()).center())
+            p.drawImage(box, self._picture)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._start()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._player.setSource(QUrl())
+
+
 class _Panel(QWidget):
     """What a running plugin shows on its page. TuneLink draws it."""
 
@@ -149,6 +218,8 @@ class _Panel(QWidget):
             inner = _Slider(i["text"])
             inner.setRange(0, 100)
             inner.valueChanged.connect(lambda v: self._send("set", id=id, value=v))
+        elif i["kind"] == "video":
+            inner = _Preview()
         elif i["kind"] == "meter":
             inner = QProgressBar()
             inner.setRange(0, 100)
@@ -160,7 +231,7 @@ class _Panel(QWidget):
                 inner.addItem(text, value)
             inner.activated.connect(lambda _: self._send("set", id=id, value=inner.currentData()))
         if i["kind"] != "choice":
-            inner.setMaximumWidth(CONTROL)
+            inner.setMaximumWidth(PREVIEW if i["kind"] == "video" else CONTROL)
         inner.setAccessibleName(i["text"])
         w = QWidget()
         w.inner, w.name = inner, label("", wrap=True)
@@ -179,6 +250,8 @@ class _Panel(QWidget):
         if name.text() != text:
             name.setText(text)
             name.updateGeometry()
+        if i["kind"] == "video":
+            w.inner.show_video(i["url"])
         if "value" in i:
             self._show_value(w, i["value"])
 
