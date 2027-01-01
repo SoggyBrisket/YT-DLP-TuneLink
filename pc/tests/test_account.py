@@ -913,6 +913,49 @@ def test_a_renewal_that_fails(web, file, tmp_path, monkeypatch, status, error, s
         assert renewals(file) == 1
 
 
+def test_a_tied_sign_in_makes_way_for_an_ordinary_one(web, file, tmp_path, monkeypatch):
+    """Google would go straight on with the tied one if the window still knew it."""
+    tied = {**COOKIES, "__Secure-1PSIDRTS": "x"}
+    window_that(monkeypatch, tmp_path, answer(status="signed_in", cookies=tied))
+    Account(file).sign_in_window()
+    a = Account(file)
+    assert a.is_bound and "tied" in a.history[0][1]
+    (file.with_name("account-browser") / "old").touch()
+    window_that(monkeypatch, tmp_path, answer(status="signed_in", cookies=COOKIES))
+    a.sign_in_window()
+    assert not a.is_bound and browser_files(file) == []
+    (file.with_name("account-browser") / "kept").touch()
+    a.sign_in_window()
+    assert browser_files(file) == ["kept"]
+
+
+def test_the_history_says_why_and_goes_with_the_account(web, file, tmp_path, monkeypatch, clock):
+    asks = answer(status="closed", detail="accounts.google.com asks for you")
+    a = signed_in_by_window(monkeypatch, tmp_path, file, asks)
+    ends_for(web, COOKIES["__Secure-3PAPISID"])
+    for _ in range(2):
+        with pytest.raises(SignInExpired):
+            a.home(Source.YOUTUBE_MUSIC, refresh=True)
+    said = [what for _, what in Account(file).history]
+    assert said[:3] == [
+        "Signed in", "Ended: YouTube refused it", "Ended: accounts.google.com asks for you",
+    ]  # fmt: skip
+    assert len(said) <= 12
+    a.sign_out()
+    assert a.history == [] and not file.exists()
+
+
+def test_the_phone_tells_a_slow_renewal_from_an_ended_sign_in(start, web):
+    a = start()
+    ends_for(web, COOKIES["__Secure-3PAPISID"])
+    with pytest.raises(SignInExpired):
+        a.home(Source.YOUTUBE_MUSIC)
+    a.not_renewed("the page took too long", ended=False)
+    assert a.state == SIGNED_IN
+    a.not_renewed("accounts.google.com asks for you", ended=True)
+    assert a.state == EXPIRED and "asks for you" in a.history[-1][1]
+
+
 def test_the_phone_brings_a_renewed_sign_in(start, web):
     a = start()
     ends_for(web, COOKIES["__Secure-3PAPISID"])

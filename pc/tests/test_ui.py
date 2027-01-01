@@ -93,6 +93,7 @@ class FakeAccount:
     def __init__(self):
         self.state, self.name, self.asked, self.error = "signed_out", None, [], None
         self.kept = {}
+        self.is_bound, self.history = False, []
         self.window_closed = threading.Event()
         self.cancelled = 0
 
@@ -440,6 +441,19 @@ def test_a_slow_check_ends_with_a_message(app, window, monkeypatch):
     app.processEvents()
     assert account.cancelled and page.window_way.isVisible()
     hold.set()
+
+
+def test_settings_say_why_a_sign_in_ended(app, window):
+    account = window.app.account
+    account.state, account.name, account.is_bound = "signed_in", "Somebody", True
+    account.history = [(0, "Signed in")]
+    window.open(Route("settings", "account"))
+    assert "ends often" in texts(window.page) and "What happened" not in texts(window.page)
+    account.state, account.is_bound = "expired", False
+    account.history = [(0, "Signed in"), (7200, "Ended: YouTube refused it")]
+    window.page._show_account()
+    assert "YouTube refused it" in texts(window.page)
+    assert "ends often" not in texts(window.page)
 
 
 def test_account_pages_keep_music_and_youtube_apart(app, window):

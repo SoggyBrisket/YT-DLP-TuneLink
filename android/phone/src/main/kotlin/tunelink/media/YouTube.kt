@@ -85,7 +85,12 @@ class Listed(val track: Track, val others: List<String> = emptyList())
 /** [unread] names the albums that couldn't be read. */
 class SongList(val songs: List<Listed>, val unread: List<String> = emptyList())
 
-data class AccountInfo(val state: State = State.SIGNED_OUT, val name: String? = null) {
+/** [history]: when the sign-in began, ended and was renewed, and why. Oldest first. */
+data class AccountInfo(
+    val state: State = State.SIGNED_OUT, val name: String? = null, val history: List<Event> = emptyList(),
+) {
+    data class Event(val atMillis: Long, val what: String)
+
     enum class State { SIGNED_OUT, SIGNED_IN, EXPIRED }
 }
 
@@ -158,9 +163,19 @@ interface YouTube {
 
 /** The browser that the person signed in with. Only a browser can renew a sign-in. */
 interface KeptBrowser {
-    /** Opens YouTube Music unseen, and returns its cookies, or null if the person has to sign in again. */
-    suspend fun renew(): String?
+    /** Opens YouTube Music unseen. */
+    suspend fun renew(): Renewal
     suspend fun forget()
+}
+
+sealed interface Renewal {
+    class Done(val cookies: String) : Renewal
+
+    /** Only the person can sign in again. [why] holds nothing from the account. */
+    class Ended(val why: String) : Renewal
+
+    /** The page didn't arrive, which says nothing about the sign-in. */
+    class Unclear(val why: String) : Renewal
 }
 
 class HelperYouTube(
@@ -181,12 +196,18 @@ class HelperYouTube(
             renewing.withLock {
                 if (renewedAt?.let { it - started > 0 } == true) return@withLock // for another question meanwhile
                 if (!refresh && failedAt?.let { now() - it < REST_NANOS } == true) throw e
-                val cookies = browser.renew()
-                if (cookies == null) {
-                    failedAt = now()
-                    throw e
+                when (val renewal = browser.renew()) {
+                    is Renewal.Done -> helper.ask("renew", "cookies" to renewal.cookies)
+                    is Renewal.Ended -> {
+                        failedAt = now()
+                        helper.ask("not_renewed", "why" to renewal.why, "ended" to true)
+                        throw e
+                    }
+                    is Renewal.Unclear -> {
+                        helper.ask("not_renewed", "why" to renewal.why, "ended" to false)
+                        throw MediaFailed("Your YouTube sign-in could not be renewed just now. Please try again.")
+                    }
                 }
-                helper.ask("renew", "cookies" to cookies)
                 renewedAt = now()
                 failedAt = null
             }
@@ -295,7 +316,8 @@ class HelperYouTube(
 
     private fun accountInfo(value: Any?): AccountInfo {
         val a = value.asObject()!!
-        return AccountInfo(AccountInfo.State.valueOf((a["state"] as String).uppercase()), a["name"] as String?)
+        val history = (a["history"] as List<*>).map { it as List<*> }.map { AccountInfo.Event(it[0] as Long, it[1] as String) }
+        return AccountInfo(AccountInfo.State.valueOf((a["state"] as String).uppercase()), a["name"] as String?, history)
     }
 
     private fun card(c: Map<String, Any?>) = Card(

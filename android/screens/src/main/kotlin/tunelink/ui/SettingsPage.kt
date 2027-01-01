@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -48,6 +49,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -366,6 +371,7 @@ private fun AccountPanel(app: App, nav: Nav) {
                 Text(RISK, style = MaterialTheme.typography.bodyMedium, color = look.text)
                 if (forSongs) SongsAnHour(app)
                 PublicTip { nav.open(Route.Search) }
+                SignInHistory(a.history)
                 PanelButton("Sign out") {
                     scope.launch {
                         try {
@@ -389,9 +395,20 @@ private fun AccountPanel(app: App, nav: Nav) {
                 Text(RISK, style = MaterialTheme.typography.bodyMedium, color = look.text)
                 MainButton(if (hasEnded) "Sign in again" else "Sign in", null) { nav.open(Route.SignIn) }
                 PublicTip { nav.open(Route.Search) }
+                SignInHistory(a.history)
             }
         }
     }
+}
+
+/** Says why a sign-in ended, in words that the person can pass on. */
+@Composable
+private fun SignInHistory(history: List<AccountInfo.Event>) {
+    if (history.size < 2) return // it only began
+    Text("What happened to your sign-in", style = MaterialTheme.typography.titleSmall, color = look.text)
+    val day = remember { DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ENGLISH).withZone(ZoneId.systemDefault()) }
+    val lines = history.asReversed().joinToString("\n") { "${day.format(Instant.ofEpochMilli(it.atMillis))}: ${it.what}" }
+    SelectionContainer { Text(lines, style = MaterialTheme.typography.bodySmall, color = look.muted) }
 }
 
 /** The texts and numbers are those of tunelink/media/fetch.py. */
