@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Starts a virtual Pixel fold and runs a test app on it, unfolded and folded. Needs $ANDROID_HOME and KVM.
 # Usage: run-on-fold.sh <folder for results> <test package> <apk>...
+# FIRST=<test class> runs that one on its own before the others, and not again with them.
 set -euo pipefail
 out=$1
 tests=$2
@@ -43,6 +44,12 @@ adb shell settings put system fold_lock_behavior_setting stay_awake_on_fold_key
 adb shell locksettings set-disabled true || true
 
 failed=0
+skip=()
+if [ -n "${FIRST:-}" ]; then
+    timeout 300 adb shell am instrument -w -e class "$FIRST" "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/first.txt"
+    grep -q "^OK (" "$out/first.txt" || failed=1
+    skip=(-e notClass "$FIRST")
+fi
 for posture in unfold fold; do
     adb emu "$posture"
     sleep 5
@@ -56,7 +63,7 @@ for posture in unfold fold; do
     echo "awake: $(adb shell dumpsys power | grep -m1 mWakefulness=)"
     echo "=== $posture: $(adb shell cmd device_state state | tr '\n' ' ') $(adb shell wm size | tr '\n' ' ')"
     adb shell screencap -p /data/local/tmp/screen.png >/dev/null && adb pull /data/local/tmp/screen.png "$out/$posture.png" >/dev/null || true
-    timeout 900 adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"
+    timeout 900 adb shell am instrument -w ${skip[@]+"${skip[@]}"} "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"
     grep -q "^OK (" "$out/$posture.txt" || failed=1
 done
 app=${tests%.test}
