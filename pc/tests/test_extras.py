@@ -219,6 +219,15 @@ def test_pictures_only_from_youtube_and_only_pictures():
         assert Finder(Music(), web).find(SONG, {COVER}).cover is None
 
 
+def test_a_search_result_s_webp_still_is_not_taken():
+    still = f"https://i.ytimg.com/vi/{SONG.video_id}/"
+    signed = still + "hq720.jpg?sqp=abc&rs=def"
+    webp = b"RIFF\0\0\0\0WEBP" + bytes(100)
+    web = Web({signed: Answer(200, webp), still + "hq720.jpg": Answer(200, JPEG)})
+    track = Track(SONG.id, "Song", thumbnail_url=signed)
+    assert Finder(Music({}), web).find(track, {COVER}).cover == JPEG
+
+
 def test_names_for_a_lyrics_site():
     video = Track("yt:abcdefghijk", "Ann & Bo - Song (Official Music Video) [HD]", ("AnnVEVO",))
     assert search_names(video) == ("Song", "Ann & Bo")

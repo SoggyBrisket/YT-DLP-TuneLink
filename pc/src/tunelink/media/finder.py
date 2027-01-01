@@ -124,6 +124,10 @@ class Finder:
         places = [album, track.thumbnail_url]
         if track.video_id:
             still = f"https://i.ytimg.com/vi/{track.video_id}/"
+            # A search names this video's own still with extras after "?", which make it a WebP.
+            # That can't be written into the song's file, so the plain JPEG is taken instead.
+            if (places[1] or "").startswith((still, still.replace("/vi/", "/vi_webp/"))):
+                places[1] = None
             places += [still + "hq720.jpg", still + "mqdefault.jpg"]
         clear = True
         for url in places:
