@@ -51,6 +51,8 @@ and an Android phone over Bluetooth, or over your home network.
 - Watch app for Wear OS, a remote control for the phone app: play, skip, like and dislike with the score, save, the crown
   as the volume, and lyrics that follow the song. Tested on a virtual watch and against the phone app's code, **not yet with
   a real watch**.
+- Hand a Bluetooth headset between the phone, the watch and PCs with one press. Off until you switch it on, on the phone's
+  Devices page; PCs need the plugin Headset. Tested with a pretended headset, **not yet with a real one**.
 
 ## Put it on a watch
 

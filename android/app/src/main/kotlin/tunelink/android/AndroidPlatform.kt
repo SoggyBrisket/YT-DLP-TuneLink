@@ -118,7 +118,7 @@ class AndroidPlatform(private val activity: ComponentActivity) : Platform {
             // Refused twice, Android answers no without asking. Only its settings can change that.
             if (!isAllowed && asked[0] && !activity.shouldShowRequestPermissionRationale(name!!)) openAppSettings()
             asked[0] = true
-            if (which == Permission.BLUETOOTH) (activity.application as TuneLinkApplication).dialer.refresh()
+            if (which == Permission.BLUETOOTH) (activity.application as TuneLinkApplication).run { dialer.refresh(); ears.refresh() }
             onAnswer(isAllowed)
         }
         return {

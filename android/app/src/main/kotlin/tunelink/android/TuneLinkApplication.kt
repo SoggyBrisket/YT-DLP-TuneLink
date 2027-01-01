@@ -30,6 +30,7 @@ import tunelink.Settings
 import tunelink.core.AndroidDatabase
 import tunelink.core.AudioFolder
 import tunelink.core.Store
+import tunelink.headset.HeadsetDesk
 import tunelink.link.IdentityFile
 import tunelink.link.LinkConnector
 import tunelink.media.HelperSongFiles
@@ -37,6 +38,7 @@ import tunelink.media.HelperYouTube
 import tunelink.media.PictureLog
 import tunelink.media.pictureClient
 import tunelink.phone.BluetoothDialer
+import tunelink.phone.BluetoothEars
 import tunelink.phone.PreferenceValues
 import tunelink.phone.SongDecoder
 import tunelink.phone.WifiSockets
@@ -57,6 +59,7 @@ class TuneLinkApplication : Application() {
     val isOnScreen = MutableStateFlow(false)
     val settings by lazy { Settings(PreferenceValues(this)) }
     val dialer by lazy { BluetoothDialer(this) }
+    val ears by lazy { BluetoothEars(this) }
     val player by lazy { AndroidPlayer(this, scope) }
 
     val updater by lazy {
@@ -124,7 +127,9 @@ class TuneLinkApplication : Application() {
                 pictures = pictures,
                 makePlayer = { player.also { p -> p.use(it) } },
             )
-            app.watch = WatchDesk(app, PlayLine(this@TuneLinkApplication), PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)
+            val line = PlayLine(this@TuneLinkApplication)
+            app.headset = HeadsetDesk(scope, settings, ears, app.devices, line).also { it.start() }
+            app.watch = WatchDesk(app, line, PhoneLoudness(this@TuneLinkApplication), SmallCovers(this@TuneLinkApplication), Dispatchers.Main, SystemClock::elapsedRealtime)
             if (Build.VERSION.SDK_INT >= 29) {
                 app.watchInstall = WatchInstall(
                     scope, WirelessDebugging(this@TuneLinkApplication), Releases(name = WATCH_APP), File(cacheDir, "watch"), wifi::isOnVpn,

@@ -85,6 +85,12 @@ class Settings(private val values: KeyValues) {
     /** Copy songs from the PC by itself while connected. */
     val copyFromPc = switch("copy-from-pc", false)
 
+    /** Hand a Bluetooth headset from one device to another. */
+    val headset = switch("headset", false)
+
+    /** The Bluetooth address of the one that was moved or chosen last, or empty. */
+    val headsetChosen = Choice("headset-chosen", { it ?: "" }, { it })
+
     /** Keep trying to reach paired PCs. */
     val stayConnected = switch("stay-connected", true)
 

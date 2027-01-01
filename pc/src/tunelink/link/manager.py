@@ -127,6 +127,7 @@ class LinkManager:
     ):
         self.on_event: Callable[[Event], None] = lambda event: None
         self.on_remote: Callable[[bytes, dict[str, Any]], None] = lambda key, message: None
+        self.on_plugin: Callable[[Peer, dict[str, Any]], None] = lambda peer, message: None
         self.key_problem: str | None = None
         self._store, self._media, self._name = store, media, name
         self._key_file = key_file
@@ -334,15 +335,20 @@ class LinkManager:
             return self._links.get(static_key)
 
     def send_remote(self, static_key: bytes, message: dict[str, Any]) -> None:
-        """To the phone's remote control. Lost if the device isn't connected."""
+        """To the phone's remote control or a plugin. Lost if the device isn't connected."""
         link = self._link(static_key)
         if link and (session := link.session):
             session.send_remote(message)
 
     def _on_remote(self, static_key: bytes, message: dict[str, Any]) -> None:
+        link = self._link(static_key)
         with self._emitting:
-            if not self._stopped:
+            if self._stopped:
+                return
+            if message["t"] != "plugin":
                 self.on_remote(static_key, message)
+            elif link:
+                self.on_plugin(link.state.peer, message)
 
     # --- connections ----------------------------------------------------------------
 

@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
+from simulated import Phone
 from test_ui import app, window  # noqa: F401
 from test_ui_podcasts import until
 
@@ -76,6 +77,12 @@ while True:
         tell(t="badge", text=json.dumps([m["id"], m.get("title"), m.get("playing"), words]))
     elif m["t"] == "press":
         raise SystemExit(3)
+    elif m["t"] in ("devices", "heard"):
+        tell(t="badge", text=json.dumps(m.get("data") or [d["name"] for d in m["devices"]]))
+        if m["t"] == "heard":
+            tell(t="tell", device=m["device"], data={"back": m["name"]})
+            tell(t="tell", device=m["device"], data={"long": "x" * 5000})
+            tell(t="tell", device="nobody", data={})
     elif m["t"] == "asked":
         tell(t="answer", plugin=m["by"], data={"got": m["data"]})
         tell(t="answer", plugin="nobody", data={})
@@ -551,6 +558,43 @@ def test_only_one_that_may_know_the_song_is_told(app, page, monkeypatch):  # noq
     small._take({"t": "next"})
     assert skipped == [1] and "Paper" not in small.badge
     desk.stop()
+
+
+def test_the_same_plugin_on_a_linked_device(app, page, tmp_path):  # noqa: F811
+    install(app, page)
+    desk, manager = page.desk, page.desk._app.manager
+    far = MANIFEST | {"id": "far", "permissions": ["devices"]}
+    desk.install(package.read_package(packed(manifest=far)))
+    for id in ("small", "far"):
+        desk.switch(id, True)
+    small, host = desk.hosts["small"], desk.hosts["far"]
+    until(app, lambda: host.badge == "[]")
+    phone, heard = Phone(tmp_path, "Pixel"), []
+    session = phone.join(manager._listener, manager.show_code().to_uri())
+    session.on_remote = heard.append
+    until(app, lambda: host.badge == '["Pixel"]')
+    for id in ("far", "small", "nothing", 5):
+        session.send_remote({"t": "plugin", "plugin": id, "data": {"n": 1}})
+    session.send_remote({"t": "plugin", "plugin": "far", "data": "no object"})
+    until(app, lambda: heard)
+    assert host.badge == '{"n": 1}' and small.badge == ""
+    small._take({"t": "tell", "device": phone.store.device_id, "data": {"n": 2}})
+    session.sync_library()  # anything sent before is here by now
+    assert heard == [{"t": "plugin", "plugin": "far", "data": {"back": "Pixel"}}]
+    phone.close()
+    until(app, lambda: host.badge == "[]")
+
+
+def test_the_song_brings_its_saved_cover(app, page, monkeypatch):  # noqa: F811
+    desk, song = page.desk, Track(id="yt:abcdefghijk", title="Paper Boats", artists=("Rosa",))
+    asked = []
+    monkeypatch.setattr(desk._app.extras, "ask", asked.append)
+    desk._app.store.set_lyrics(song.id, Lyrics("[00:01.50]Row", True, "LRCLIB"))
+    desk._app.player.track = song  # only streamed: not in the library, and no file with tags
+    assert desk._song()["cover"] == "" and asked == [song]  # asked for, although lyrics are here
+    saved = desk._app.media.covers.adopt(song.id, b"\xff\xd8\xff\xe0" + bytes(100))
+    assert desk._song()["cover"] == str(desk._app.media.covers.root / saved.path)
+    assert asked == [song]
 
 
 def test_a_page_that_is_gone_does_not_listen_any_more(app, page, capfd):  # noqa: F811

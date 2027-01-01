@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         application.isOnScreen.value = true
         application.dialer.refresh() // the permission can change in Android's settings
+        application.ears.refresh()
     }
 
     private val giveUpAsking = Runnable { application.updater.giveUpAsking() }

@@ -171,7 +171,7 @@ class LinkSession:
         self.on_closed: Callable[[], None] = lambda: None
         # Wi-Fi messages (docs/protocol.md). Must not block; a ValueError closes the link.
         self.on_wifi: Callable[[dict[str, Any]], None] = lambda message: None
-        # A phone's remote control (docs/protocol.md). Must not block.
+        # A phone's remote control, or a plugin (docs/protocol.md). Must not block.
         self.on_remote: Callable[[dict[str, Any]], None] = lambda message: None
         self.played_at = float("-inf")  # time.monotonic() when the peer last got music to play
         self._channel = channel
@@ -240,7 +240,7 @@ class LinkSession:
         self._send(message)
 
     def send_remote(self, message: dict[str, Any]) -> None:
-        """Send one of the remote messages."""
+        """Send one of the remote messages, or one of a plugin."""
         self._send(message)
 
     def sync_library(self, allow_large_removal: bool = False) -> Removals:
@@ -509,7 +509,7 @@ class LinkSession:
             self.on_library_changed()
         elif kind in ("wifi.want", "wifi.offer"):
             self.on_wifi(m)
-        elif kind.startswith("remote."):
+        elif kind.startswith("remote.") or kind == "plugin":
             self.on_remote(m)
         elif kind == "unpaired":
             self._store.remove_peer(self.peer.static_key)

@@ -44,6 +44,13 @@ seconds.
 - YouTube ends a copied sign-in after a while, because it renews parts of it in a browser all the time. So
   TuneLink keeps the window's browser, and lets it renew the sign-in when YouTube says it has ended (see below).
   Google can still ask for the person at any time. TuneLink then says so, and you sign in again.
+- Google can tie a sign-in to one browser on one PC (Device Bound Session Credentials, recognised by the cookies
+  `__Secure-1PSIDRTS` and `__Secure-3PSIDRTS`). TuneLink's requests come from outside its window's browser, so such
+  a sign-in ends for them after minutes or hours. Other music apps found the same (ytm-rs pull request 30, sonora
+  pull request 2681). So the window switches that part of WebView2 off (`OPTIONS` in `ui/webview2.py`) and gets the
+  ordinary sign-in that Firefox gets. The price: if somebody stole the cookies from this PC, they would work
+  elsewhere too, as with Firefox. They are stored encrypted for this Windows user. A tied sign-in from an older
+  version can't be changed: sign out and in once. Settings says so.
 - **Sign out** removes the sign-in from this PC. To make it useless everywhere, also remove that session at
   myaccount.google.com, under Security, Your devices.
 
@@ -81,6 +88,10 @@ seconds.
 - When YouTube says that the sign-in has ended, the window's browser opens YouTube Music once, unseen, and hands
   over the renewed sign-in. It never does that by itself or at start. If Google asks for the person, TuneLink says
   that the sign-in has ended, and it is only tried again if you press Refresh.
+- If that page doesn't load or takes too long, as over a slow VPN, the sign-in isn't counted as ended. The next
+  question tries again.
+- Settings, Account lists when the sign-in began, ended and was renewed, and why: the last 12 times. It is kept
+  encrypted with the sign-in, holds nothing from the account, and goes when you sign out.
 - Opening a page takes a few requests, because long lists arrive in parts.
 
 ## What each page gets
@@ -144,7 +155,9 @@ in one helper process. It loads on Python 3.12 on Linux with only ytmusicapi, re
 **Signing in, recommended:** open the YouTube Music sign-in in a WebView on the phone, take
 `CookieManager.getCookie("https://music.youtube.com")` when it contains `__Secure-3PAPISID`, and pass that text
 to `account.sign_in(...)`, which accepts bare cookies. The WebView's cookies stay in the app's own storage, where other apps can't read
-them, and are never backed up. When a question is answered with "expired", a WebView opens YouTube Music once,
+them, and are never backed up. The cookies are taken a moment after YouTube Music has opened, and then the page is closed: an open
+page renews the sign-in for itself, and YouTube ends a copy that is two renewals behind (measured by others: Music
+Assistant, pull request 7448, where a copy that nobody renewed lasted 21 days). When a question is answered with "expired", a WebView opens YouTube Music once,
 unseen (`SignInBrowser.kt`), `account.renew(...)` takes its cookies, and the question is asked again. After a
 failure it waits 10 minutes, unless the person presses Refresh. Signing out clears the WebView. Google may refuse to sign in inside a WebView, so try this before
 building on it. If it is refused, the phone works without an account.
@@ -162,7 +175,7 @@ ytmusicapi and yt-dlp, and the PC's sign-in window with the real WebView2 and a 
 (`pc/packaging/test_signin_window.py`). It has also been tried with a real account, past
 Google's recovery page. Not tried: fetching a song with a real
 account, reading a real Firefox, how YouTube answers an ended sign-in, how long a
-sign-in lasts, opening a YouTube mix, and signing in inside the phone's WebView.
+sign-in lasts, also without the tie to one browser, opening a YouTube mix, and signing in inside the phone's WebView.
 
 ## Check on the PC
 

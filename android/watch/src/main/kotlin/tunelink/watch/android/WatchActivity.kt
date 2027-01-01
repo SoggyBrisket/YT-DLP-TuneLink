@@ -1,6 +1,8 @@
 package tunelink.watch.android
 
+import android.Manifest
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
@@ -46,6 +48,8 @@ class WatchActivity : ComponentActivity() {
             }
             WatchRoot(
                 watch.remote, remember { watch.updates }, BuildConfig.VERSION_NAME, pager, IntSize(screen.width(), screen.height()), turned,
+                watch.headset,
+                onAllow = { if (Build.VERSION.SDK_INT >= 31) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 0) },
             ) { jpeg -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap() }
         }
     }
@@ -54,12 +58,14 @@ class WatchActivity : ComponentActivity() {
         super.onStart()
         watch.isOnScreen.value = true
         watch.remote.open()
+        watch.headset.open()
     }
 
     private val giveUpAsking = Runnable { watch.updater.giveUpAsking() }
 
     override fun onResume() {
         super.onResume()
+        watch.headset.refresh() // also after Android's question about nearby devices
         window.decorView.postDelayed(giveUpAsking, PackageUpdater.UNANSWERED)
     }
 
@@ -69,6 +75,7 @@ class WatchActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        watch.headset.close()
         watch.remote.close()
         watch.isOnScreen.value = false
         super.onStop()

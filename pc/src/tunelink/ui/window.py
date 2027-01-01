@@ -317,6 +317,7 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         self.devices = DevicesPage(self.app.manager)
         self.devices.library_changed.connect(self.app.library_changed)
+        self.devices.state_changed.connect(self.app.plugins.tell_devices)
         self.devices.paired.connect(lambda name: self.app.say(f"Paired with {name}"))
         self._pages["devices:"] = self.devices
         self.stack.addWidget(self.devices)

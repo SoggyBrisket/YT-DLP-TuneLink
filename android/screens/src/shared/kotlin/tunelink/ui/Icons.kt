@@ -25,6 +25,9 @@ object Icons {
             "M5 4v16M10 4v16M14.5 4.6l5 14.8",
         )
     }
+    val Headset: ImageVector by lazy {
+        lines("M4 15v-3a8 8 0 0 1 16 0v3M4 14h3v6h-3zM17 14h3v6h-3z")
+    }
     val Devices: ImageVector by lazy {
         lines(
             "M3 5.5h12.5v3M3 5.5v9.5h9M7 19h5M15 10.5h6v10h-6zM17.5 18h1",

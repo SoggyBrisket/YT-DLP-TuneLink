@@ -25,6 +25,7 @@ so the two apps may have different versions. Names and values below never change
 | `/tunelink/words` | Watch | The id of a song as plain text. The phone answers with `lyrics` |
 | `/tunelink/version` | Watch | `version` of the app there, `newer` if it knows of one, `step` (none, checking, downloading, installing), `bytes`, `total`, `problem`: the answer to `update`, news while an update runs that the phone asked for, and once after an update |
 | `/tunelink/picture` | Watch | The id of a song in the queue as plain text. The phone answers with `cover` |
+| `/tunelink/headset` | Both | Handing over a headset, see `docs/headset.md` |
 | `/tunelink/now` | Phone | All that the watch shows, whenever it changes. Between two of them the watch lets the time run by itself |
 | `/tunelink/update` | Phone | `go`: true if the watch should update itself now, false if the phone only wants to know the version |
 | `/tunelink/lyrics` | Phone | `song`, `text` (null if there are none), `timed`, `source`, as in `docs/data-model.md` |

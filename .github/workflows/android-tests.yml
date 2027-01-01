@@ -59,6 +59,8 @@ jobs:
       - name: Test
         run: |
           find android/app/build/outputs/apk -name '*.apk' -exec ls -l {} +
+          # Needs Bluetooth. The virtual phone's radio can stop answering in the long run, in a scan that isn't TuneLink's.
+          export FIRST=tunelink.android.HeadsetTest
           android/device-tests/run-on-fold.sh results app.tunelink.test $(find android/app/build/outputs/apk -name '*.apk')
       - *show
 

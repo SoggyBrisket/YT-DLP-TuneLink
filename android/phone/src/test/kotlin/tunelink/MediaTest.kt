@@ -35,6 +35,7 @@ import tunelink.media.KeptBrowser
 import tunelink.media.Kind
 import tunelink.media.MediaFailed
 import tunelink.media.Refused
+import tunelink.media.Renewal
 import tunelink.media.SignInExpired
 import tunelink.media.Source
 import tunelink.media.Translations
@@ -139,11 +140,13 @@ class MediaTest {
     }
 
     @Test fun `the browser renews an ended sign-in once`(): Unit = runBlocking {
-        val answers = ArrayDeque(listOf("SID=a; __Secure-3PAPISID=new", null))
+        val answers = ArrayDeque(
+            listOf(Renewal.Unclear("slow"), Renewal.Done("SID=a; __Secure-3PAPISID=new"), Renewal.Ended("Google asks")),
+        )
         var asked = 0
         var forgotten = 0
         val browser = object : KeptBrowser {
-            override suspend fun renew(): String? = answers.removeFirst().also { asked++ }
+            override suspend fun renew(): Renewal = answers.removeFirst().also { asked++ }
             override suspend fun forget() { forgotten++ }
         }
         val web = HelperYouTube(helper, browser)
@@ -151,12 +154,16 @@ class MediaTest {
         suspend fun mix() = web.home(Source.YOUTUBE_MUSIC, refresh = true).content.first().cards.first().title
         repeat(2) { mix() } // the made-up account answers twice for each sign-in
         assertEquals(0, asked)
+        val slow = assertThrows<MediaFailed> { runBlocking { mix() } } // no reason to sign in again, or to rest
+        assertTrue(slow !is SignInExpired && !slow.signIn)
+        assertEquals(AccountInfo.State.SIGNED_IN, web.account().state)
         assertEquals("Mix 1", mix())
-        assertEquals(1 to AccountInfo.State.SIGNED_IN, asked to web.account().state)
+        assertEquals(2 to AccountInfo.State.SIGNED_IN, asked to web.account().state)
         mix()
         assertThrows<SignInExpired> { runBlocking { mix() } }
         assertThrows<SignInExpired> { runBlocking { web.home(Source.YOUTUBE) } } // rests now
-        assertEquals(2, asked)
+        assertEquals(3, asked)
+        assertTrue("Google asks" in web.account().history.last().what)
         web.signOut()
         assertEquals(1, forgotten)
     }

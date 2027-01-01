@@ -25,6 +25,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import tunelink.Settings
+import tunelink.headset.Ears
+import tunelink.headset.WatchEars
+import tunelink.phone.BluetoothEars
 import tunelink.phone.PackageUpdater
 import tunelink.phone.PreferenceValues
 import tunelink.update.Releases
@@ -46,6 +49,10 @@ class WatchApplication : Application() {
     var line: Line? = null
     private val air by lazy { line ?: PlayLine(this) }
     val remote by lazy { Remote(scope, air, SystemClock::elapsedRealtime) }
+
+    /** The same for the watch's Bluetooth. */
+    var ears: Ears? = null
+    val headset by lazy { WatchEars(scope, air, ears ?: BluetoothEars(this)) }
 
     val updater: PackageUpdater by lazy {
         PackageUpdater(
@@ -91,6 +98,7 @@ class PhoneService : MessageService() {
     override fun onMessageReceived(event: MessageEvent) {
         val application = application as WatchApplication
         val data = event.data ?: ByteArray(0)
+        if (event.path == Paths.HEADSET) return application.headset.heard(event.sourceNodeId, data)
         if (event.path != Paths.UPDATE) return application.remote.heard(event.sourceNodeId, event.path, data)
         val ask = UpdateAsk.from(data) ?: return
         if (ask.isGo) {

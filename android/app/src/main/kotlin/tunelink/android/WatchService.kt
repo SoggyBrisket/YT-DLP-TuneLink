@@ -33,7 +33,9 @@ class WatchService : MessageService() {
         if (event.path != Paths.BYE) awake(this).acquire(AWAKE_MILLIS)
         application.scope.launch {
             application.app.filterNotNull().first() // the desk is there as soon as the app is
-            application.watch.heard(event.sourceNodeId, event.path, event.data ?: ByteArray(0))
+            val data = event.data ?: ByteArray(0)
+            if (event.path == Paths.HEADSET) application.app.value?.headset?.heardWatch(event.sourceNodeId, data)
+            else application.watch.heard(event.sourceNodeId, event.path, data)
         }
     }
 
