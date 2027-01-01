@@ -553,6 +553,18 @@ def test_only_one_that_may_know_the_song_is_told(app, page, monkeypatch):  # noq
     desk.stop()
 
 
+def test_the_song_brings_its_saved_cover(app, page, monkeypatch):  # noqa: F811
+    desk, song = page.desk, Track(id="yt:abcdefghijk", title="Paper Boats", artists=("Rosa",))
+    asked = []
+    monkeypatch.setattr(desk._app.extras, "ask", asked.append)
+    desk._app.store.set_lyrics(song.id, Lyrics("[00:01.50]Row", True, "LRCLIB"))
+    desk._app.player.track = song  # only streamed: not in the library, and no file with tags
+    assert desk._song()["cover"] == "" and asked == [song]  # asked for, although lyrics are here
+    saved = desk._app.media.covers.adopt(song.id, b"\xff\xd8\xff\xe0" + bytes(100))
+    assert desk._song()["cover"] == str(desk._app.media.covers.root / saved.path)
+    assert asked == [song]
+
+
 def test_a_page_that_is_gone_does_not_listen_any_more(app, page, capfd):  # noqa: F811
     install(app, page)
     page.desk.switch("small", True)

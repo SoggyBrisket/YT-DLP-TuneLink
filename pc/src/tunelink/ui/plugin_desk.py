@@ -297,8 +297,8 @@ class PluginDesk(QObject):
         app, track = self._app, self._app.player.track
         if track is None:
             return {"id": ""}
-        lyrics = app.store.lyrics(track.id)
-        if lyrics is None:
+        lyrics, cover = app.store.lyrics(track.id), app.media.covers.find(track.id)
+        if lyrics is None or cover is None:
             app.extras.ask(app.store.track(track.id) or track)
         file = app.player.file_of(track.id)
         return {
@@ -308,6 +308,7 @@ class PluginDesk(QObject):
             "ms": track.duration_ms,
             "playing": app.player.playing,
             "file": str(file or ""),
+            "cover": str(cover or ""),
             "large": self._large,
             "looking": lyrics is None and app.extras.is_finding(track.id),
             "lyrics": lyrics
