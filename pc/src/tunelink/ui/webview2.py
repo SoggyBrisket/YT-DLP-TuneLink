@@ -7,7 +7,6 @@ Microsoft's WebView2.idl; published interfaces never change. Everything runs on 
 from __future__ import annotations
 
 import ctypes
-import os
 import uuid
 from collections.abc import Callable
 from ctypes import POINTER, byref, c_int, c_long, c_uint32, c_void_p, c_wchar_p
@@ -19,11 +18,12 @@ LOADER = Path(__file__).with_name("WebView2Loader.dll")  # put there by packagin
 # TuneLink's requests come from outside it, so such a sign-in ends for them after minutes or hours,
 # again and again. Without these, Google gives the ordinary one that Firefox gets.
 OPTIONS = "--disable-features=DeviceBoundSessions,EnableBoundSessionCredentials"
-_OPTIONS_NAME = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"  # read by Microsoft's loader
+_OLDEST = "104.0.1293.44"  # the first WebView2 with _ENVIRONMENT
 
 _ENVIRONMENT = "ee0eb9df-6f12-46ce-b53f-3f47b9c928e0"  # ICoreWebView2Environment10
 _VIEW_2 = "9e8f0cf8-e670-4b5e-b2bc-73e061e3184c"  # ICoreWebView2_2
 _SETTINGS_4 = "cb56846c-4168-4d53-b04f-03b6d6796ff2"  # ICoreWebView2Settings4
+_OPTIONS = "2fde08a8-1e9a-4766-8c05-95a9ceb9d1c5"  # ICoreWebView2EnvironmentOptions
 _ON_ENVIRONMENT = "4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d"
 _ON_CONTROLLER = "6c4819f3-c9b7-4260-8127-c9f5bde7f68c"
 _ON_COOKIES = "5a4f5069-5c15-47c3-8646-f4de1c116670"
@@ -126,6 +126,54 @@ class _Handler:
         self.argument = (c_void_p, ctypes.addressof(self._object))
 
 
+class _Options:
+    """What the browser is started with. WebView2 reads it while the environment is created.
+    The environment variable for the same didn't reach the browser on GitHub's Windows machine."""
+
+    def __init__(self) -> None:
+        accepted = {bytes(_guid(_IUNKNOWN)), bytes(_guid(_OPTIONS))}
+
+        def query(this, wanted, out) -> int:
+            known = ctypes.string_at(wanted, 16) in accepted
+            c_void_p.from_address(out).value = this if known else None
+            return 0 if known else _E_NOINTERFACE
+
+        def text(value: str | None) -> Callable:
+            def get(_, out) -> int:
+                c_void_p.from_address(out).value = None
+                if value is None:
+                    return 0
+                copy = ctypes.windll.shlwapi.SHStrDupW  # the reader frees it
+                copy.argtypes, copy.restype = [c_wchar_p, c_void_p], c_long
+                return copy(value, out)
+
+            return get
+
+        def no(_, out) -> int:
+            c_int.from_address(out).value = 0
+            return 0
+
+        getter = _method(c_long, c_void_p, c_void_p)
+        keep = getter(lambda *_: 0)  # nobody sets anything
+        self._methods = (
+            _method(c_long, c_void_p, c_void_p, c_void_p)(query),
+            _method(c_uint32, c_void_p)(lambda _: 1),
+            _method(c_uint32, c_void_p)(lambda _: 1),
+            getter(text(OPTIONS)),  # AdditionalBrowserArguments
+            keep,
+            getter(text(None)),  # Language
+            keep,
+            getter(text(_OLDEST)),  # TargetCompatibleBrowserVersion
+            keep,
+            getter(no),  # AllowSingleSignOnUsingOSPrimaryAccount: not with the Windows account
+            _method(c_long, c_void_p, c_int)(lambda *_: 0),
+        )
+        pointers = [ctypes.cast(m, c_void_p).value for m in self._methods]
+        self._table = (c_void_p * len(pointers))(*pointers)
+        self._object = c_void_p(ctypes.addressof(self._table))
+        self.pointer = ctypes.addressof(self._object)
+
+
 class Browser:
     """A browser of its own inside a window. All it knows is in its folder."""
 
@@ -158,9 +206,8 @@ class Browser:
         create.argtypes = [c_wchar_p, c_wchar_p, c_void_p, c_void_p]
         create.restype = c_long
         handler = self._handler(_ON_ENVIRONMENT, self._has_environment, c_long)
-        os.environ[_OPTIONS_NAME] = OPTIONS
-        # Otherwise Microsoft's defaults: signing in with the Windows account is off.
-        result = create(None, str(folder), None, handler[1])
+        self._options = _Options()
+        result = create(None, str(folder), self._options.pointer, handler[1])
         if result < 0:
             raise Missing(f"not found, {result & 0xFFFFFFFF:#010x}")
 

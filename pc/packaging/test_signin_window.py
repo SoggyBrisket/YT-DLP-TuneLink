@@ -181,7 +181,7 @@ def main() -> None:
     run(app, base, "/options", look_at_options)
     options = [part for part in " ".join(lines).split() if part.startswith("--")]
     off = [part for part in options if "DeviceBoundSessions" in part]
-    print(f"the browser has {len(options)} options, among them: {off[:1]}")
+    print(f"the browser has {len(options)} options, among them: {off[:1]}", lines[:1])
     assert options and off and all(part.startswith("--disable-features=") for part in off)
     assert all("EnableBoundSessionCredentials" in part for part in off)
 
