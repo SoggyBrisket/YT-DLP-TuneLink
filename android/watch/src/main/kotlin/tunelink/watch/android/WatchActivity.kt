@@ -10,7 +10,6 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
@@ -31,8 +30,6 @@ class WatchActivity : ComponentActivity() {
     private val watch get() = application as WatchApplication
     private var turned by mutableIntStateOf(0)
 
-    private val allow = registerForActivityResult(ActivityResultContracts.RequestPermission()) { watch.headset.refresh() }
-
     /** What the crown moved, short of a whole step. */
     private var rest = 0f
 
@@ -51,7 +48,7 @@ class WatchActivity : ComponentActivity() {
             }
             WatchRoot(
                 watch.remote, remember { watch.updates }, BuildConfig.VERSION_NAME, pager, IntSize(screen.width(), screen.height()), turned,
-                watch.headset, onAllow = { if (Build.VERSION.SDK_INT >= 31) allow.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+                watch.headset, onAllow = { if (Build.VERSION.SDK_INT >= 31) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 0) },
             ) { jpeg -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap() }
         }
     }
@@ -61,6 +58,12 @@ class WatchActivity : ComponentActivity() {
         watch.isOnScreen.value = true
         watch.remote.open()
         watch.headset.open()
+    }
+
+    /** Also after Android's question about nearby devices. */
+    override fun onResume() {
+        super.onResume()
+        watch.headset.refresh()
     }
 
     private val giveUpAsking = Runnable { watch.updater.giveUpAsking() }
