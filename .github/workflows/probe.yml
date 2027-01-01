@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - run: |
@@ -25,13 +25,13 @@ jobs:
           cat > /tmp/edit.py <<'P'
           import re
           p = "android/device-tests/run-on-fold.sh"; s = open(p).read()
-          old = 'timeout 900 adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"'
+          old = 'timeout 900 adb logcat -G 16M; adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"'
           assert old in s
-          bt = 'echo "@@ bt $n"; adb shell dumpsys bluetooth_manager | grep -iE -A14 "^ *(enabled|state|Enable log|Bluetooth Status|.*crash)" | head -50; '
-          new = 'for n in 0 1 2; do ' + bt + 'echo "@@ run $n"; adb shell am instrument -w -e class tunelink.android.HeadsetTest "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt" | head -12; done; n=end; ' + bt
+          bt = 'echo "@@ bt $n"; adb shell dumpsys bluetooth_manager | grep -iE -A30 "^ *(enabled|state|Enable log|Bluetooth Status|.*crash)" | head -60; '
+          new = 'for n in 0; do ' + bt + 'echo "@@ run $n"; adb logcat -G 16M; adb shell am instrument -w "$tests/androidx.test.runner.AndroidJUnitRunner" | tee "$out/$posture.txt"; done; n=end; ' + bt
           s = s.replace(old, new); open(p, "w").write(s)
           P
           python3 /tmp/edit.py
           android/device-tests/run-on-fold.sh results app.tunelink.test $(find android/app/build/outputs/apk -name '*.apk') || true
           echo "@@ logcat"
-          grep -iE 'BluetoothManagerService|BluetoothSystemServer|AdapterState|AdapterProperties|bt_stack|F libc|F DEBUG|Abort|btm_|hci.*(E|F) |has died' results/logcat.txt | cut -c1-230 | tail -150
+          grep -aiE 'BluetoothManagerService|BluetoothAutoOn|AirplaneMode|TestRunner: (started|failed)|BluetoothSystemServer|AdapterState|AdapterProperties|bt_stack|F libc|F DEBUG|Abort|btm_|hci.*(E|F) |has died' results/logcat.txt | cut -c1-230 | tail -330
