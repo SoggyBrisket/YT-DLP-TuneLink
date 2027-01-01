@@ -8,6 +8,7 @@ No Google page is opened. Whether Google accepts this window can only be tried b
 
 from __future__ import annotations
 
+import ctypes
 import faulthandler
 import json
 import subprocess
@@ -102,11 +103,34 @@ def run(
     return answers, seen
 
 
-def browser_command_lines() -> str:
-    look = "(Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\").CommandLine"
-    return subprocess.run(
-        ["powershell", "-NoProfile", "-Command", look], capture_output=True, text=True, timeout=50
-    ).stdout
+def browser_command_lines() -> list[str]:
+    """Asks Windows itself: PowerShell took too long for this on GitHub's machine."""
+    kernel, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    ntdll.NtQueryInformationProcess.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+    ]  # fmt: skip
+    ids, used = (ctypes.c_uint32 * 8192)(), ctypes.c_uint32()
+    kernel.K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(used))
+    lines = []
+    for id in ids[: used.value // 4]:
+        process = kernel.OpenProcess(0x1000, False, id)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not process:
+            continue
+        # A UNICODE_STRING: its length in bytes, and where it is in this same memory.
+        answer, size = ctypes.create_string_buffer(70_000), ctypes.c_uint32()
+        failed = ntdll.NtQueryInformationProcess(
+            process, 60, answer, len(answer), ctypes.byref(size)
+        )
+        kernel.CloseHandle(process)
+        if not failed:
+            length = ctypes.c_uint16.from_buffer(answer).value
+            at = ctypes.c_void_p.from_buffer(answer, 8).value
+            line = ctypes.wstring_at(at, length // 2) if at else ""
+            if "msedgewebview2.exe" in line.lower():
+                lines.append(line)
+    return lines
 
 
 def main() -> None:
@@ -146,12 +170,13 @@ def main() -> None:
     lines: list[str] = []
 
     def look_at_options(window: SignInWindow) -> None:
-        """While the browser runs. The window stays open until the answer is there."""
-        ask = threading.Thread(target=lambda: lines.append(browser_command_lines()), daemon=True)
-        QTimer.singleShot(4000, window, ask.start)
-        wait = QTimer(window, interval=200)
-        wait.timeout.connect(lambda: lines and (wait.stop(), window.close()))
-        wait.start()
+        """While the browser runs."""
+
+        def look() -> None:
+            lines.extend(browser_command_lines())
+            window.close()
+
+        QTimer.singleShot(5000, window, look)
 
     run(app, base, "/options", look_at_options)
     options = [part for part in " ".join(lines).split() if part.startswith("--")]

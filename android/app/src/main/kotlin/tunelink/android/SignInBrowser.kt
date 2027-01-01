@@ -3,6 +3,8 @@ package tunelink.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -64,6 +66,7 @@ class SignInBrowser(private val context: Context) : KeptBrowser {
          * [onStay] hears the site of any other page that stays, and [onError] that a page didn't load.
          */
         fun prepare(view: WebView, onStay: (String) -> Unit = {}, onError: () -> Unit = {}, onSignIn: (String) -> Unit) {
+            val later = Handler(Looper.getMainLooper()) // the view's own waits until it is on the screen, and here it may never be
             var isDone = false
             var isBroken = false
             var loads = 0
@@ -90,10 +93,10 @@ class SignInBrowser(private val context: Context) : KeptBrowser {
                     val load = loads
                     val host = Uri.parse(url).host
                     if (host != "music.youtube.com") {
-                        view.postDelayed({ if (!isDone && load == loads) onStay(host ?: "Google") }, STAY_MILLIS)
+                        later.postDelayed({ if (!isDone && load == loads) onStay(host ?: "Google") }, STAY_MILLIS)
                         return
                     }
-                    view.postDelayed({
+                    later.postDelayed({
                         val found = CookieManager.getInstance().getCookie(MUSIC)
                         if (!isDone && load == loads && found != null && NEEDED in found) {
                             isDone = true
