@@ -278,43 +278,42 @@ def test_covers_and_lyrics_follow_a_sync_and_are_not_announced_one_by_one(pc, ph
 
 @pytest.mark.parametrize("answer", ["allow", "keep"])
 def test_a_large_removal_waits_for_an_answer(pc, phone, answer):
-    for n in range(30):
-        pc.store.add_track(Track(f"yt:{n:011d}", "x"))
+    for n in range(4):
+        pc.store.create_playlist(f"P{n}")
     phone.join(pc.listener, pc.code())
     synced(pc)
     phone.session.sync_library()
-    for t in phone.store.tracks():
-        phone.store.remove_track(t.id)
+    for p in phone.store.playlists():
+        phone.store.delete_playlist(p.id)
     phone.session.notify_library_changed()
     wait_for(lambda: pc.device.removals and not pc.device.syncing)
-    assert len(pc.device.removals.tracks) == 30 and len(pc.store.tracks()) == 30
+    assert len(pc.device.removals.playlists) == 4 and len(pc.store.playlists()) == 4
     key = phone.identity.public_key
     if answer == "allow":
         pc.manager.allow_removals(key)
     else:
         pc.manager.keep_everything(key)
     synced(pc)
-    left = 0 if answer == "allow" else 30
-    assert pc.device.removals is None and len(pc.store.tracks()) == left
+    left = 0 if answer == "allow" else 4
+    assert pc.device.removals is None and len(pc.store.playlists()) == left
     phone.session.sync_library()
-    assert len(phone.store.tracks()) == left
+    assert len(phone.store.playlists()) == left
 
 
 def test_yes_covers_only_what_was_shown(pc, phone):
     playlist = pc.store.create_playlist("Precious")
-    for n in range(30):
-        pc.store.add_track(Track(f"yt:{n:011d}", "x"))
+    old = [pc.store.create_playlist(f"P{n}") for n in range(3)]
     phone.join(pc.listener, pc.code())
     synced(pc)
     phone.session.sync_library()
-    for t in phone.store.tracks()[:25]:
-        phone.store.remove_track(t.id)
+    for p in old:
+        phone.store.delete_playlist(p)
     phone.session.notify_library_changed()
     wait_for(lambda: pc.device.removals and not pc.device.syncing)
     phone.store.delete_playlist(playlist)  # after the question was asked
     pc.manager.allow_removals(phone.identity.public_key)
-    wait_for(lambda: pc.device.removals.playlists and not pc.device.syncing)
-    assert len(pc.store.tracks()) == 30 and names(pc.store) == ["Precious"]
+    wait_for(lambda: len(pc.device.removals.playlists) == 4 and not pc.device.syncing)
+    assert len(names(pc.store)) == 4
 
 
 @pytest.mark.parametrize("how", ["by itself", "sync now"])
@@ -357,6 +356,19 @@ def test_copy_missing_songs(pc, phone, by_hand):
     for f in phone.store.files():
         ours = pc.media.find(f.track_id).read_bytes()
         assert ours == phone.media.find(f.track_id).read_bytes()
+
+
+def test_songs_at_the_lowest_score_are_not_copied(pc, phone):
+    disliked, liked = phone.add_song(1), phone.add_song(2)
+    for _ in range(10):
+        phone.store.vote(disliked.id, like=False)
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: has(pc, liked))
+    quiet(pc)
+    assert not has(pc, disliked) and pc.device.missing == 0
+    phone.store.vote(disliked.id, like=True)
+    phone.session.notify_library_changed()
+    wait_for(lambda: has(pc, disliked))
 
 
 def test_copying_can_stop_and_continue(pc, phone, by_hand):
@@ -453,8 +465,9 @@ def test_a_removed_song_does_not_come_back(pc, phone, side):
     phone.join(pc.listener, phone.store.peers()[0])
     quiet(pc)
     phone.session.sync_library()
-    for store in (pc.store, phone.store):
-        assert [t.id for t in store.tracks()] == [kept.id]
+    remover, other = (pc, phone) if side == "pc" else (phone, pc)
+    assert [t.id for t in remover.store.tracks()] == [kept.id]
+    assert {t.id for t in other.store.tracks()} == {gone.id, kept.id}
 
 
 def test_audio_deleted_on_the_pc_only_comes_back_when_asked(pc, phone):
@@ -472,22 +485,21 @@ def test_audio_deleted_on_the_pc_only_comes_back_when_asked(pc, phone):
 
 
 def test_songs_wait_while_the_person_is_asked_about_a_removal(pc, phone, by_hand):
-    for n in range(30):
+    for n in range(3):
         phone.add_song(n, b"x" * 1000)
+    lists = [phone.store.create_playlist(f"P{n}") for n in range(4)]
     phone.join(pc.listener, pc.code())
     synced(pc)
     phone.session.sync_library()
-    for t in phone.store.tracks():
-        phone.store.remove_track(t.id)
+    for p in lists:
+        phone.store.delete_playlist(p)
     phone.session.notify_library_changed()
     wait_for(lambda: pc.device.removals and not pc.device.syncing)
     pc.manager.set_copies_saved(True)
     time.sleep(manager.CHECK_SECONDS * 1.5)
     assert pc.store.files() == [] and not pc.device.copying
     pc.manager.allow_removals(phone.identity.public_key)
-    wait_for(lambda: pc.store.tracks() == [])
-    quiet(pc)
-    assert pc.store.files() == []
+    wait_for(lambda: len(pc.store.files()) == 3)
 
 
 def test_a_broken_copy_goes_on_at_the_next_connection(pc, phone):

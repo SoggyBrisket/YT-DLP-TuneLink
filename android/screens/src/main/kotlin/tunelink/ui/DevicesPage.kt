@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import tunelink.App
 import tunelink.core.Peer
 import tunelink.core.Removals
+import tunelink.core.Score
 import tunelink.devices.DeviceView
 import tunelink.devices.Radio
 import tunelink.devices.Status
@@ -152,7 +153,7 @@ private fun RadioHint(radio: Radio, wifi: Boolean, allow: () -> Unit) {
 @Composable
 private fun DevicePanel(app: App, d: DeviceView, radio: Radio, onForget: () -> Unit) {
     val library by app.library.view.collectAsState()
-    val missing = d.files.keys.count { it in library.trackIds && it !in library.here }
+    val missing = d.files.keys.count { it in library.trackIds && it !in library.here && library.score(it) > Score.LOWEST }
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Devices, null, tint = if (d.isConnected) look.accent else look.muted)

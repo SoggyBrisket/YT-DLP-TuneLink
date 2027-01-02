@@ -2,7 +2,8 @@
 
 The song is what sounds. The video has no sound and follows the song: it waits when the song does,
 and goes where the song goes. The cover is there until the first picture of the video has come, and
-comes back whenever there is none for this moment.
+comes back whenever there is none for this moment. If more than one plugin gives a video, the last
+one given is shown, and another stands in when that one fails or has nothing for this moment.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import time
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QKeySequence
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from tunelink.plugins.host import CoverVideo
 
@@ -29,6 +30,7 @@ CLOSE_MS = 60  # nobody sees that lips are so much off
 FAR_MS = 800  # more than that isn't caught up by playing faster, but by a jump
 REST = 3.0  # seconds between two jumps, as one takes time over the internet
 SKIP_MS = 10_000
+GIVE_UP = 15.0  # seconds without a picture, before another video takes the place
 SMALLEST, LARGEST = 180, 460  # of the cover, which is square
 _State, _Status = QMediaPlayer.PlaybackState, QMediaPlayer.MediaStatus
 
@@ -51,6 +53,18 @@ class Cover(QWidget):
         self._under.hide()
         under = QHBoxLayout(self._under)
         under.setContentsMargins(0, 0, 0, 0)
+        self._question = QWidget()  # what the plugin asks about its video
+        row = QHBoxLayout(self._question)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.asked = QLabel()
+        self.asked.setTextFormat(Qt.TextFormat.PlainText)
+        self.yes, self.no = QPushButton("Yes"), QPushButton("No")
+        for part in (self.asked, self.yes, self.no):
+            row.addWidget(part)
+        self.yes.clicked.connect(lambda: self._answer(True))
+        self.no.clicked.connect(lambda: self._answer(False))
+        self._question.hide()
+        under.addWidget(self._question)
         under.addStretch(1)
         under.addWidget(self.large)
         layout = QVBoxLayout(self)
@@ -69,6 +83,10 @@ class Cover(QWidget):
         self._jumped = 0.0  # when
         self._late = 0  # ms that a jump takes until its picture is there
         self._awaits: float | None = None  # since when, after a jump
+        self._seen = 0.0  # when the last picture came, or when none was wanted
+        self._bad: set[str] = set()  # addresses of videos that failed
+        self._lengths: dict[str, int] = {}  # of the videos that were loaded, in ms
+        self._answered: set[str] = set()  # addresses of videos whose question was answered
         self._timer = QTimer(self, interval=TURN_MS)
         self._timer.timeout.connect(self._turn)
         self._desk.cover_changed.connect(self.refresh)
@@ -77,26 +95,61 @@ class Cover(QWidget):
     # --- which one ------------------------------------------------------------------
 
     def refresh(self) -> None:
-        video = self._desk.cover if self.isVisible() or self.video.isFullScreen() else None
+        video = self._pick() if self.isVisible() or self.video.isFullScreen() else None
         if video != self._now:
+            self._seen = time.monotonic()
             self._now, self._has_frame, self._awaits = video, False, None
             self._player.setPlaybackRate(1.0)
             self._player.setSource(QUrl(video.url) if video else QUrl())
             self._timer.start() if video else self._timer.stop()
             if video:
                 self._player.pause()
+        self._ask()
         self._turn()
+
+    def _ask(self) -> None:
+        video = self._now
+        wanted = bool(video and video.ask and video.url not in self._answered)
+        if wanted:
+            self.asked.setText(video.ask)
+        self._question.setVisible(wanted)
+
+    def _answer(self, yes: bool) -> None:
+        if self._now is None:
+            return
+        self._answered.add(self._now.url)
+        self._desk.answer_cover(self._now, yes)
+        self._ask()
+
+    def _pick(self) -> CoverVideo | None:
+        """The first video that works and has something for this moment. If none has, the first
+        that works, which then waits for its time."""
+        good = [v for v in self._desk.covers if v.url not in self._bad]
+        return next((v for v in good if self._has_now(v)), good[0] if good else None)
+
+    def _has_now(self, video: CoverVideo) -> bool:
+        place = video.at(self._song.position())
+        length = self._lengths.get(video.url)
+        return place >= 0 and (not length or place < length - TURN_MS)
 
     def _failed(self, _, text: str) -> None:
         log.info("the video in place of the cover ended: %s", text)
+        self._drop()
+
+    def _drop(self) -> None:
+        """The one that is loaded won't do. Another takes its place, or the cover comes back."""
+        if self._now is None:
+            return
+        self._bad.add(self._now.url)
         self._has_frame = False
-        self._timer.stop()
         self._show(False)
+        QTimer.singleShot(0, self.refresh)  # not while the player is still reporting
 
     def _came(self, frame: QVideoFrame) -> None:
         if not frame.isValid() or self._now is None:
             return
         self._has_frame = True
+        self._seen = time.monotonic()
         if self._awaits is not None:
             took = round((time.monotonic() - self._awaits) * 1000)
             self._late, self._awaits = min(took, 3000), None
@@ -111,18 +164,29 @@ class Cover(QWidget):
         if self._now is None:
             self._show(False)
             return
+        if self._pick() != self._now:
+            self.refresh()
+            return
+        now = time.monotonic()
+        if not self._song.playing or self._song.stalled:
+            self._seen = now
+        elif now - self._seen > GIVE_UP and len(self._desk.covers) > len(self._bad) + 1:
+            self._drop()  # only if there is another to show: a slow one is better than none
+            return
         if self._player.mediaStatus() in (_Status.NoMedia, _Status.LoadingMedia):
             return
         song, player = self._song, self._player
         length = player.duration()
+        if length > 0:
+            self._lengths[self._now.url] = length
         place = self._now.at(song.position())
         if not 0 <= place < (length or place + 1) - TURN_MS:
             player.pause()
             self._show(False)
+            self._seen = time.monotonic()
             return
         plays = song.playing and not song.stalled
         behind = place - player.position()
-        now = time.monotonic()
         if abs(behind) > FAR_MS or (not plays and abs(behind) > 2 * CLOSE_MS):
             if now - self._jumped > (REST if plays else 0.5):
                 self._jumped = self._awaits = now
@@ -203,4 +267,5 @@ class Cover(QWidget):
         super().hideEvent(event)
         if not self.video.isFullScreen():
             self._desk.set_large(False)
+            self._bad.clear()  # tried again the next time
             self.refresh()

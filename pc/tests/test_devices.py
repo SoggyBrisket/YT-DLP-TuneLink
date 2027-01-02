@@ -106,17 +106,17 @@ def test_unpair_asks_first(app, page, phone, monkeypatch):  # noqa: F811
 
 
 def test_a_large_removal_is_a_question(app, window, page, phone, monkeypatch):  # noqa: F811
-    for n in range(30):
-        window.app.store.add_track(Track(f"yt:{n:011d}", "x"))
+    for n in range(4):
+        window.app.store.create_playlist(f"P{n}")
     pair(app, page, phone, monkeypatch)
     phone.session.sync_library()
-    for t in phone.store.tracks():
-        phone.store.remove_track(t.id)
+    for p in phone.store.playlists():
+        phone.store.delete_playlist(p.id)
     phone.session.notify_library_changed()
     wait_for(app, lambda: card(page).keep.isVisible())
-    assert "remove 30 songs from" in card(page).question.text()
+    assert "remove 4 playlists from" in card(page).question.text()
     card(page).allow.click()
-    wait_for(app, lambda: not window.app.store.tracks() and not card(page).keep.isVisible())
+    wait_for(app, lambda: not window.app.store.playlists() and not card(page).keep.isVisible())
 
 
 def test_copy_from_the_page(app, window, page, phone, monkeypatch, by_hand):  # noqa: F811

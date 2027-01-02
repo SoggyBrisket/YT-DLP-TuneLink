@@ -216,17 +216,17 @@ def test_library_syncs_both_ways(pc, phone, join):
 
 
 def test_large_removal_asks_first(pc, phone, join):
-    for n in range(30):
-        pc.store.add_track(Track(f"yt:{n:011d}", "x"))
+    for n in range(4):
+        pc.store.create_playlist(f"P{n}")
     join(offer(pc))
     phone.session.sync_library()
-    for t in phone.store.tracks():
-        phone.store.remove_track(t.id)
+    for p in phone.store.playlists():
+        phone.store.delete_playlist(p.id)
     with pytest.raises(LargeRemoval):
         pc.session.sync_library()
-    assert len(pc.store.tracks()) == 30
+    assert len(pc.store.playlists()) == 4
     pc.session.sync_library(allow_large_removal=True)
-    assert pc.store.tracks() == []
+    assert pc.store.playlists() == []
 
 
 @pytest.mark.parametrize("direction", ["pc to phone", "phone to pc"])

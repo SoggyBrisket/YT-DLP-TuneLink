@@ -776,6 +776,60 @@ def _searchable(t: Track) -> str:
     return " ".join((t.title, *t.artists, t.album or "")).casefold()
 
 
+class TempPage(ScrollPage):
+    """Songs that were played without being saved. They are only kept for a while, so each one has
+    its download button in sight."""
+
+    def __init__(self, app: Controller):
+        super().__init__(app)
+        self.body.setSpacing(14)
+        self.body.addWidget(label("Temp songs", "heading"))
+        self.about = label("", "muted", wrap=True)
+        self.body.addWidget(self.about)
+        self.body.addWidget(BatchLine(app))
+        self.table = TrackList(app)
+        self.table.offers_download = True
+        self.body.addWidget(self.table)
+        self._shown: list[str] | None = None
+        self._empty: QWidget | None = None
+        for changed in (app.played_changed, app.player.changed, app.downloads.finished):
+            changed.connect(self._look_again)
+        self.refresh()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.refresh()
+
+    def _look_again(self, *_) -> None:
+        if self.isVisible():
+            self.refresh()
+
+    def _songs(self) -> list[Track]:
+        """The one played last first."""
+        return [t for t in self.app.played.tracks() if not self.app.media.find(t.id)]
+
+    def refresh(self) -> None:
+        self.about.setText(
+            f"The last {self.app.played.keep} songs you played without saving are kept for a while."
+            " Press the download button beside one to keep it. Settings says how many stay."
+        )
+        tracks = self._songs()
+        if (ids := [t.id for t in tracks]) == self._shown:
+            return
+        self._shown = ids
+        origin = Origin("Temp songs", Route("temp").key, self._songs)
+        self.table.show_rows([Row(t) for t in tracks], origin)
+        self.table.setVisible(bool(tracks))
+        if self._empty:
+            self.body.removeWidget(self._empty)
+            self._empty.hide()
+            self._empty.deleteLater()
+            self._empty = None
+        if not tracks:
+            self._empty = self.notice("music", "No temp songs",
+                                      "Songs you play without saving show up here.")  # fmt: skip
+
+
 class CardPage(ScrollPage):
     """An album, artist, playlist or mix from YouTube."""
 

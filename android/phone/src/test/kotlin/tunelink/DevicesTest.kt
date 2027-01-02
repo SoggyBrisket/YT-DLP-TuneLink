@@ -159,6 +159,18 @@ class DevicesTest {
         assertTrue((pc.call("library_changes") as Long) <= before + 2)
     }
 
+    @Test fun `copies the PC's songs by itself, but none at the lowest score`() {
+        addSong(1, 1000)
+        addSong(2, 1000)
+        store.addTrack(song(1))
+        repeat(10) { store.dislike(song(1).id) }
+        pair()
+        waitFor("the other song") { audio.find(song(2).id) != null && device().copying == null }
+        assertNull(audio.find(song(1).id))
+        devices.copy(device().peer, setOf(song(1).id))
+        waitFor("the one asked for") { audio.find(song(1).id) != null }
+    }
+
     @Test fun `comes back by itself, and goes on copying`() {
         addSong(1, 3_000_000)
         pair()
@@ -173,16 +185,16 @@ class DevicesTest {
     }
 
     @Test fun `asks before a sync removes a lot`() {
-        (1..25).forEach { store.addTrack(song(it)) }
+        val lists = (1..4).map { store.createPlaylist("P$it") }
         pair()
         pc.call("sync")
-        (1..25).forEach { pc.call("edit", "store" to 0, "action" to "remove_track", "args" to listOf(song(it).id)) }
+        lists.forEach { pc.call("edit", "store" to 0, "action" to "delete_playlist", "args" to listOf(it)) }
         pc.call("notify")
-        waitFor("the question") { device().question?.tracks?.size == 25 }
-        assertEquals(25, store.tracks().size)
+        waitFor("the question") { device().question?.playlists?.size == 4 }
+        assertEquals(4, store.playlists().size)
         devices.answer(device().peer, remove = false)
         waitFor("a finished sync") { !device().isSyncing && device().question == null }
-        assertEquals(25, store.tracks().size)
+        assertEquals(4, store.playlists().size)
     }
 
     @Test fun `rests while out of sight, and when the PC unpairs`() {
