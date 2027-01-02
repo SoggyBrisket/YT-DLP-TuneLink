@@ -50,7 +50,8 @@ and an Android phone over Bluetooth, or over your home network.
   on one machine, **not yet with a real phone, real Bluetooth or the real YouTube**. How to build it is in
   `android/README.md`.
 - Watch app for Wear OS, a remote control for the phone app: play, skip, like and dislike with the score, save, the crown
-  as the volume, and lyrics that follow the song. Tested on a virtual watch and against the phone app's code, **not yet with
+  as the volume, and lyrics that follow the song. It can be told what to do: pause, next, like, or "play" and a name
+  ("Say it", or the icon TuneLink Voice; English only). Tested on a virtual watch and against the phone app's code, **not yet with
   a real watch**.
 - Hand a Bluetooth headset between the phone, the watch and PCs with one press. Off until you switch it on, on the phone's
   Devices page; PCs need the plugin Headset. Tested with a pretended headset, **not yet with a real one**.
