@@ -16,7 +16,7 @@ from tunelink.media import songlist
 from tunelink.media.service import Source
 from tunelink.plugins import featured, package, signing
 from tunelink.plugins.featured import Featured, Offer
-from tunelink.plugins.host import CoverVideo, Host
+from tunelink.plugins.host import CoverVideo, Host, Under
 from tunelink.plugins.package import BadPlugin, Manifest, Package
 from tunelink.releases import numbers
 
@@ -58,6 +58,7 @@ class PluginDesk(QObject):
         self._devices: dict[str, list[dict[str, str]]] = {}  # the devices that each knows of
         self._told: dict[str, dict[str, Any]] = {}  # what each knows of the song that plays
         self._covers: dict[str, CoverVideo] = {}  # by plugin, the last one given at the end
+        self._lines: dict[str, Under] = {}  # by plugin, for under the cover
         self._large = False
         self._sampled = ""  # the last song that a plugin got for showing what it does
         self._keeping: set[str] = set()  # those whose song is being looked for
@@ -133,11 +134,37 @@ class PluginDesk(QObject):
         if video or had:
             self.cover_changed.emit()
 
-    def answer_cover(self, video: CoverVideo, yes: bool) -> None:
+    @property
+    def under(self) -> Under | None:
+        """The line for under this song's large cover, the last one given."""
+        track = self._app.player.track
+        mine = (u for u in reversed(self._lines.values()) if track and u.song == track.id)
+        return next(mine, None)
+
+    def _set_under(self, id: str, line: Under | None) -> None:
+        had = self._lines.pop(id, None)
+        if line:
+            self._lines[id] = line
+        if line != had:
+            self.cover_changed.emit()
+
+    def press_under(self, line: Under) -> None:
+        for id, given in self._lines.items():
+            if given == line and id in self.hosts:
+                self.hosts[id].press("cover:again", song=line.song)
+                return
+
+    def cover_failed(self, video: CoverVideo) -> None:
+        """The plugin that gave it hears that it couldn't be played."""
+        for id, given in self._covers.items():
+            if given == video and id in self.hosts:
+                self.hosts[id].send("press", id="cover:failed", song=video.song)
+
+    def answer_cover(self, video: CoverVideo, said: str) -> None:
         """The person answered the question under a video. The plugin that gave it hears it."""
         for id, given in self._covers.items():
             if given == video and id in self.hosts:
-                self.hosts[id].press("cover:yes" if yes else "cover:no", song=video.song)
+                self.hosts[id].press(f"cover:{said}", song=video.song)
                 return
 
     def set_large(self, on: bool) -> None:
@@ -377,6 +404,7 @@ class PluginDesk(QObject):
         host.sample_wanted.connect(lambda: host.send("sample", **self._sample()))
         host.keep_wanted.connect(lambda title, artist: self._keep(id, title, artist))
         host.cover_wanted.connect(lambda video: self._set_cover(id, video))
+        host.under_wanted.connect(lambda line: self._set_under(id, line))
         host.tells.connect(lambda device, data: self._send(id, device, data))
         host.asks.connect(lambda other, data: self._ask(id, other, data))
         host.answers.connect(lambda other, data: self._answer(id, other, data))
@@ -462,6 +490,7 @@ class PluginDesk(QObject):
         self._told.pop(id, None)
         self._devices.pop(id, None)
         self._set_cover(id, None)
+        self._set_under(id, None)
         self._open = {pair for pair in self._open if id not in pair}
         if broke and time.monotonic() - self._started[id] > STEADY:
             self._run(id)

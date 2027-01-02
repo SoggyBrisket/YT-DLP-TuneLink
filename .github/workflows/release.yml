@@ -141,8 +141,9 @@ jobs:
         run: |
           printf '%s\n' \
             "**New in this version**" \
-            "- The watch app can be told what to do: \"Say it\" on its last page, or the second icon \"TuneLink Voice\". Say pause, next, like, or \"play\" and a song or playlist. English only." \
-            "- Update the phone first, then the watch." "" \
+            "- Music videos fill the room on the now playing page and follow the window's size." \
+            "- With Music videos 2.4.0 (update it on the Plugins page), a line under the cover says what is going on when there is no video, with a button to ask YouTube again." \
+            "- Under a video you can answer Yes, Maybe or No to whether it is the right one." "" \
             "- **Windows 10 or 11:** download \`TuneLink-$VERSION-setup.exe\` and open it." \
             "- **Android 8 or newer:** download \`TuneLink-$VERSION.apk\` on the phone and open it." \
             "- **Wear OS watch:** first the phone, then download \`TuneLink-watch-install.bat\` on a Windows PC and open it. Needed once." "" \

@@ -15,7 +15,12 @@ from test_ui_podcasts import until
 
 from tunelink.core.model import Track
 from tunelink.plugins import package
-from tunelink.plugins.host import CoverVideo, checked_cover, checked_items
+from tunelink.plugins.host import (
+    CoverVideo,
+    checked_cover,
+    checked_items,
+    checked_under,
+)
 from tunelink.ui.controller import Route
 from tunelink.ui.player import Player
 
@@ -230,6 +235,58 @@ def test_a_question_about_the_video_stands_under_it(app, window, song, web):  # 
     desk._set_cover("video", checked_cover(given))
     until(app, lambda: cover.yes.isVisible())
     assert cover.asked.text() == given["ask"]
-    cover.no.click()
-    assert said == [("cover:no", {"song": SONG.id})] and not cover.yes.isVisible()
+    cover.maybe.click()
+    assert said == [("cover:maybe", {"song": SONG.id})] and not cover.yes.isVisible()
     del desk.hosts["video"]
+
+
+def test_a_plugins_line_stands_under_the_cover(app, window, song, web):  # noqa: F811
+    cover, desk = window.page.cover, window.app.plugins
+    said = []
+
+    class Host:
+        def press(self, id, **more):
+            said.append((id, more))
+
+        def send(self, t, **more):
+            said.append((t, more))
+
+        def stop(self):
+            pass
+
+    desk.hosts["video"] = Host()
+    given = {"song": SONG.id, "text": "YouTube refused.", "button": "Ask YouTube again"}
+    assert (
+        checked_under(given | {"text": " "}) is None and checked_under(given | {"text": 5}) is None
+    )
+    desk._set_under("video", checked_under(given))
+    assert cover.line.isVisible() and cover.line.text() == "YouTube refused."
+    assert cover.picture.isVisible() and cover.again.text() == "Ask YouTube again"
+    cover.again.click()
+    cover.again.click()
+    assert said == [("cover:again", {"song": SONG.id})] and not cover.again.isVisible()
+    desk._set_under("video", checked_under(given | {"song": "yt:another"}))
+    assert not cover.line.isVisible()  # it isn't this song's
+    said.clear()
+    desk._set_cover("video", CoverVideo(SONG.id, web + "gone", ()))
+    until(app, lambda: said)
+    assert said == [("press", {"id": "cover:failed", "song": SONG.id})]
+    del desk.hosts["video"]
+
+
+def test_a_video_fills_the_room_there_is(app, window, song, web):  # noqa: F811
+    cover, desk, page = window.page.cover, window.app.plugins, window.page
+    window.resize(1500, 850)
+    window.page.show_side("lyrics")
+    desk._set_cover("x", CoverVideo(SONG.id, web + "video", ()))
+    wide = lambda: cover.video.width()  # noqa: E731
+    until(app, lambda: cover.shows_video and wide() > 0.65 * page.width())
+    assert page._side.isVisible() and page._side.x() > cover.width()  # the lyrics beside it
+    window.resize(1000, 950)
+    until(app, lambda: page._side.y() > page._left.y() and wide() > 0.9 * page.width())
+    assert page._side.isVisible()  # the lyrics are under it here
+    window.resize(820, 600)  # it can get small again
+    until(app, lambda: window.width() == 820 and wide() < 600)
+    desk._set_cover("x", None)
+    until(app, lambda: not cover.shows_video and not page.origin.isHidden())
+    assert page._layout.contentsMargins().left() == 32

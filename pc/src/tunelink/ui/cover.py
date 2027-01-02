@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
@@ -36,6 +36,8 @@ _State, _Status = QMediaPlayer.PlaybackState, QMediaPlayer.MediaStatus
 
 
 class Cover(QWidget):
+    changed = Signal()  # between cover and video, or what stands under them
+
     def __init__(self, app: Controller):
         super().__init__()
         self._app, self._desk, self._song = app, app.plugins, app.player
@@ -47,6 +49,18 @@ class Cover(QWidget):
         self.large.clicked.connect(self._switch_full_screen)
         self.video.double_pressed.connect(self._switch_full_screen)
         self.video.key.connect(self._key)
+        self._line = QWidget()  # what a plugin says under the cover
+        row = QHBoxLayout(self._line)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.line, self.again = QLabel(), QPushButton()
+        self.line.setTextFormat(Qt.TextFormat.PlainText)
+        self.line.setWordWrap(True)
+        self.line.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        row.addWidget(self.line, 1)
+        row.addWidget(self.again)
+        self.again.clicked.connect(self._press_again)
+        self._line.hide()
+        self._said = None  # the Under that is shown
         self._room = QSize(360, 360)
         self._shape = 16 / 9
         self._under = QWidget()  # as wide as the video
@@ -58,11 +72,12 @@ class Cover(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         self.asked = QLabel()
         self.asked.setTextFormat(Qt.TextFormat.PlainText)
-        self.yes, self.no = QPushButton("Yes"), QPushButton("No")
-        for part in (self.asked, self.yes, self.no):
+        self.yes, self.maybe, self.no = (QPushButton(t) for t in ("Yes", "Maybe", "No"))
+        for part in (self.asked, self.yes, self.maybe, self.no):
             row.addWidget(part)
-        self.yes.clicked.connect(lambda: self._answer(True))
-        self.no.clicked.connect(lambda: self._answer(False))
+        self.yes.clicked.connect(lambda: self._answer("yes"))
+        self.maybe.clicked.connect(lambda: self._answer("maybe"))
+        self.no.clicked.connect(lambda: self._answer("no"))
         self._question.hide()
         under.addWidget(self._question)
         under.addStretch(1)
@@ -73,6 +88,7 @@ class Cover(QWidget):
         layout.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self.video, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._under, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._line, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._player = QMediaPlayer(self)  # without an audio output, so it is silent
         self._player.setVideoOutput(self.video)
@@ -95,6 +111,7 @@ class Cover(QWidget):
     # --- which one ------------------------------------------------------------------
 
     def refresh(self) -> None:
+        self._say()
         video = self._pick() if self.isVisible() or self.video.isFullScreen() else None
         if video != self._now:
             self._seen = time.monotonic()
@@ -114,12 +131,30 @@ class Cover(QWidget):
             self.asked.setText(video.ask)
         self._question.setVisible(wanted)
 
-    def _answer(self, yes: bool) -> None:
+    def _answer(self, said: str) -> None:
         if self._now is None:
             return
         self._answered.add(self._now.url)
-        self._desk.answer_cover(self._now, yes)
+        self._desk.answer_cover(self._now, said)
         self._ask()
+
+    def _say(self) -> None:
+        said = self._desk.under
+        if said == self._said:
+            return
+        self._said = said
+        if said:
+            self.line.setText(said.text)
+            self.again.setText(said.button)
+            self.again.setVisible(bool(said.button))
+        self._line.setVisible(said is not None)
+        self._fit()
+        self.changed.emit()
+
+    def _press_again(self) -> None:
+        if self._said and not self.again.isHidden():
+            self.again.setVisible(False)  # one press, one try
+            self._desk.press_under(self._said)
 
     def _pick(self) -> CoverVideo | None:
         """The first video that works and has something for this moment. If none has, the first
@@ -141,6 +176,7 @@ class Cover(QWidget):
         if self._now is None:
             return
         self._bad.add(self._now.url)
+        self._desk.cover_failed(self._now)
         self._has_frame = False
         self._show(False)
         QTimer.singleShot(0, self.refresh)  # not while the player is still reporting
@@ -157,6 +193,7 @@ class Cover(QWidget):
         if size.height() and abs(size.width() / size.height() - self._shape) > 0.01:
             self._shape = min(3.0, max(0.4, size.width() / size.height()))
             self._fit()
+            self.changed.emit()
 
     # --- following the song ---------------------------------------------------------
 
@@ -214,6 +251,21 @@ class Cover(QWidget):
             self.picture.setVisible(not video)
             self.video.setVisible(video)
             self._under.setVisible(video)
+            self.changed.emit()
+
+    @property
+    def shows_video(self) -> bool:
+        return not self.video.isHidden()
+
+    @property
+    def shape(self) -> float:
+        """The video's width by its height."""
+        return self._shape
+
+    @property
+    def rows(self) -> int:
+        """The height of what stands under the video."""
+        return self.large.sizeHint().height() + (0 if self._line.isHidden() else 48)
 
     # --- its size -------------------------------------------------------------------
 
@@ -222,9 +274,11 @@ class Cover(QWidget):
         self._fit()
 
     def _fit(self) -> None:
-        side = max(SMALLEST, min(LARGEST, self._room.height(), self._room.width()))
+        line = 0 if self._line.isHidden() else 48  # two lines of text, or the button
+        side = max(SMALLEST, min(LARGEST, self._room.height() - line, self._room.width()))
         self.picture.setFixedSize(side, side)
-        height = max(SMALLEST // 2, self._room.height() - self.large.sizeHint().height())
+        self._line.setFixedWidth(max(SMALLEST, min(LARGEST, self._room.width())))
+        height = max(SMALLEST // 2, self._room.height() - self.rows)
         width = max(SMALLEST, min(self._room.width(), round(height * self._shape)))
         self._under.setFixedWidth(width)
         if not self.video.isFullScreen():

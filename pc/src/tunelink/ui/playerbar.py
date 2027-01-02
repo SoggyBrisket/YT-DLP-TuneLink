@@ -8,6 +8,7 @@ from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QBoxLayout,
     QButtonGroup,
     QFrame,
     QHBoxLayout,
@@ -496,6 +497,11 @@ class QueuePanel(QFrame):
         layout.addWidget(self.list, 1)
 
 
+PAD, GAP = 12, 14  # around a video, and between it and what is beside or under it
+BELOW = 180  # the least height of the lyrics or the queue under a video
+WIDEST = 16_777_215  # no limit
+
+
 class PlayingPage(QWidget):
     """The song that plays, large, with its lyrics or what comes next beside it."""
 
@@ -549,11 +555,12 @@ class PlayingPage(QWidget):
         self._stack.addWidget(QueueList(app, with_current=False))
         self._stack.addWidget(self.lyrics)
         right.addWidget(self._stack, 1)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(32, 24, 32, 24)
-        layout.setSpacing(32)
-        layout.addWidget(self._left, 3)
-        layout.addWidget(self._side, 2)
+        layout = self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        layout.addWidget(self._left)
+        layout.addWidget(self._side)
+        # Or what it shows now would keep the window from getting smaller.
+        self.setMinimumSize(320, 240)
+        self.cover.changed.connect(self._arrange)
         both.buttonToggled.connect(lambda *_: self._arrange())
         app.player.changed.connect(self.refresh)
         app.player.moved.connect(lambda ms, _: self.lyrics.follow(ms))
@@ -614,18 +621,70 @@ class PlayingPage(QWidget):
         self._show_lyrics()
 
     def _arrange(self) -> None:
-        """In a narrow window there is room for the cover or the lyrics, not both."""
+        """In a narrow window there is room for the cover or the lyrics, not both. A video gets as
+        much room as there is, with the rest beside it or under it, as leaves it larger."""
         words, roomy = self.words.isChecked(), self.width() > 760
         self._stack.setCurrentIndex(1 if words else 0)
-        self._side.setVisible(roomy or words)
-        self._side.setMaximumWidth(560 if words else 380)
-        self._left.setVisible(roomy or not words)
-        beside = self._side.isVisibleTo(self)
-        width = self.width() - 64
-        if beside:  # as the layout shares it
-            width -= 32 + min(self._side.maximumWidth(), (width - 32) * 2 // 5)
-        self.cover.set_room(width, self.height() - 210)
+        video = self.cover.shows_video
+        self.origin.setVisible(not video)
+        under = video and self._fits_under()
+        margins = (PAD,) * 4 if video else (32, 24, 32, 24)
+        self._layout.setContentsMargins(*margins)
+        self._layout.setSpacing(GAP if video else 32)
+        self._layout.setDirection(
+            QBoxLayout.Direction.TopToBottom if under else QBoxLayout.Direction.LeftToRight
+        )
+        self._side.setVisible(under or roomy or words)
+        self._left.setVisible(under or roomy or not words)
+        self._side.setMinimumWidth(0)
+        self._side.setMaximumWidth(WIDEST if under else 560 if words else 380)
+        if under:
+            self._layout.setStretch(0, 0)
+            self._layout.setStretch(1, 1)
+            self.cover.set_room(self.width() - 2 * PAD, self._under_height())
+        elif video:
+            self._layout.setStretch(0, 1)
+            self._layout.setStretch(1, 0)
+            width = self.width() - 2 * PAD
+            if self._side.isVisibleTo(self):
+                side = self._beside_width()
+                self._side.setFixedWidth(side)
+                width -= GAP + side
+            self.cover.set_room(width, self.height() - 2 * PAD - self._titles())
+        else:
+            self._layout.setStretch(0, 3)
+            self._layout.setStretch(1, 2)
+            width = self.width() - 64
+            if self._side.isVisibleTo(self):  # as the layout shares it
+                width -= 32 + min(self._side.maximumWidth(), (width - 32) * 2 // 5)
+            self.cover.set_room(width, self.height() - 210)
         self._show_lyrics()
+
+    def _titles(self) -> int:
+        """The height of the song's name and artist under a video."""
+        return 30 + self.title.sizeHint().height() + self.artist.sizeHint().height()
+
+    def _beside_width(self) -> int:
+        most = 380 if self.words.isChecked() else 300
+        return max(240, min(most, (self.width() - 2 * PAD - GAP) * 3 // 10))
+
+    def _under_height(self) -> int:
+        """For a video with the lyrics or the queue under it."""
+        return self.height() - 2 * PAD - GAP - BELOW - self._titles()
+
+    def _fits_under(self) -> bool:
+        """Whether the video gets clearly larger with the rest under it than beside it."""
+
+        def wide(width: int, height: int) -> float:
+            return min(width, (height - self.cover.rows) * self.cover.shape)
+
+        if self._under_height() - self.cover.rows < 220:
+            return False
+        room = self.width() - 2 * PAD
+        beside = room - (GAP + self._beside_width() if self.width() > 760 else 0)
+        return wide(room, self._under_height()) > 1.1 * wide(
+            beside, self.height() - 2 * PAD - self._titles()
+        )
 
     def resizeEvent(self, event) -> None:
         self._arrange()
