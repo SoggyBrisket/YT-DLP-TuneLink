@@ -26,6 +26,7 @@ sys.path.append(str(Path(__file__).resolve().parent))  # TuneLink starts Python 
 
 from find import BUSY as BUSY_TEXT
 from find import Busy, File, Place, Trouble, Video, YouTube
+from keep import Library, Recording, Saved, SavedParts, usual_folder
 from match import loudness, match
 from stream import Joined, Parts, Pieces, Refused, Server, TooMany
 
@@ -42,6 +43,8 @@ BUSY = 3600.0  # seconds without a question, once YouTube wants fewer of them
 IDLE = "Open a song's large cover in TuneLink, and its video starts there."
 
 
+ROOMS = {"2": "2 GB", "5": "5 GB", "10": "10 GB", "20": "20 GB"}  # for saved videos
+NOT_LINED_UP = " It couldn't be lined up with the song, so it may be off."
 VERSION = json.loads(Path(__file__).with_name("plugin.json").read_text("utf-8"))["version"]
 CLIP = shutil.which("clip") if sys.platform == "win32" else None
 
@@ -63,6 +66,7 @@ class Found:
     chosen: bool = False  # by the person, so no other is tried
     place: Place | None = None
     shifts: list[list[int]] = field(default_factory=list)
+    matched: bool = False  # the shifts come from comparing the sound
     when: float = 0.0  # its addresses were given out
     asked: float = 0.0  # the search
 
@@ -107,7 +111,9 @@ def open_first(files: list[File], stopped: threading.Event) -> Pieces | Parts:
 
 
 class Show:
-    def __init__(self, youtube: Callable[[str], YouTube] = YouTube) -> None:
+    def __init__(
+        self, youtube: Callable[[str], YouTube] = YouTube, folder: Path | None = None
+    ) -> None:
         self._make_youtube = youtube
         self.youtube: YouTube | None = None
         self.settings: dict = {}
@@ -119,6 +125,9 @@ class Show:
         self._job: threading.Event | None = None  # set when nobody wants its result any more
         self._lock = threading.RLock()
         self._file_here = threading.Condition(self._lock)
+        self.library = Library(folder or usual_folder())
+        self.library.changed = self._saved_changed
+        self._recording: Recording | None = None
 
     # --- what TuneLink says -------------------------------------------------------------
 
@@ -127,7 +136,13 @@ class Show:
         with self._lock:
             if t == "hello":
                 height = m["settings"].get("height")
-                self.settings = {"height": height if height in HEIGHTS else "1080"}
+                room = m["settings"].get("room")
+                self.settings = {
+                    "height": height if height in HEIGHTS else "1080",
+                    "keep": m["settings"].get("keep") is True,
+                    "room": room if room in ROOMS else "5",
+                }
+                self.library.room = int(self.settings["room"]) << 30
                 self.remember(m["settings"])
                 self.youtube = self._make_youtube(m.get("components") or "")
                 self.show_panel()
@@ -152,6 +167,27 @@ class Show:
                     f.place = None
                 if self._job:
                     self.begin()
+            elif t == "set" and id == "keep" and isinstance(m["value"], bool):
+                self.settings["keep"] = m["value"]
+                self.save()
+                if not m["value"] and self._recording:
+                    self._recording.end(may_ask=False)
+                    self._recording = None
+                elif m["value"] and self._job:
+                    self.begin()
+                self.show_panel()
+            elif t == "set" and id == "room" and m["value"] in ROOMS:
+                self.settings["room"] = m["value"]
+                self.library.room = int(m["value"]) << 30
+                self.save()
+                self.library.trim()
+            elif t == "press" and id == "forget":
+                if self._recording:
+                    self._recording.end(may_ask=False)
+                    self._recording = None
+                self.end()
+                self.library.clear()
+                self.say(IDLE)
 
     def remember(self, saved: dict) -> None:
         """What the last start had found, so that YouTube isn't asked for it again."""
@@ -188,7 +224,13 @@ class Show:
             found.at, found.place, found.chosen = (found.at + 1) % len(found.videos), None, True
             self.begin()
 
+    def _saved_changed(self) -> None:
+        with self._lock:
+            if self.settings:
+                self.show_panel()
+
     def show_panel(self) -> None:
+        count, size = self.library.totals()
         found = self.known.get(self.song["id"])
         tell("panel", items=[
             {"kind": "text", "id": "state", "text": self.state},
@@ -200,6 +242,14 @@ class Show:
              "enabled": bool(found and len(found.videos) > 1)},
             {"kind": "choice", "id": "height", "text": "Picture", "value": self.settings["height"],
              "options": [[k, v] for k, v in HEIGHTS.items()]},
+            {"kind": "switch", "id": "keep", "text": "Save the videos that you watch",
+             "value": self.settings["keep"]},
+            *([{"kind": "choice", "id": "room", "text": "Room for them", "value": self.settings["room"],
+                "options": [[k, v] for k, v in ROOMS.items()]}]
+              if self.settings["keep"] or count else []),
+            *([{"kind": "button", "id": "forget",
+                "text": f"Delete the saved videos ({count}, {size / (1 << 30):.1f} GB)"}]
+              if count else []),
         ])  # fmt: skip
 
     def say(self, text: str, failed: bool = False, detail: str = "") -> None:
@@ -216,6 +266,9 @@ class Show:
             self._file_here.notify_all()
             tell("cover")
             self.server.clear()
+        if self._recording:
+            self._recording.end(may_ask=time.time() >= self._quiet_until)
+            self._recording = None
 
     def begin(self) -> None:
         self.end()
@@ -264,10 +317,13 @@ class Show:
         found = self.known.get(song["id"])
         if found and not found.videos and time.time() - found.asked > MISSED:
             found = None
-        if job.wait(KNOWN_REST if found and (found.place or not found.videos) else REST):
+        saved = self._saved(found)
+        known = found and (found.place or saved or not found.videos)
+        if job.wait(KNOWN_REST if known else REST):
             return ""
         fresh = found and found.place and time.time() - found.when < FRESH
-        if time.time() < self._quiet_until and not fresh and not (found and not found.videos):
+        may_show = fresh or saved or (found and not found.videos)
+        if time.time() < self._quiet_until and not may_show:
             return self._break()
         if found is None:
             self._tell_state(job, "Looking for the video…")
@@ -279,17 +335,58 @@ class Show:
                 self.save()
         if not found.videos:
             return "No music video of this song was found on YouTube, so its cover stays."
+        if saved:
+            return self._show_saved(job, song, found, saved)
+        recorded = None
         if fresh:
             picture = open_first(found.place.pictures, job)
+            recorded = picture
         else:
             self._tell_state(job, "Loading the video…")
             picture = self._choose(job, found)
+            recorded = picture
         with self._lock:
             if job.is_set() or picture is None:
                 return ""
+            if self.settings["keep"] and recorded:
+                self._record(song, found, recorded)
             url = self.server.show(picture, job)
             tell("cover", song=song["id"], url=url, shifts=found.shifts)
-        return f"Showing “{found.videos[found.at].title}”."
+        return self._showing(found)
+
+    def _showing(self, found: Found) -> str:
+        unsure = "" if found.matched else NOT_LINED_UP
+        return f"Showing “{found.videos[found.at].title}”.{unsure}"
+
+    # --- saved videos -------------------------------------------------------------------
+
+    def _key(self, found: Found) -> str:
+        return f"{found.videos[found.at].id}-{self.settings['height']}"
+
+    def _saved(self, found: Found | None) -> tuple[Saved | SavedParts, dict] | None:
+        """The saved video of this song and what was noted with it, if there is one."""
+        if not (found and found.videos):
+            return None
+        key = self._key(found)
+        about, picture = self.library.about(key), self.library.open(key)
+        return (picture, about) if about is not None and picture else None
+
+    def _show_saved(self, job: threading.Event, song: dict, found: Found, saved: tuple) -> str:
+        """Without a question to YouTube."""
+        picture, about = saved
+        shifts = about.get("songs", {}).get(song["id"])
+        found.matched = shifts is not None
+        with self._lock:
+            if job.is_set():
+                return ""
+            url = self.server.show(picture, job)
+            tell("cover", song=song["id"], url=url, shifts=shifts or [[0, 0]])
+        return self._showing(found)
+
+    def _record(self, song: dict, found: Found, picture: Pieces | Parts) -> None:
+        songs = {song["id"]: found.shifts} if found.matched else {}
+        about = {"title": found.videos[found.at].title, "songs": songs}
+        self._recording = self.library.record(self._key(found), picture, about)
 
     def _tell_state(self, job: threading.Event, text: str) -> None:
         with self._lock:
@@ -315,6 +412,7 @@ class Show:
             if job.is_set():
                 return None
             found.at, found.place, found.shifts = n, place, shifts or [[0, 0]]
+            found.matched = bool(shifts)
             found.when = time.time()
             return picture
         raise trouble

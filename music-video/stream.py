@@ -1,5 +1,6 @@
 """Loads a video from the internet piece by piece, and hands it to TuneLink's player on this computer.
-A piece is only fetched once the player gets there. Everything stays in memory and is forgotten."""
+A piece is only fetched once the player gets there. It stays in memory and is forgotten, unless
+keep.py takes it down."""
 
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ class Pieces(io.RawIOBase):
         self._lock = threading.Lock()
         self._at = 0
         self.size = 0
+        self.taken = lambda n, data: None  # hears of each piece that is fetched
         self._piece(0)
 
     def _piece(self, n: int) -> bytes:
@@ -78,6 +80,7 @@ class Pieces(io.RawIOBase):
         if len(data) != min(PIECE, self.size - first):
             raise OSError("a piece is too short")
         self._kept[n] = data
+        self.taken(n, data)
         while len(self._kept) > KEPT:
             self._kept.popitem(last=False)
         return data
@@ -116,6 +119,7 @@ class Parts:
         self._session = requests.Session()
         self._kept: OrderedDict[str, bytes] = OrderedDict()
         self._lock = threading.Lock()
+        self.taken = lambda name, data: None
         self.files: dict[str, tuple[str, str]] = {}  # by our names: the address and which bytes
         self.list = self._read(url, self._fetch(url, "").decode("utf-8", "replace"))
         self.names = list(self.files)
@@ -176,6 +180,7 @@ class Parts:
         with self._lock:
             if name not in self._kept:
                 self._kept[name] = self._fetch(*self.files[name])
+                self.taken(name, self._kept[name])
                 while len(self._kept) > KEPT:
                     self._kept.popitem(last=False)
             return self._kept[name]

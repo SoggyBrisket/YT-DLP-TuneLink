@@ -55,6 +55,7 @@ PLUGINS = {  # each one's files, and where they are from
         "music-video/main.py",
         "music-video/find.py",
         "music-video/match.py",
+        "music-video/keep.py",
         "music-video/stream.py",
     ],
     "visualizer": [

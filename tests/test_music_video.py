@@ -2,6 +2,7 @@
 
 import http.server
 import math
+import os
 import random
 import re
 import sys
@@ -405,13 +406,13 @@ class FakeYouTube:
 
 
 @pytest.fixture
-def show(web, folder, monkeypatch):
+def show(web, folder, monkeypatch, tmp_path):
     told = []
     monkeypatch.setattr(main, "tell", lambda t, **m: told.append({"t": t, **m}))
     monkeypatch.setattr(main, "REST", 0.05)
     monkeypatch.setattr(main, "KNOWN_REST", 0.01)
     youtube = FakeYouTube(web)
-    s = main.Show(lambda _: youtube)
+    s = main.Show(lambda _: youtube, tmp_path / "saved")
     s.fake = youtube
     s.covers = lambda: [m for m in told if m["t"] == "cover" and "url" in m]
     s.saved = lambda: [m["settings"] for m in told if m["t"] == "save"][-1]
@@ -614,3 +615,73 @@ def test_the_list_of_parts(monkeypatch):
     for other in ("https://a.b/many", "https://a.b/none"):
         with pytest.raises(OSError):
             stream.Parts(other, {}, threading.Event())
+
+
+def keep(show, on=True):
+    show.take({"t": "set", "id": "keep", "value": on})
+
+
+def test_nothing_is_saved_unless_that_is_switched_on(show):
+    show.play()
+    until(show.covers)
+    assert requests.get(show.covers()[0]["url"]).ok
+    show.play("2")
+    assert not show.library.folder.exists()
+
+
+def test_a_watched_video_is_saved_and_not_asked_for_again(show, web, folder):
+    keep(show)
+    show.play()
+    until(show.covers)
+    whole = requests.get(show.covers()[0]["url"]).content
+    until(lambda: show.library.totals()[0] == 1)
+    assert show.library.totals()[1] > len(whole)
+    show.play("2", large=False)
+    # Later, also while YouTube wants to be left alone.
+    show.take({"t": "hello", "v": 5, "settings": show.saved(), "components": ""})
+    show.known["1"].place, show._quiet_until = None, time.time() + 3000
+    show.fake.asked.clear()
+    web.asked.clear()
+    show.play("1")
+    until(lambda: len(show.covers()) == 2)
+    again = show.covers()[1]
+    assert again["shifts"] == show.covers()[0]["shifts"] != [[0, 0]]
+    assert requests.get(again["url"]).content == whole == (folder / "picture").read_bytes()
+    assert show.fake.asked == [] and web.asked == []
+    show.take({"t": "press", "id": "forget"})
+    assert show.library.totals() == (0, 0)
+
+
+def test_the_rest_is_fetched_only_of_a_video_that_was_nearly_watched(show, monkeypatch):
+    monkeypatch.setattr(stream, "PIECE", 20_000)
+    monkeypatch.setattr(sys.modules["keep"], "PIECE", 20_000)
+    keep(show)
+    show.play()
+    until(show.covers)
+    show.play("2", large=False)  # skipped after its first piece
+    assert show.library.totals() == (0, 0) and list(show.library.folder.iterdir()) == []
+    show.play("1")
+    until(lambda: len(show.covers()) == 2)
+    url = show.covers()[1]["url"]
+    size = int(
+        requests.get(url, headers={"Range": "bytes=0-0"}).headers["Content-Range"].split("/")[1]
+    )
+    requests.get(url, headers={"Range": f"bytes=0-{int(size * 0.9)}"})
+    show.play("2", large=False)
+    until(lambda: show.library.totals()[0] == 1)
+    assert show.library.totals()[1] > size
+
+
+def test_the_one_watched_longest_ago_makes_room(show):
+    library = show.library
+    for n, name in enumerate(["a" * 11 + "-720", "b" * 11 + "-720", "not ours"]):
+        (library.folder / name).mkdir(parents=True)
+        (library.folder / name / "video.mp4").write_bytes(bytes(1000))
+        if name != "not ours":
+            (library.folder / name / "about.json").write_text("{}")
+        os.utime(library.folder / name, (n, n))
+    library.room = 1500
+    library.trim()
+    assert sorted(p.name for p in library.folder.iterdir()) == ["b" * 11 + "-720", "not ours"]
+    library.clear()
+    assert [p.name for p in library.folder.iterdir()] == ["not ours"]
