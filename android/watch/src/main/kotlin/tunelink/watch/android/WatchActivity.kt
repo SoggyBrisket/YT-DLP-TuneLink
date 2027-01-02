@@ -13,7 +13,6 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
@@ -70,8 +69,12 @@ class WatchActivity : ComponentActivity() {
         if (intent.component?.className?.endsWith(".VoiceCommand") == true) listen()
     }
 
-    private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(watch.remote::say)
+    // The older way: the build's check refuses the newer one beside the old fragment library that microG brings.
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SPEECH) return
+        data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(watch.remote::say)
     }
 
     private fun listen() {
@@ -81,7 +84,7 @@ class WatchActivity : ComponentActivity() {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US") // the phone only knows English words
             .putExtra(RecognizerIntent.EXTRA_PROMPT, "“Next”, “pause”, or “play” and a name")
         try {
-            speech.launch(ask)
+            startActivityForResult(ask, SPEECH)
         } catch (_: ActivityNotFoundException) {
             watch.remote.show("This watch has no speech input.")
         }
@@ -132,5 +135,6 @@ class WatchActivity : ComponentActivity() {
     private companion object {
         /** Steps of the volume for each notch of the crown. */
         const val STEPS = 1f
+        const val SPEECH = 1
     }
 }
