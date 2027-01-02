@@ -91,6 +91,7 @@ class Remote(
     fun close() {
         job?.cancel()
         job = null
+        answer.value = null // old news the next time, and it would lie over the buttons
         val node = phone ?: return
         scope.launch { line.send(node, Paths.BYE, ByteArray(0)) }
     }
