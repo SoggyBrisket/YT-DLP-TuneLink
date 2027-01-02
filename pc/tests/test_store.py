@@ -41,6 +41,14 @@ def view(s: Store):
     )
 
 
+def records(s: Store):
+    """What sync makes equal. What each device shows can differ: one keeps what another deleted."""
+    rows = s._query(
+        "SELECT kind, id, fields, hlc, hlc_actor, writes, seen FROM records ORDER BY kind, id"
+    )
+    return [tuple(r) for r in rows]
+
+
 def titles(s: Store, playlist: str):
     return [i.track.title for i in s.items(playlist)]
 
@@ -129,18 +137,45 @@ def test_an_empty_or_reinstalled_device_never_deletes(pc, phone):
 
 
 def test_large_removal_needs_confirmation_and_changes_nothing(pc, phone):
-    for n in range(30):
-        pc.add_track(song(n))
+    lists = [pc.create_playlist(f"P{n}") for n in range(5)]
     sync(pc, phone)
-    for n in range(25):
-        phone.remove_track(song(n).id)
+    for playlist in lists[:4]:
+        phone.delete_playlist(playlist)
     before = pc.version_vector()
     with pytest.raises(LargeRemoval) as e:
         pull(pc, phone)
-    assert len(e.value.removals.tracks) == 25
-    assert len(pc.tracks()) == 30 and pc.version_vector() == before
+    assert len(e.value.removals.playlists) == 4
+    assert len(pc.playlists()) == 5 and pc.version_vector() == before
     pull(pc, phone, allow_large_removal=True)
-    assert len(pc.tracks()) == 5
+    assert len(pc.playlists()) == 1
+
+
+def test_a_song_deleted_elsewhere_stays_here_and_out_of_there(pc, phone):
+    pc.add_track(song(1))
+    mix = pc.create_playlist("Mix")
+    pc.add_to_playlist(mix, song(1))
+    sync(pc, phone)
+    phone.remove_track(song(1).id)
+    assert not pull(pc, phone).tracks
+    assert titles(pc, mix) == [song(1).title] and pc.playlists()[0].track_count == 1
+    # Using it where it was kept doesn't bring it back where it was deleted.
+    other = pc.create_playlist("Other")
+    pc.add_to_playlist(other, song(1))
+    pc.keep_everything()
+    sync(pc, phone)
+    assert phone.tracks() == [] and phone.items(other) == [] and phone.items(mix) == []
+    assert {p.track_count for p in phone.playlists()} == {0}
+    # A device that never had it doesn't get it.
+    new = Store(":memory:")
+    sync(pc, new)
+    assert new.tracks() == []
+    pc.remove_track(song(1).id)
+    sync(pc, phone)
+    assert pc.tracks() == phone.tracks() == []
+    # Added again by the person, it is a song like any other.
+    phone.add_track(song(1))
+    sync(pc, phone)
+    assert [t.id for t in pc.tracks()] == [song(1).id]
 
 
 def test_library_restored_from_backup_does_not_hide_new_edits(tmp_path, phone):
@@ -265,7 +300,7 @@ def test_three_devices_converge_and_lose_no_unseen_add(seed):
             for b in stores:
                 if a is not b:
                     pull(a, b, allow_large_removal=True)
-    assert view(stores[0]) == view(stores[1]) == view(stores[2])
+    assert records(stores[0]) == records(stores[1]) == records(stores[2])
     assert titles(stores[2], keep) == ["Unseen"]
     for s in stores:  # nothing left to send
         assert s.changes_since(s.position())[0] == []

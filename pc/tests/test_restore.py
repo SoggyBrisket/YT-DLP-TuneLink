@@ -10,7 +10,7 @@ import pytest
 from test_store import pull, restored_backup, song, sync, view
 
 from tunelink.core.model import Position
-from tunelink.core.store import InvalidRecord, Store, merged_marks
+from tunelink.core.store import InvalidRecord, Store, _is_live, merged_marks
 
 VECTORS = json.loads(
     (Path(__file__).parents[2] / "protocol" / "restore-vectors.json").read_text("utf-8")
@@ -46,7 +46,16 @@ def actor(s: Store) -> str:
 
 
 def same(*stores: Store) -> bool:
-    return all(view(s) == view(stores[0]) and s.scores() == stores[0].scores() for s in stores)
+    return all(
+        library(s) == library(stores[0]) and s.scores() == stores[0].scores() for s in stores
+    )
+
+
+def library(s: Store):
+    """What is alive and what it says. What each device shows can differ: one keeps what
+    another deleted."""
+    rows = map(s._decode, s._query("SELECT * FROM records WHERE kind != 'vote'"))
+    return {(r["kind"], r["id"]): r["fields"] for r in rows if _is_live(r)}
 
 
 @pytest.mark.parametrize("case", VECTORS["restored"])
@@ -195,7 +204,8 @@ def test_random_use_with_restores_between_two_devices(tmp_path, seed):
 @pytest.mark.parametrize("own_write", [False, True])
 @pytest.mark.parametrize("pc_first", [False, True])
 def test_a_song_deleted_after_the_restore(tmp_path, pc, own_write, pc_first):
-    """The other device's song stays deleted. One that the lost actor had written comes back,
+    """The song stays deleted where it was deleted, and the other device keeps it. One that the
+    lost actor had written comes back,
     because the peer can't tell which of its writes the restored library had seen."""
     pc.add_track(song(1))
     phone = Store(tmp_path / "a.db")
@@ -212,7 +222,8 @@ def test_a_song_deleted_after_the_restore(tmp_path, pc, own_write, pc_first):
         pull(pc, restored)
     sync(restored, pc)
     assert same(restored, pc)
-    assert (song(1).id in {t.id for t in pc.tracks()}) is own_write
+    assert (song(1).id in {t.id for t in restored.tracks()}) is own_write
+    assert song(1).id in {t.id for t in pc.tracks()}
     assert {song(2).id, song(3).id} <= {t.id for t in pc.tracks()}
 
 
@@ -270,10 +281,6 @@ def test_any_edits_around_a_restore_end_the_same_on_both(tmp_path, seed):
             pull(stores[1 - i], stores[i], allow_large_removal=True)
         sync(*stores)
         assert same(*stores)
-        alive = [
-            {tuple(r) for r in s._query("SELECT kind, id FROM records WHERE alive")} for s in stores
-        ]
-        assert alive[0] == alive[1]
 
 
 @pytest.mark.parametrize("seed", range(15))

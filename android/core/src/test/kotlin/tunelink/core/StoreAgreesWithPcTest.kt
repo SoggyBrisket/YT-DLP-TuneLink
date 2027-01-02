@@ -158,11 +158,39 @@ class StoreAgreesWithPcTest {
         for (other in all.drop(1)) {
             assertEquals(expected, records(other))
             assertEquals(all[0].known(), other.known())
-            assertEquals(all[0].view(), other.view())
+            // What each shows can differ: one keeps what another deleted.
         }
         for (l in all) assertEquals(emptyList<Any>(), l.changes(l.known())["records"]) // nothing left to send
         assertTrue(all[0].known()["vv"].asObject()!!.size <= 4) // nobody took this for a restore
     }
+
+    @Test
+    fun `both keep what the other deleted, in the same way`() {
+        for ((keeper, remover) in listOf(OnPc() to OnPhone(), OnPhone() to OnPc())) {
+            keeper.edit("add_track", song(1))
+            val mix = keeper.edit("create_playlist", "Mix") as String
+            keeper.edit("add_to_playlist", mix, song(1))
+            pull(remover, keeper)
+            remover.edit("remove_track", song(1).id)
+            pull(keeper, remover)
+            val other = keeper.edit("create_playlist", "Other") as String
+            keeper.edit("add_to_playlist", other, song(1))
+            pull(remover, keeper)
+            fun songs(l: Library) = (l.view().asObject()!!["tracks"] as List<*>).size
+            assertEquals(1 to 0, songs(keeper) to songs(remover))
+            assertEquals(listOf(1L, 1L), playlists(keeper).map { it[2] })
+            assertEquals(listOf(0L, 0L), playlists(remover).map { it[2] })
+            keeper.edit("remove_track", song(1).id)
+            pull(remover, keeper)
+            assertEquals(0 to 0, songs(keeper) to songs(remover))
+        }
+    }
+
+    /** What is alive and what it says, whatever each device shows. */
+    private fun library(l: Library) = records(l).filterValues { r ->
+        val seen = r["seen"].asObject()!!
+        r["writes"].asObject()!!.any { (actor, n) -> (n as Long) > (seen[actor] as Long? ?: 0) }
+    }.mapValues { it.value["fields"] }
 
     @Test
     fun `a backup file goes from one kind of device to the other`(@TempDir folder: File) {
@@ -275,10 +303,11 @@ class StoreAgreesWithPcTest {
             val (a, b) = devices.map { it.library }
             val before = alive(a) + alive(b)
             repeat(2) { pull(a, b); pull(b, a) }
-            assertEquals(alive(a), alive(b), what)
+            assertEquals(library(a), library(b), what)
             assertEquals(comparable(a), comparable(b), what)
             assertEquals(a.known(), b.known(), what)
-            assertEquals(a.view(), b.view(), what)
+            if (!withDeletions) assertEquals(alive(a), alive(b), what)
+            if (!withDeletions) assertEquals(a.view(), b.view(), what)
             if (!withDeletions) assertEquals(emptySet<Any?>(), before - alive(a), what)
             val actors = a.known()["vv"].asObject()!!.size
             assertTrue(actors <= 2 + restores, "$what: $actors actors after $restores restores")

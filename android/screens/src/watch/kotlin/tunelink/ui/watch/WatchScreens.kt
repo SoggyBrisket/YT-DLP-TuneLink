@@ -111,6 +111,7 @@ const val PAGES = 3
 fun WatchRoot(
     remote: Remote, updates: Updates?, version: String, pager: PagerState, size: IntSize, turned: Int,
     headset: WatchEars? = null, /** Asks for the permission that it needs. */ onAllow: () -> Unit = {},
+    /** Listens for a command. Null where the watch can't. */ onSay: (() -> Unit)? = null,
     decode: (ByteArray) -> ImageBitmap?,
 ) {
     val view by remote.state.collectAsState()
@@ -134,13 +135,14 @@ fun WatchRoot(
                         when (page) {
                             PLAYER -> PlayerPage(remote, now, if (behind == null) look.muted else lerp(look.muted, look.text, 0.85f))
                             LYRICS -> LyricsPage(remote, view)
-                            else -> MorePage(remote, now, updates, version, headset, onAllow)
+                            else -> MorePage(remote, now, updates, version, headset, onAllow, onSay)
                         }
                     }
                     if (pager.currentPage != MORE) Ring(remote, now)
                     Dots(pager.currentPage, Modifier.align(Alignment.BottomCenter).padding(bottom = 9.dp))
                     Volume(now, turned)
                 }
+                Answered(remote)
             }
         }
     }
@@ -284,10 +286,12 @@ private fun Follow(list: LazyListState, sung: Int) {
 @Composable
 private fun MorePage(
     remote: Remote, now: Now, updates: Updates?, version: String, headset: WatchEars?, onAllow: () -> Unit,
+    onSay: (() -> Unit)?,
 ) = LazyColumn(
     Modifier.fillMaxSize().softEdges(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 37.dp),
     verticalArrangement = Arrangement.spacedBy(5.dp), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
+    if (onSay != null) item { Line(Icons.Mic, "Say it", "“Next”, “play” and a name", false, onSay) }
     now.player?.let { player ->
         val other = now.others.firstOrNull()
         item {
@@ -306,6 +310,19 @@ private fun MorePage(
     }
     if (!now.isEpisode) item { Line(Icons.Queue, "Up next", now.next ?: "Nothing", false, if (now.next == null) null else remote::next) }
     item { UpdateLine(updates, version) }
+}
+
+/** What the phone did with what was said, over everything for a few seconds. */
+@Composable
+private fun Answered(remote: Remote) {
+    val answer = remote.answered.collectAsState().value ?: return
+    LaunchedEffect(answer) {
+        delay(4_000)
+        remote.forgetAnswer()
+    }
+    Box(Modifier.fillMaxSize().background(look.background.copy(alpha = 0.95f)).clickable(onClick = remote::forgetAnswer), Alignment.Center) {
+        Words(answer.text, 16, 600, modifier = Modifier.width(170.dp), lines = 6)
+    }
 }
 
 /** Where the headset is, and the devices that it can go to. Nothing while the phone has this switched off. */

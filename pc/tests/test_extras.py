@@ -275,7 +275,7 @@ def test_details_only_fill_gaps_and_do_not_revive(tmp_path):
     b.remove_track(SONG.id)  # meanwhile, without knowing
     a.merge(*b.changes_since(a.position()))
     b.merge(*a.changes_since(b.position()))
-    assert a.tracks() == b.tracks() == []
+    assert a.tracks() == [want] and b.tracks() == []  # a keeps it, and b stays without
     b.restore_track(SONG.id)
     a.merge(*b.changes_since(a.position()))
     assert a.tracks() == b.tracks() == [want]

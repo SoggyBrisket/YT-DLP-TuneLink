@@ -5,7 +5,9 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -13,6 +15,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import tunelink.App
 import tunelink.core.Lyrics
 import tunelink.core.Track
+import tunelink.media.MediaFailed
+import tunelink.media.Source
 import tunelink.play.Place
 import tunelink.play.Repeat
 import tunelink.update.Step
@@ -179,6 +183,13 @@ class WatchDesk(
                 }
                 line.send(node, Paths.LYRICS, Words(id, lyrics).toBytes())
             }
+            Paths.SAY -> {
+                greet(node, isFresh = false) // someone is there, and the PCs are asked what they play
+                app.scope.launch {
+                    val answer = say(data.toString(Charsets.UTF_8).take(MAX_SAID))
+                    line.send(node, Paths.SAID, answer.toByteArray())
+                }
+            }
             Paths.PICTURE -> app.scope.launch {
                 val id = data.toString(Charsets.UTF_8)
                 val track = app.player.state.value.queue.find { it.id == id }
@@ -289,6 +300,72 @@ class WatchDesk(
 
     private fun fingerprint(lyrics: Lyrics) = lyrics.hashCode().toLong()
 
+    /** Does what the person said to the watch, and answers in a few words. */
+    private suspend fun say(words: String): String {
+        val spoken = Spoken.from(words) ?: return "I didn't get “$words”. Try “pause”, “next” or “play” and a name."
+        app.library.view.first { it.isLoaded }
+        // Right after the watch opened, a PC that plays may not have answered yet.
+        withTimeoutOrNull(FIRST_WORD) { do delay(100) while (computers.isAwaited()) }
+        val pc = shown()
+        if (pc != null && computers.isGone(pc)) return "${pc.peer.name} can't be reached."
+        if (spoken is Spoken.PlayNamed) {
+            if (pc != null) return "Songs can only be picked on the phone. Choose Phone on the watch first."
+            return playNamed(spoken)
+        }
+        val now = if (pc == null) ofPhone() else of(pc)
+        val song = now.song
+        if (song == null && spoken !is Spoken.Resume) return "Nothing is playing."
+        fun act(act: Act, value: Long = 0) = Press(act, song?.id, value, pc?.id ?: Player.PHONE)
+        val (press, answer) = when (spoken) {
+            Spoken.Resume -> act(Act.PLAY) to "Playing"
+            Spoken.Pause -> act(Act.PAUSE) to "Paused"
+            Spoken.Next -> act(Act.NEXT) to "Next song"
+            Spoken.Previous -> act(Act.PREVIOUS) to "Going back"
+            Spoken.Like -> act(Act.LIKE) to "Liked ${song?.title}"
+            Spoken.Dislike -> act(Act.DISLIKE) to "Disliked ${song?.title}"
+            Spoken.Save -> {
+                if (song?.isUnsaved != true) return "That song is saved already."
+                act(Act.SAVE) to "Saving ${song.title}"
+            }
+            is Spoken.Smart -> act(Act.SMART, if (spoken.isOn) 1 else 0) to "Smart shuffle ${if (spoken.isOn) "on" else "off"}"
+            is Spoken.Again -> act(Act.REPEAT, spoken.repeat.ordinal.toLong()) to when (spoken.repeat) {
+                Repeat.OFF -> "Repeat off"
+                Repeat.ALL -> "Repeating the queue"
+                Repeat.ONE -> "Repeating this song"
+            }
+            is Spoken.Louder -> {
+                val step = (now.loudest / 5).coerceAtLeast(1)
+                val volume = (now.volume + if (spoken.isLouder) step else -step).coerceIn(0, now.loudest)
+                act(Act.VOLUME, volume.toLong()) to if (spoken.isLouder) "Louder" else "Quieter"
+            }
+            is Spoken.PlayNamed -> error("done above")
+        }
+        withContext(main) { press(press) }
+        changed.trySend(Unit)
+        return answer
+    }
+
+    /** From the library if it is there, or else from a search on YouTube Music. */
+    private suspend fun playNamed(asked: Spoken.PlayNamed): String {
+        val found = find(app.library.view.value, asked)
+        if (found != null) {
+            withContext(main) {
+                if (found.isShuffled) app.player.playSmart(found.place)
+                else app.player.play(found.tracks, found.index, found.place)
+            }
+            return "Playing ${found.said}"
+        }
+        if (asked.only == Spoken.Only.PLAYLIST) return "There is no playlist called “${asked.name}”."
+        val songs = try {
+            app.youtube.search(asked.name, Source.YOUTUBE_MUSIC)
+        } catch (e: MediaFailed) {
+            return "Couldn't search for “${asked.name}”: ${e.message}"
+        }
+        val first = songs.firstOrNull() ?: return "Nothing was found for “${asked.name}”."
+        withContext(main) { app.player.play(songs, 0, Place(null, "Search: ${asked.name}", songs, isSearch = true)) }
+        return "Playing ${first.title}" + first.artists.firstOrNull()?.let { " by $it" }.orEmpty() + " from YouTube Music"
+    }
+
     private fun press(press: Press) {
         if (press.act == Act.PLAYER) {
             press.player?.let { chosen = it to clock() }
@@ -328,6 +405,8 @@ class WatchDesk(
         const val SILENCE = 25_000L
         const val EVERY = 500L
         const val JUMP = 1_500L
+        const val FIRST_WORD = 2_500L
+        const val MAX_SAID = 200
         const val BREATH = 2_000L
         const val ASK = 60_000L
         const val ASK_BUSY = 10_000L

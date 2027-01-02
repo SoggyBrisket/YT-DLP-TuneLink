@@ -56,6 +56,7 @@ class WatchAppTest {
         lateinit var application: WatchApplication
         val presses = CopyOnWriteArrayList<Press>()
         val versions = CopyOnWriteArrayList<WatchVersion>()
+        val said = CopyOnWriteArrayList<String>()
         @Volatile var now = Now()
 
         /** What the phone says then goes through this watch's real Play services, which can also send to itself. */
@@ -69,6 +70,10 @@ class WatchAppTest {
                 Paths.VERSION -> versions += WatchVersion.from(data)!!
                 Paths.DO -> presses += Press.from(data)!!
                 Paths.PICTURE -> application.remote.heard("phone", Paths.COVER, Cover(7, COVER).toBytes())
+                Paths.SAY -> {
+                    said += data.toString(Charsets.UTF_8)
+                    application.remote.heard("phone", Paths.SAID, "Next song".toByteArray())
+                }
                 Paths.WORDS -> application.remote.heard("phone", Paths.LYRICS, Words(SONG.id, LYRICS).toBytes())
             }
             return true
@@ -81,6 +86,7 @@ class WatchAppTest {
         override fun before() {
             Phone.application = application
             Phone.presses.clear()
+            Phone.said.clear()
             Phone.now = Now(SONG, isPlaying = true, positionMs = 21_000, durationMs = 214_000, next = "Glass Orchard", volume = 9, loudest = 25, theme = "midnight")
             application.line = Phone
         }
@@ -164,6 +170,35 @@ class WatchAppTest {
         while (!activity.isFinishing && !activity.isDestroyed) {
             assertTrue("swiping right doesn't close the app", SystemClock.elapsedRealtime() < end)
             Thread.sleep(100)
+        }
+    }
+
+    @Test fun whatIsSaidReachesThePhone_andItsAnswerShows() {
+        waitForText("Paper Lanterns")
+        application.remote.say("next")
+        waitForText("Next song")
+        picture("said")
+        assertEquals(listOf("next"), Phone.said.toList())
+    }
+
+    /** "TuneLink Voice" is the second icon. What listens is Android's own, so it is only seen to come up. */
+    @Test fun theVoiceIconListensAtOnce() {
+        waitForText("Paper Lanterns")
+        val name = "${application.packageName}/tunelink.watch.android.VoiceCommand"
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .executeShellCommand("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $name").close()
+        Thread.sleep(3_000)
+        println("TuneLink watch: in front is ${device.currentPackageName}, the watch says ${application.remote.answered.value?.text}")
+        picture("listening")
+        assertTrue(
+            "nothing listens and nothing says why",
+            device.currentPackageName != application.packageName || application.remote.answered.value != null,
+        )
+        // It would stay on top of the next test, and take its swipes.
+        val listens = device.currentPackageName
+        if (listens != application.packageName) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("am force-stop $listens").close()
+            Thread.sleep(2_000)
         }
     }
 

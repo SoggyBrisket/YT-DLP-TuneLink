@@ -45,6 +45,18 @@
             </intent-filter>
         </activity>
 
+        <!-- The same app, listening from the start: the watch's assistant can open an app, but not hand it a song. -->
+        <activity-alias
+            android:name=".VoiceCommand"
+            android:targetActivity=".WatchActivity"
+            android:label="@string/voice_name"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Only Play services get an answer: WearableListenerService checks who asks. -->
         <service android:name=".PhoneService" android:exported="true">
             <intent-filter>

@@ -297,6 +297,10 @@ The PC copies songs saved on the phone by itself, one at a time, once a sync is 
 A song downloaded on the phone while connected is noticed after about a minute, because the phone announces
 downloads together with covers and lyrics.
 
+The phone copies the PC's songs the same way, unless "Copy songs from the PC" is switched off. So two phones
+linked to one PC end up with each other's songs, by way of the PC. Neither copies a song at the lowest score
+(-100) by itself. A deleted song isn't in the library, so it isn't copied either.
+
 These are estimates until measured on the real devices. Bluetooth headphones share the same radio.
 
 ## Optional Wi-Fi

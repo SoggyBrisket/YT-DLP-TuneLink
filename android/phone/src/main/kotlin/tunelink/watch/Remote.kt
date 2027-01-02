@@ -58,6 +58,12 @@ class Remote(
 
     private fun coverOf(song: Song?): ByteArray? = synchronized(covers) { song?.cover?.let(covers::get) }
 
+    private val answer = MutableStateFlow<Spoken.Answer?>(null)
+    /** The phone's answer to what was said last, until [forgetAnswer]. */
+    val answered: StateFlow<Spoken.Answer?> = answer.asStateFlow()
+    private val words = Channel<String>(Channel.CONFLATED)
+    private var answers = 0
+
     private val volumes = Channel<Pair<Int, String?>>(Channel.CONFLATED)
 
     /** One after the other, so that they arrive in the order they were pressed. */
@@ -74,6 +80,7 @@ class Remote(
                 do { val old = presses.tryReceive() } while (old.isSuccess) // too late for what was pressed before
                 for (press in presses) send(press)
             }
+            launch { for (said in words) tell(said) }
             launch { fetchWords() }
             launch { fetchCovers() }
             keepInTouch()
@@ -84,6 +91,7 @@ class Remote(
     fun close() {
         job?.cancel()
         job = null
+        answer.value = null // old news the next time, and it would lie over the buttons
         val node = phone ?: return
         scope.launch { line.send(node, Paths.BYE, ByteArray(0)) }
     }
@@ -108,6 +116,31 @@ class Remote(
         }
     }
 
+    /** What the person said. It waits for the phone: the app may just have been opened for it. */
+    fun say(said: String) {
+        answer.value = null
+        words.trySend(said)
+    }
+
+    fun forgetAnswer() {
+        answer.value = null
+    }
+
+    /** Shows [text] as if the phone had said it, also for what goes wrong on the watch. */
+    fun show(text: String) {
+        answer.value = Spoken.Answer(++answers, text)
+    }
+
+    private suspend fun tell(said: String) {
+        withTimeoutOrNull(COVER_ANSWER) { while (view.value.reach != Reach.CONNECTED) delay(50) }
+        val node = phone
+        if (view.value.reach != Reach.CONNECTED || node == null) return show("The phone doesn't answer.")
+        val before = answers
+        if (!line.send(node, Paths.SAY, said.toByteArray())) return show("The phone can't be reached.")
+        withTimeoutOrNull(COVER_ANSWER) { while (answers == before) delay(50) }
+        if (answers == before) show("No answer. Is TuneLink on the phone up to date?")
+    }
+
     /** A message from the phone. */
     fun heard(node: String, path: String, data: ByteArray) {
         if (node != phone) return
@@ -129,6 +162,7 @@ class Remote(
                     )
                 }
             }
+            Paths.SAID -> show(data.toString(Charsets.UTF_8))
             Paths.LYRICS -> Words.from(data)?.let { words ->
                 view.update { if (it.now?.song?.id == words.songId) it.copy(words = words) else it }
             }

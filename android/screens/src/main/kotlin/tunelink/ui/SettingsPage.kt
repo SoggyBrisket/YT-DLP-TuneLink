@@ -141,7 +141,7 @@ fun SettingsPage(app: App, nav: Nav) {
                         Toggle("Use Wi-Fi too", "Faster than Bluetooth when both are on the same network, and just as private. A PC without Bluetooth needs it.", wifi) {
                             app.scope.launch { app.devices.setUsesWifi(it) }
                         }
-                        Toggle("Copy songs from the PC", "Every song in your library is copied to this phone while connected.", copies) {
+                        Toggle("Copy songs from the PC", "Every song in your library is copied to this phone while connected, except those at -100.", copies) {
                             app.settings.copyFromPc.set(it)
                             if (it) app.devices.syncNow()
                         }

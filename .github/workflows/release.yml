@@ -140,6 +140,9 @@ jobs:
           VERSION: ${{ steps.files.outputs.version }}
         run: |
           printf '%s\n' \
+            "**New in this version**" \
+            "- The watch app can be told what to do: \"Say it\" on its last page, or the second icon \"TuneLink Voice\". Say pause, next, like, or \"play\" and a song or playlist. English only." \
+            "- Update the phone first, then the watch." "" \
             "- **Windows 10 or 11:** download \`TuneLink-$VERSION-setup.exe\` and open it." \
             "- **Android 8 or newer:** download \`TuneLink-$VERSION.apk\` on the phone and open it." \
             "- **Wear OS watch:** first the phone, then download \`TuneLink-watch-install.bat\` on a Windows PC and open it. Needed once." "" \
