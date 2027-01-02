@@ -12,14 +12,16 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, Signal
 
-from tunelink.plugins import featured, package
+from tunelink.media import songlist
+from tunelink.media.service import Source
+from tunelink.plugins import featured, package, signing
 from tunelink.plugins.featured import Featured, Offer
 from tunelink.plugins.host import CoverVideo, Host
 from tunelink.plugins.package import BadPlugin, Manifest, Package
 from tunelink.releases import numbers
 
 if TYPE_CHECKING:
-    from tunelink.core.model import Peer
+    from tunelink.core.model import Peer, Track
 
     from .controller import Controller
 
@@ -45,7 +47,10 @@ class PluginDesk(QObject):
     def __init__(self, app: Controller, root: Path):
         super().__init__(app)
         self._app, self._root = app, root
-        self.here: dict[str, Manifest] = package.installed(root)
+        self.here: dict[str, Manifest] = {}
+        self._signed: set[str] = set()  # those here whose files have TuneLink's signature
+        self.featured: Featured | None = None
+        self._look_here()
         self.hosts: dict[str, Host] = {}
         self._started: dict[str, float] = {}
         self._open: set[tuple[str, str]] = set()  # who asked whom, and has no answer yet
@@ -55,7 +60,7 @@ class PluginDesk(QObject):
         self._covers: dict[str, CoverVideo] = {}  # by plugin, the last one given at the end
         self._large = False
         self._sampled = ""  # the last song that a plugin got for showing what it does
-        self.featured: Featured | None = None
+        self._keeping: set[str] = set()  # those whose song is being looked for
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
         self.note = ""
         app.player.sound.connect(self._give_sound)
@@ -78,6 +83,29 @@ class PluginDesk(QObject):
 
     def offers(self) -> list[Offer]:
         return list(self.featured.offers) if self.featured else []
+
+    def _look_here(self) -> None:
+        """Which are here, and which of them are signed as they are now."""
+        self.here = package.installed(self._root)
+        offers = {(o.id, o.version): o.signature for o in self.offers()}
+        self._signed = {
+            id
+            for id, m in self.here.items()
+            if signing.check_installed(self._root / id, offers.get((id, m.version), ""))
+        }
+
+    def is_signed(self, id: str) -> bool:
+        """Whether it was really made by TuneLink: what is here, or else what would be installed."""
+        if id in self.here:
+            return id in self._signed
+        return any(o.id == id and o.signature for o in self.offers())
+
+    def is_featured(self, id: str) -> bool:
+        """Not if it is another thing than the one on the list, although it has the same name."""
+        offer = next((o for o in self.offers() if o.id == id), None)
+        have = self.here.get(id)
+        other = have and offer and have.version == offer.version and offer.signature
+        return offer is not None and not (other and id not in self._signed)
 
     def update_for(self, id: str) -> Offer | None:
         """A newer version of one that is here."""
@@ -131,6 +159,7 @@ class PluginDesk(QObject):
             if found.number >= (self._app.store.setting(NUMBER) or 0):
                 self._app.store.set_setting(NUMBER, found.number)
                 self.featured, self.note = found, ""
+                self._look_here()
                 self._stop_blocked()
             self.changed.emit()
 
@@ -177,7 +206,7 @@ class PluginDesk(QObject):
         except (OSError, BadPlugin) as e:
             log.warning("could not install the plugin %s: %r", id, e)
             self.note = "The plugin couldn't be installed. Please try again."
-        self.here = package.installed(self._root)
+        self._look_here()
         if was_on and id in self.here:
             self._run(id)
         self.changed.emit()
@@ -194,8 +223,43 @@ class PluginDesk(QObject):
         else:
             self._app.store.set_setting(f"plugin:{id}", None)
             self._forget(id)
-        self.here = package.installed(self._root)
+        self._look_here()
         self.changed.emit()
+
+    # --- saving a song ---------------------------------------------------------------
+
+    def _keep(self, id: str, title: str, artist: str) -> None:
+        """Looks the song up on YouTube Music, and saves it only if it is clearly that one."""
+        app = self._app
+
+        def answer(why: str) -> None:
+            if id in self.hosts:
+                ok = why in ("", "had")
+                self.hosts[id].send("kept", title=title, artist=artist, ok=ok, why=why)
+
+        if id in self._keeping:
+            answer("busy")
+            return
+        if songlist.named(title, artist, app.store.tracks()):
+            answer("had")
+            return
+        self._keeping.add(id)
+
+        def done(found: list[Track]) -> None:
+            self._keeping.discard(id)
+            if not (track := songlist.named(title, artist, found)):
+                answer("not found")
+                return
+            app.add_to_library([track])
+            app.download([track])
+            answer("")
+
+        def failed(_: Exception) -> None:
+            self._keeping.discard(id)
+            answer("failed")
+
+        words = f"{artist} {title}"[:200]
+        app.tasks.run(lambda _: app.service.search(words, Source.YOUTUBE_MUSIC, 10), done, failed)
 
     # --- one asks another -----------------------------------------------------------
 
@@ -304,6 +368,7 @@ class PluginDesk(QObject):
         host.pause_wanted.connect(self.pause_wanted)
         host.next_wanted.connect(self._app.player.next)
         host.sample_wanted.connect(lambda: host.send("sample", **self._sample()))
+        host.keep_wanted.connect(lambda title, artist: self._keep(id, title, artist))
         host.cover_wanted.connect(lambda video: self._set_cover(id, video))
         host.tells.connect(lambda device, data: self._send(id, device, data))
         host.asks.connect(lambda other, data: self._ask(id, other, data))

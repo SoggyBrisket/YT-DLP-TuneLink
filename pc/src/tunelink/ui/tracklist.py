@@ -220,8 +220,8 @@ class _Delegate(QStyledItemDelegate):
             self._text(p, box.adjusted(26, 0, -4, 0), text[3:], QColor(t.muted), size=12)
         elif text:
             self._text(p, box, text, QColor(t.accent), Qt.AlignmentFlag.AlignHCenter, size=12)
-        elif over and row.track.video_id:
-            self._icon(p, box, "download", t.text, 18)
+        elif (over or self._view.offers_download) and row.track.video_id:
+            self._icon(p, box, "download", t.text if over else t.accent, 18)
 
     def _score(self, p: QPainter, box: QRectF, row: Row, over: bool) -> None:
         t, text = look.theme, self._view.model().score_text(row)
@@ -257,6 +257,7 @@ class TrackList(QTableView):
         super().__init__()
         self._app, self._headed, self.has_crosses = app, headed, has_crosses
         self.hovered = -1
+        self.offers_download = False  # the button shows on every row, not only under the pointer
         self._pressed_at = 0.0
         self.origin = Origin("")
         self.on_remove: Callable[[list[Row]], None] | None = None
@@ -346,7 +347,7 @@ class TrackList(QTableView):
         width = self.viewport().width()
         self.setColumnHidden(Column.ALBUM, width < 720 or not any(r.track.album for r in self.rows))
         self.setColumnHidden(Column.LENGTH, width < 460)
-        self.setColumnHidden(Column.STATUS, width < 560)
+        self.setColumnHidden(Column.STATUS, width < 560 and not self.offers_download)
         self.setColumnWidth(Column.ALBUM, int(width * 0.24))
 
     def resizeEvent(self, event) -> None:
@@ -399,7 +400,10 @@ class TrackList(QTableView):
         elif column == Column.SCORE:
             self.click_score(row, x / max(1, box.width()))
         elif column == Column.STATUS and not self.model().status(row):
-            self._app.download([row.track])
+            if self.offers_download:
+                self._app.save(row.track)  # which also says when it is done
+            else:
+                self._app.download([row.track])
         elif column == Column.MORE and self.has_crosses:
             self.on_remove([row])
         elif column == Column.MORE:

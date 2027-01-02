@@ -294,6 +294,28 @@ class ScreensTest {
         }
     }
 
+    @Test fun `temp songs are listed, each with a button that keeps it`() {
+        stage.addSongs(folder.toFile())
+        val song = SONGS[4].copy(id = "yt:unsaved0001")
+        stage.app.played.open(stage.app.played.get(song)).close()
+        both { shape ->
+            nav.open(Route.Library)
+            settle("$shape-library-before-temp")
+            val chip = Offset(if (shape == "folded") 270f else 470f, 236f) // the Temp chip, right of Songs
+            sendPointerEvent(PointerEventType.Press, chip)
+            sendPointerEvent(PointerEventType.Release, chip)
+            settle("$shape-temp-songs")
+            if (shape == "folded") return@both // once is enough: then it is saved
+            val save = Offset(1589f, 434f)
+            sendPointerEvent(PointerEventType.Press, save)
+            sendPointerEvent(PointerEventType.Release, save)
+            val end = System.nanoTime() + 10_000_000_000
+            // The fake YouTube can't download, but pressing the button asks for the song.
+            while (song.id !in stage.app.library.view.value.trackIds && System.nanoTime() < end) settle()
+            assertTrue(song.id in stage.app.library.view.value.trackIds)
+        }
+    }
+
     @Test fun `the large picture of a played song goes with its copy`() {
         stage.addSongs(folder.toFile())
         val app = stage.app

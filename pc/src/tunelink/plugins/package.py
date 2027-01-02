@@ -21,7 +21,7 @@ from typing import Any
 
 MANIFEST, PROGRAM, RULES = "plugin.json", "main.py", "recipe.json"
 # Of the messages between TuneLink and a plugin, see host.py. A plugin says which one it needs.
-API, OLDEST_API = 6, 1
+API, OLDEST_API = 7, 1
 MAX_PACKAGE, MAX_UNPACKED, MAX_FILES, MAX_MANIFEST = 10_000_000, 30_000_000, 200, 64_000
 # What a plugin may ask TuneLink for, in words for the person.
 PERMISSIONS = {
@@ -29,6 +29,7 @@ PERMISSIONS = {
     "song": "It sees which song plays, its lyrics and files of your songs, and can go on to the"
     " next song.",
     "cover": "It can show a video in place of the large cover.",
+    "save": "It can save songs to your library.",
     "devices": "It sees the names of your linked devices, and can send messages to TuneLink there.",
 }
 
