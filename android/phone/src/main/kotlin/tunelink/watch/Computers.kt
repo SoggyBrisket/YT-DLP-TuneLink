@@ -44,6 +44,9 @@ internal class Computers(
     /** Those that answered since the watch was opened. Older versions of the PC app never do. */
     fun all(): List<Pc> = synchronized(asked) { pcs.values.toList() }
 
+    /** A connected device was asked and hasn't said a first word yet. Older PC apps and other phones never do. */
+    fun isAwaited(): Boolean = devices.connected().let { here -> synchronized(asked) { here.any { it.deviceId !in pcs } } }
+
     /** It isn't connected any more, or doesn't answer. */
     fun isGone(pc: Pc): Boolean {
         if (devices.connected().none { it.isSame(pc.peer) }) return true

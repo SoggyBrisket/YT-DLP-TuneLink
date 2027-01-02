@@ -15,12 +15,14 @@ object Paths {
     const val DO = "/tunelink/do"
     const val WORDS = "/tunelink/words"
     const val PICTURE = "/tunelink/picture"
+    const val SAY = "/tunelink/say"
     const val VERSION = "/tunelink/version"
 
     /** Phone to watch. */
     const val NOW = "/tunelink/now"
     const val LYRICS = "/tunelink/lyrics"
     const val COVER = "/tunelink/cover"
+    const val SAID = "/tunelink/said"
     const val UPDATE = "/tunelink/update"
 
     /** Both ways, for [tunelink.headset.HeadsetDesk]: docs/headset.md. */

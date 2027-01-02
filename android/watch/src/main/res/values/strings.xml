@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TuneLink</string>
+    <string name="voice_name">TuneLink Voice</string>
     <color name="start">#12141C</color>
     <color name="icon_background">#171C2A</color>
     <!-- From the watch's own theme, so that swiping right closes the app. -->

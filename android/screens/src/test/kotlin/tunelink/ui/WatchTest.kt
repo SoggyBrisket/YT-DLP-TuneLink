@@ -179,6 +179,49 @@ class WatchTest {
         assertTrue(remote.positionMs() in 60_000..65_000)
     }
 
+    private fun say(words: String): String {
+        remote.forgetAnswer()
+        remote.say(words)
+        waitFor("an answer to: $words") { remote.answered.value != null }
+        return remote.answered.value!!.text
+    }
+
+    @Test fun `does what is said to the watch`() {
+        play(1)
+        assertEquals("Paused", say("Pause."))
+        waitFor("silence") { !playing.isPlaying }
+        assertEquals("Playing", say("resume"))
+        waitFor("music") { playing.isPlaying }
+        assertEquals("Liked Glass Orchard", say("like this song on TuneLink"))
+        waitFor("+40") { stage.app.library.view.value.score(SONGS[1].id) == 40 }
+        assertEquals("Next song", say("skip"))
+        waitFor("the next song") { playing.index == 2 }
+        assertEquals("Quieter", say("volume down"))
+        waitFor("the volume") { loudness.volume == 6 }
+        assertEquals("Repeating the queue", say("repeat all"))
+        waitFor("repeat") { playing.repeat == Repeat.ALL }
+        assertEquals("Playing Saltwater Radio by Oku", say("Play saltwater radio by Oku"))
+        waitFor("the song") { playing.track?.id == SONGS[5].id }
+        assertEquals("Playing The Night Buses", say("play songs by the night buses"))
+        waitFor("the artist") { playing.track?.id == SONGS[2].id }
+        assertEquals("Playing the playlist Late night drive", say("play my late night playlist"))
+        waitFor("the playlist") { playing.place.name == "Late night drive" }
+        assertEquals("There is no playlist called “polka”.", say("play the polka playlist"))
+        assertTrue(say("make me a sandwich").startsWith("I didn't get"))
+    }
+
+    @Test fun `says so if the phone doesn't answer what is said`() {
+        play()
+        phoneAnswers = false
+        remote.say("next")
+        val end = System.nanoTime() + 25_000_000_000
+        while (remote.answered.value == null) {
+            check(System.nanoTime() < end)
+            Thread.sleep(50)
+        }
+        assertEquals("No answer. Is TuneLink on the phone up to date?", remote.answered.value!!.text)
+    }
+
     @Test fun `the crown changes the phone's volume, and stops at its ends`() {
         play()
         assertEquals(9, now!!.volume)
@@ -416,6 +459,15 @@ class WatchTest {
         assertEquals(9, loudness.volume)
         remote.close()
         waitFor("the end") { told().last()["t"] == "remote.off" }
+    }
+
+    @Test fun `what is said right after opening goes to the PC that plays`() {
+        pair()
+        pcPlays(pcSong)
+        remote.open() // as the assistant does it: nothing is known yet
+        assertEquals("Paused", say("pause"))
+        waitFor("the pause on the PC") { told().any { it["act"] == "pause" } }
+        assertEquals("Songs can only be picked on the phone. Choose Phone on the watch first.", say("play saltwater radio"))
     }
 
     @Test fun `the watch goes to what started last, or was chosen since`() {
