@@ -93,7 +93,7 @@ def test_score_survives_removal_and_a_vote_does_not_undo_one(pc, phone):
     pc.remove_track(ONE)
     phone.vote(ONE, like=True)
     sync(pc, phone)
-    assert pc.tracks() == phone.tracks() == []
+    assert pc.tracks() == [] and [t.id for t in phone.tracks()] == [ONE]
     pc.add_track(song(1))
     sync(pc, phone)
     assert pc.score(ONE) == phone.score(ONE) == 30

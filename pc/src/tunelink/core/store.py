@@ -72,6 +72,9 @@ CREATE TABLE peers (
 _ADDITIONS = (
     "CREATE INDEX IF NOT EXISTS records_vote ON records(track_id) WHERE kind='vote'",
     "CREATE TABLE IF NOT EXISTS runs (first_seq INTEGER PRIMARY KEY, mark TEXT NOT NULL)",
+    # Deleted elsewhere, and kept on this device. hidden: then deleted here too.
+    "CREATE TABLE IF NOT EXISTS kept (kind TEXT NOT NULL, id TEXT NOT NULL,"
+    " hidden INTEGER NOT NULL, PRIMARY KEY (kind, id))",
     # Since 0.2: beside the songs, on this device only. rev grows with every change.
     "CREATE TABLE IF NOT EXISTS covers (track_id TEXT PRIMARY KEY, path TEXT NOT NULL,"
     " size INTEGER NOT NULL, sha256 TEXT NOT NULL, mime TEXT NOT NULL, rev INTEGER NOT NULL)",
@@ -106,6 +109,11 @@ class InvalidRecord(ValueError):
 
 def _max_merge(a: VersionVector, b: VersionVector) -> VersionVector:
     return {k: max(a.get(k, 0), b.get(k, 0)) for k in a.keys() | b.keys()}
+
+
+def _is_live(record: dict[str, Any]) -> bool:
+    """It has a write that no deleter had seen."""
+    return not _covers(record["seen"], record["writes"])
 
 
 def _covers(vv: VersionVector, other: VersionVector) -> bool:
@@ -238,7 +246,14 @@ class Store:
         }
 
     def _save(self, r: dict[str, Any]) -> None:
-        alive = not _covers(r["seen"], r["writes"])
+        alive = _is_live(r)
+        key = (r["kind"], r["id"])
+        if alive:
+            self._db.execute("DELETE FROM kept WHERE kind=? AND id=?", key)
+        else:  # "alive" in the table means shown here: alive everywhere, or kept
+            alive = bool(
+                self._query("SELECT 1 FROM kept WHERE kind=? AND id=? AND NOT hidden", key)
+            )
         self._db.execute(
             "INSERT OR REPLACE INTO records"
             "(kind,id,fields,hlc,hlc_actor,writes,seen,changes,alive) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -284,6 +299,10 @@ class Store:
         r = self._load(kind, id)
         if r is None:
             raise KeyError(id)
+        # Kept after a deletion elsewhere: a use here must not bring it back over there.
+        if not _is_live(r) and self._is_kept(kind, id):
+            self._hide(kind, id, False)
+            return
         actor, seq = self._next_seq()
         r["writes"][actor] = r["changes"][actor] = seq
         self._save(r)
@@ -292,10 +311,24 @@ class Store:
         r = self._load(kind, id)
         if r is None:
             raise KeyError(id)
+        # Already deleted elsewhere and only kept here, so there is nobody to tell.
+        if not _is_live(r) and self._is_kept(kind, id):
+            self._hide(kind, id, True)
+            return
         actor, seq = self._next_seq()
         r["changes"][actor] = seq
         r["seen"] = _max_merge(r["seen"], self.version_vector())
         self._save(r)
+
+    def _is_kept(self, kind: str, id: str) -> bool:
+        return bool(self._query("SELECT 1 FROM kept WHERE kind=? AND id=?", (kind, id)))
+
+    def _hide(self, kind: str, id: str, hidden: bool) -> None:
+        """Show a kept record here, or take it out of view here. Nothing of this is synced."""
+        self._db.execute("INSERT OR REPLACE INTO kept VALUES (?,?,?)", (kind, id, hidden))
+        self._db.execute(
+            "UPDATE records SET alive=? WHERE kind=? AND id=?", (not hidden, kind, id)
+        )
 
     def _is_alive(self, kind: str, id: str) -> bool:
         return bool(
@@ -437,7 +470,8 @@ class Store:
     def playlists(self, removed: bool = False) -> list[Playlist]:
         rows = self._query(
             "SELECT p.id, p.fields, (SELECT COUNT(*) FROM records i WHERE i.kind='item'"
-            " AND i.alive AND i.playlist_id=p.id) AS n"
+            " AND i.alive AND i.playlist_id=p.id AND EXISTS(SELECT 1 FROM records t"
+            " WHERE t.kind='track' AND t.id=i.track_id AND t.alive)) AS n"
             " FROM records p WHERE p.kind='playlist' AND p.alive=?",
             (0 if removed else 1,),
         )
@@ -452,7 +486,7 @@ class Store:
         rows = self._query(
             "SELECT i.id, i.fields, t.id AS tid, t.fields AS tfields FROM records i"
             " JOIN records t ON t.kind='track' AND t.id=i.track_id"
-            " WHERE i.kind='item' AND i.alive AND i.playlist_id=?",
+            " WHERE i.kind='item' AND i.alive AND t.alive AND i.playlist_id=?",
             (playlist_id,),
         )
         found = [
@@ -536,10 +570,11 @@ class Store:
         dead = []
         for row in self._query("SELECT * FROM records"):
             r = self._decode(row)
+            gone = not _is_live(r)
             named = [r[part].pop(old, None) for part in ("writes", "seen", "changes")]
             if any(n is not None for n in named):
                 self._save(r)
-                if not row["alive"]:
+                if gone:
                     dead.append(r)
         vv.pop(old, None)  # absent if the backup predates any change
         self._set("vv", vv)
@@ -559,6 +594,15 @@ class Store:
         with self._tx():
             for row in self._query("SELECT kind, id FROM records WHERE alive"):
                 self._touch(row["kind"], row["id"])
+
+    def _keep_songs(self, deleted: list[dict[str, Any]]) -> None:
+        """Sync deletes no song. One deleted elsewhere stays here, in the playlists it was in."""
+        songs = {r["id"] for r in deleted if r["kind"] == "track"}
+        for id in songs:
+            self._hide("track", id, False)
+        for r in deleted:
+            if r["kind"] == "item" and r["fields"]["track_id"] in songs:
+                self._hide("item", r["id"], False)
 
     def _visible(self) -> tuple[dict[str, str], dict[str, str], set[str]]:
         tracks = {t.id: t.title for t in self.tracks()}
@@ -586,6 +630,7 @@ class Store:
         with self._tx():
             before = self._visible()
             newest = self._get("hlc")
+            deleted = []
             for incoming in records:
                 mine = self._load(incoming["kind"], incoming["id"])
                 if mine:
@@ -595,6 +640,9 @@ class Store:
                         incoming[part] = _max_merge(mine[part], incoming[part])
                 newest = max(newest, incoming["stamp"][0])
                 self._save(incoming)
+                if mine and _is_live(mine) and not _is_live(incoming):
+                    deleted.append(incoming)
+            self._keep_songs(deleted)
             self._set("hlc", newest)
             mine = self.position()
             self._set("vv", _max_merge(mine.vv, position.vv))

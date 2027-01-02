@@ -154,29 +154,60 @@ class StoreTest {
 
     @Test
     fun `a large removal needs a yes and changes nothing before`() {
-        repeat(30) { pc.addTrack(song(it)) }
+        val lists = (0 until 5).map { pc.createPlaylist("P$it") }
         sync(pc, phone)
-        repeat(25) { phone.removeTrack(song(it).id) }
+        lists.take(4).forEach { phone.deletePlaylist(it) }
         val before = pc.known()
         val asked = assertThrows(LargeRemoval::class.java) { pull(pc, phone, allow = false) }
-        assertEquals(25, asked.removals.tracks.size)
-        assertEquals(30, pc.tracks().size)
+        assertEquals(4, asked.removals.playlists.size)
+        assertEquals(5, pc.playlists().size)
         assertEquals(before, pc.known())
         pull(pc, phone)
-        assertEquals(5, pc.tracks().size)
+        assertEquals(1, pc.playlists().size)
+    }
+
+    @Test
+    fun `a song deleted elsewhere stays here and out of there`() {
+        pc.addTrack(song(1))
+        val mix = pc.createPlaylist("Mix")
+        pc.addToPlaylist(mix, song(1))
+        sync(pc, phone)
+        phone.removeTrack(song(1).id)
+        assertEquals(emptyList<String>(), pull(pc, phone).tracks)
+        assertEquals(listOf(song(1).title), titles(pc, mix))
+        assertEquals(1, pc.playlists().single().trackCount)
+        // Using it where it was kept doesn't bring it back where it was deleted.
+        val other = pc.createPlaylist("Other")
+        pc.addToPlaylist(other, song(1))
+        pc.keepEverything()
+        sync(pc, phone)
+        assertEquals(emptyList<Track>(), phone.tracks())
+        assertEquals(emptyList<String>(), titles(phone, mix) + titles(phone, other))
+        assertEquals(setOf(0), phone.playlists().map { it.trackCount }.toSet())
+        // A device that never had it doesn't get it.
+        val new = Store(TestDatabase())
+        sync(pc, new)
+        assertEquals(emptyList<Track>(), new.tracks())
+        pc.removeTrack(song(1).id)
+        sync(pc, phone)
+        assertEquals(emptyList<Track>(), pc.tracks() + phone.tracks())
+        // Added again by the person, it is a song like any other.
+        phone.addTrack(song(1))
+        sync(pc, phone)
+        assertEquals(listOf(song(1).id), pc.tracks().map { it.id })
     }
 
     @Test
     fun `saying no to a large removal keeps everything, on both sides`() {
-        repeat(30) { pc.addTrack(song(it)) }
+        val lists = (0 until 4).map { pc.createPlaylist("P$it") }
         sync(pc, phone)
-        repeat(25) { phone.removeTrack(song(it).id) }
+        lists.forEach { phone.deletePlaylist(it) }
         assertThrows(LargeRemoval::class.java) { pull(pc, phone, allow = false) }
         pc.keepEverything()
         assertEquals(Removals(emptyList(), emptyList(), 0), pull(pc, phone, allow = false))
         pull(phone, pc)
-        assertEquals(30, pc.tracks().size)
-        assertEquals(30, phone.tracks().size)
+        assertEquals(4, pc.playlists().size)
+        assertEquals(4, phone.playlists().size)
     }
 
     /** A phone put back from a backup, after the PC had seen four songs more. Then it is used again. */
@@ -220,10 +251,12 @@ class StoreTest {
     }
 
     @Test
-    fun `a song deleted after a restore is deleted everywhere`(@TempDir folder: File) {
+    fun `a song deleted after a restore stays deleted there`(@TempDir folder: File) {
+        var turn = 0
         for (songs in listOf(0, 9)) for (restoredFirst in listOf(true, false)) {
             val own = File(folder, "$songs$restoredFirst").apply { mkdir() }
-            pc.addTrack(song(5))
+            val gone = song(50 + ++turn) // the PC keeps the earlier ones
+            pc.addTrack(gone)
             val restored = Store(TestDatabase(File(own, "a.db").path)).use {
                 sync(it, pc)
                 File(own, "a.db").copyTo(File(own, "backup.db"))
@@ -231,11 +264,11 @@ class StoreTest {
                 sync(it, pc)
                 Store(TestDatabase(File(own, "backup.db").path))
             }
-            restored.removeTrack(song(5).id)
+            restored.removeTrack(gone.id)
             for (n in 1..songs) restored.addTrack(song(10 + n))
             if (restoredFirst) sync(restored, pc) else sync(pc, restored)
-            assertEquals(view(pc), view(restored))
-            assertFalse(song(5) in pc.tracks())
+            assertFalse(gone in restored.tracks())
+            assertTrue(gone in pc.tracks()) // sync deletes no song
             assertTrue(song(1) in pc.tracks())
         }
     }
@@ -379,7 +412,8 @@ class StoreTest {
         assertEquals(1, b.amendments)
         a.removeTrack(song(1).id)
         sync(a, b)
-        assertEquals(emptyList<Track>(), a.tracks() + b.tracks())
+        assertEquals(emptyList<Track>(), a.tracks())
+        assertEquals(1, b.tracks().size) // b keeps it
         a.restoreTrack(song(1).id)
         sync(a, b)
         assertEquals(song(1).copy(album = "LP", year = 1999), a.track(song(1).id))
