@@ -159,6 +159,18 @@ class DevicesTest {
         assertTrue((pc.call("library_changes") as Long) <= before + 2)
     }
 
+    @Test fun `copies the PC's songs by itself, but none at the lowest score`() {
+        addSong(1, 1000)
+        addSong(2, 1000)
+        store.addTrack(song(1))
+        repeat(10) { store.dislike(song(1).id) }
+        pair()
+        waitFor("the other song") { audio.find(song(2).id) != null && device().copying == null }
+        assertNull(audio.find(song(1).id))
+        devices.copy(device().peer, setOf(song(1).id))
+        waitFor("the one asked for") { audio.find(song(1).id) != null }
+    }
+
     @Test fun `comes back by itself, and goes on copying`() {
         addSong(1, 3_000_000)
         pair()

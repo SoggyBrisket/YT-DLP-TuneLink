@@ -26,6 +26,7 @@ import tunelink.core.LargeRemoval
 import tunelink.core.Lyrics
 import tunelink.core.Peer
 import tunelink.core.Removals
+import tunelink.core.Score
 import tunelink.core.Store
 import tunelink.link.ByteStream
 import tunelink.link.HandshakeFailed
@@ -99,6 +100,9 @@ class Devices(
 
         /** What the person asked to copy: nothing (null), some songs, or all of them (empty). */
         @Volatile var wanted: Set<String>? = null
+
+        /** Songs that were asked for one by one. They are copied whatever their score. */
+        @Volatile var asked: Set<String> = emptySet()
     }
 
     private val quiet = Channel<Unit>(Channel.CONFLATED)
@@ -221,10 +225,14 @@ class Devices(
         }
     }
 
-    /** Copies songs from the PC, all that are missing or just these. Goes on after a lost connection. */
+    /**
+     * Copies songs from the PC, all that are missing or just these. Goes on after a lost connection.
+     * "All" leaves out the songs at the lowest score.
+     */
     fun copy(peer: Peer, trackIds: Set<String> = emptySet()) {
         val device = device(peer) ?: return
         val before = device.wanted
+        device.asked = device.asked + trackIds
         device.wanted = if (trackIds.isEmpty() || before?.isEmpty() == true) emptySet() else before.orEmpty() + trackIds
         device.copies.trySend(Unit)
     }
@@ -232,6 +240,7 @@ class Devices(
     fun stopCopying(peer: Peer) {
         val device = device(peer) ?: return
         device.wanted = null
+        device.asked = emptySet()
         device.copyJob?.cancel()
     }
 
@@ -366,8 +375,12 @@ class Devices(
         if (wifi.best(peer) == null) return // starts again after the next sync
         var failed = 0
         try {
-            val missing = runInterruptible(Dispatchers.IO) { wifi.over(peer) { it.missingFiles() } }
-                .filter { only.isEmpty() || it.trackId in only }
+            val missing = runInterruptible(Dispatchers.IO) {
+                val found = wifi.over(peer) { it.missingFiles() }
+                if (only.isNotEmpty()) return@runInterruptible found.filter { it.trackId in only }
+                val scores = store.scores()
+                found.filter { (scores[it.trackId] ?: 0) > Score.LOWEST || it.trackId in device.asked }
+            }
             missing.forEachIndexed { i, f ->
                 change(peer) { it.copy(copying = Copying(i + 1, missing.size, 0, f.size), problem = null) }
                 try {

@@ -359,6 +359,19 @@ def test_copy_missing_songs(pc, phone, by_hand):
         assert ours == phone.media.find(f.track_id).read_bytes()
 
 
+def test_songs_at_the_lowest_score_are_not_copied(pc, phone):
+    disliked, liked = phone.add_song(1), phone.add_song(2)
+    for _ in range(10):
+        phone.store.vote(disliked.id, like=False)
+    phone.join(pc.listener, pc.code())
+    wait_for(lambda: has(pc, liked))
+    quiet(pc)
+    assert not has(pc, disliked) and pc.device.missing == 0
+    phone.store.vote(disliked.id, like=True)
+    phone.session.notify_library_changed()
+    wait_for(lambda: has(pc, disliked))
+
+
 def test_copying_can_stop_and_continue(pc, phone, by_hand):
     phone.add_song(1, os.urandom(1_000_000))
     phone.join(pc.listener, pc.code(), slow=True)
