@@ -1509,3 +1509,18 @@ def test_a_large_library_opens_quickly(app, window):
     app.processEvents()
     window.grab()
     assert timer.elapsed() < 3000
+
+
+def test_temp_songs_are_listed_and_downloaded(app, window):
+    w = window
+    played = w.app.played
+    for track in w.app.service.search("song", Source.YOUTUBE_MUSIC)[:2]:
+        played.get(track)
+        wait_for(app, lambda id=track.id: played.find(id) and played.find(id).done)
+    w.open(Route("temp"))
+    app.processEvents()
+    first, second = (r.track for r in w.page.table.rows)
+    assert second.id != first.id and w.page.table.offers_download
+    w.page.table._on_click(w.page.table.model().index(0, Column.STATUS))
+    wait_for(app, lambda: w.app.media.find(first.id))
+    wait_for(app, lambda: [r.track.id for r in w.page.table.rows] == [second.id])

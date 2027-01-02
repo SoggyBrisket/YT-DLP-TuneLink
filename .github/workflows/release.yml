@@ -140,6 +140,13 @@ jobs:
           VERSION: ${{ steps.files.outputs.version }}
         run: |
           printf '%s\n' \
+            "**New in this version**" \
+            "- Phones linked to the same PC get each other's songs by themselves, except songs with a score of -100." \
+            "- Syncing deletes nothing any more: a song deleted on one device stays on the others. Update all linked devices, because older versions still remove songs that were deleted elsewhere." \
+            "- World radio can name the song on air and save it, with the plugin \"What song is this?\" installed." \
+            "- Songs that are only kept for a while are listed, each with its download button." \
+            "- Plugins made by TuneLink show a \"Signed by TuneLink\" badge." \
+            "- Music videos can ask whether it is the right video. If it can't be shown, the Visualizer stands in." "" \
             "- **Windows 10 or 11:** download \`TuneLink-$VERSION-setup.exe\` and open it." \
             "- **Android 8 or newer:** download \`TuneLink-$VERSION.apk\` on the phone and open it." \
             "- **Wear OS watch:** first the phone, then download \`TuneLink-watch-install.bat\` on a Windows PC and open it. Needed once." "" \

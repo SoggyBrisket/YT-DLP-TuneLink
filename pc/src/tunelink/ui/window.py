@@ -52,7 +52,7 @@ from .controller import Controller, Route
 from .devices import DevicesPage
 from .icons import IconButton, draw
 from .media_keys import MediaKeys, windows_controls
-from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage
+from .pages import AccountPage, CardPage, HomePage, ScrollPage, SearchPage, SongsPage, TempPage
 from .playerbar import BAR_HEIGHT, PlayerBar, PlayingPage, QueuePanel, wash
 from .plugins import SHORT, BadgeBar, PluginPage, PluginsPage, confirm_install, glyph_of
 from .podcasts import PodcastsPage
@@ -73,7 +73,8 @@ TOAST_MS, TOAST_ACTION_MS = 5000, 12_000
 ICON = Path(__file__).with_name("tunelink.ico")  # also on the shortcuts
 LIBRARY = Route("library")
 _FIXED = {
-    "home", "devices", "settings", "playing", "account", "library", "podcasts", "plugins", "plugin",
+    "home", "devices", "settings", "playing", "account", "library", "temp", "podcasts", "plugins",
+    "plugin",
     "watch",
 }  # fmt: skip
 
@@ -444,7 +445,7 @@ class MainWindow(QMainWindow):
             self.middle.follow(page)
         self._pages.move_to_end(route.key)
         self.stack.setCurrentWidget(page)
-        if route.page in ("library", "playlist"):
+        if route.page in ("library", "playlist", "temp"):
             page.refresh()  # it may have changed while it was out of sight
         elif route.page == "playing" and route.value:
             page.show_side(route.value)
@@ -467,6 +468,7 @@ class MainWindow(QMainWindow):
             "home": lambda: HomePage(app),
             "search": lambda: SearchPage(app, value),
             "library": lambda: SongsPage(app),
+            "temp": lambda: TempPage(app),
             "playlist": lambda: SongsPage(app, value),
             "card": lambda: CardPage(app, value, "card"),
             "mine": lambda: CardPage(app, value, "mine"),
@@ -542,6 +544,7 @@ class MainWindow(QMainWindow):
             ("Home", "home", Route("home")),
             ("Search", "search", Route("search")),
             ("Library", "library", Route("library")),
+            ("Temp songs", "music", Route("temp")),
             ("Podcasts", "podcast", Route("podcasts")),
             ("From your account", "", None),
             ("YouTube Music", "music", Route("account", Source.YOUTUBE_MUSIC)),

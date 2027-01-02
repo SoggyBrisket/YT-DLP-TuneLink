@@ -158,6 +158,8 @@ QLabel[role="lyric"] {{ font-size: 17px; font-weight: 600; color: {t.muted}; }}
 QLabel[role="lyricNow"] {{ font-size: 20px; font-weight: 700; }}
 QLabel[role="lyricUnder"] {{ font-size: 14px; color: {t.muted}; }}
 QLabel[role="lyricUnderNow"] {{ font-size: 15px; font-weight: 600; color: {t.accent}; }}
+QLabel[role="signed"] {{ color: {t.accent}; font-size: 12px; font-weight: 600;
+  padding: 1px 0 1px 20px; }}
 QLabel[role="small"] {{ color: {t.muted}; font-size: 12px; }}
 
 QPushButton {{ background: {t.surface}; color: {t.text}; border: 1px solid {t.line};
