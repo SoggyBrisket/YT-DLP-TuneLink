@@ -37,6 +37,21 @@ Each record also carries:
 Adding or moving an item also touches its playlist and its track. Removing a track deletes its items.
 Deleting a playlist leaves its items, so it can come back whole.
 
+### Sync deletes no song
+
+When a merge would make a track dead that was alive here, the device keeps it, and the entries that the same
+merge removed with it. The records merge as always, so they stay dead everywhere and the device that deleted
+the song never gets it back; only what this device shows differs. That is noted in `kept (kind, id, hidden)`,
+which is never synced. A kept record counts as alive in everything this device shows, with these differences:
+
+- **Touch** writes nothing, so using the song here doesn't bring it back where it was deleted.
+- **Delete** writes nothing and sets `hidden`.
+- A record that becomes alive again, because someone added the song again, leaves `kept`.
+
+A playlist entry is shown only where its song is. A device that never had the song doesn't get it. Deleting
+a playlist, and removing a song from one, sync as before. A version before this one still removes a song that
+was deleted elsewhere.
+
 ## Merging
 
 For each record: keep the fields with the larger `stamp`, and take the maximum per actor of `writes`,
@@ -170,7 +185,8 @@ songs played stays on the device. Both platforms must pass `protocol/score-vecto
 | A new, wiped or reinstalled device | Receives everything, deletes nothing |
 | A library restored from an old backup | Starts as a new actor; may bring back a deleted song |
 | A backup file is brought back | What is missing returns, also songs deleted since. Nothing is removed or replaced |
-| A sync would remove 20 songs, 3 playlists or 50 playlist entries | Stops, changes nothing, and asks |
+| One removes a song from the library, the other had it | The other keeps it. The first doesn't get it back |
+| A sync would remove 3 playlists or 50 playlist entries | Stops, changes nothing, and asks |
 | Both like or dislike the same song | Every vote counts once, within -100 to 100 |
 | Any removal through sync | Audio files stay on the device |
 | A song is saved on the phone | The PC copies its audio by itself, unless that is switched off |

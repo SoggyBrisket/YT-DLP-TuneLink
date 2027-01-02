@@ -185,16 +185,16 @@ class DevicesTest {
     }
 
     @Test fun `asks before a sync removes a lot`() {
-        (1..25).forEach { store.addTrack(song(it)) }
+        val lists = (1..4).map { store.createPlaylist("P$it") }
         pair()
         pc.call("sync")
-        (1..25).forEach { pc.call("edit", "store" to 0, "action" to "remove_track", "args" to listOf(song(it).id)) }
+        lists.forEach { pc.call("edit", "store" to 0, "action" to "delete_playlist", "args" to listOf(it)) }
         pc.call("notify")
-        waitFor("the question") { device().question?.tracks?.size == 25 }
-        assertEquals(25, store.tracks().size)
+        waitFor("the question") { device().question?.playlists?.size == 4 }
+        assertEquals(4, store.playlists().size)
         devices.answer(device().peer, remove = false)
         waitFor("a finished sync") { !device().isSyncing && device().question == null }
-        assertEquals(25, store.tracks().size)
+        assertEquals(4, store.playlists().size)
     }
 
     @Test fun `rests while out of sight, and when the PC unpairs`() {

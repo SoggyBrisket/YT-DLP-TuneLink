@@ -77,8 +77,8 @@ def test_synced_devices_get_it_too(full):
     saved = full.backup()
     phone.remove_track(song(1).id)
     sync(full, phone)
-    assert full.track(song(1).id) is None
-    full.restore(saved)
+    assert full.track(song(1).id) and phone.track(song(1).id) is None
+    phone.restore(saved)
     sync(full, phone)
     assert phone.track(song(1).id) and same(full, phone)
 

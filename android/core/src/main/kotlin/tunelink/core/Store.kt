@@ -144,7 +144,8 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
 
     private fun loadPlaylists(alive: Boolean) = query(
         "SELECT p.id, p.fields, (SELECT COUNT(*) FROM records i WHERE i.kind='item' AND i.alive=1" +
-            " AND i.playlist_id=p.id) FROM records p WHERE p.kind='playlist' AND p.alive=${alive.sql}",
+            " AND i.playlist_id=p.id AND EXISTS(SELECT 1 FROM records t WHERE t.kind='track' AND t.id=i.track_id" +
+            " AND t.alive=1)) FROM records p WHERE p.kind='playlist' AND p.alive=${alive.sql}",
     ) {
         val fields = fields(it.string(1))
         val name = (fields["name"] as? String).orEmpty().ifEmpty { "Untitled" }
@@ -154,7 +155,7 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     /** The playlist's songs, in order. */
     fun items(playlistId: String): List<PlaylistItem> = query(
         "SELECT i.id, i.fields, t.id, t.fields FROM records i JOIN records t ON t.kind='track'" +
-            " AND t.id=i.track_id WHERE i.kind='item' AND i.alive=1 AND i.playlist_id=?",
+            " AND t.id=i.track_id WHERE i.kind='item' AND i.alive=1 AND t.alive=1 AND i.playlist_id=?",
         playlistId,
     ) {
         val rank = fields(it.string(1))["rank"] as String
@@ -314,11 +315,15 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
         return transaction {
             val before = visible()
             var newest = get("hlc") as Long
+            val deleted = ArrayList<Record>()
             for (incoming in records) {
-                val merged = incoming.mergedInto(load(incoming.kind, incoming.id))
+                val mine = load(incoming.kind, incoming.id)
+                val merged = incoming.mergedInto(mine)
                 newest = maxOf(newest, merged.hlc)
                 save(merged)
+                if (mine?.isAlive == true && !merged.isAlive) deleted += merged
             }
+            keepSongs(deleted)
             set("hlc", newest)
             val known = known().merge(peer)
             set("vv", known.vv)
@@ -331,6 +336,15 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
             )
             if (removals.isLarge && !allowLargeRemoval) throw LargeRemoval(removals)
             removals
+        }
+    }
+
+    /** Sync deletes no song. One deleted elsewhere stays here, in the playlists it was in. */
+    private fun keepSongs(deleted: List<Record>) {
+        val songs = deleted.filter { it.kind == Record.TRACK }.mapTo(HashSet()) { it.id }
+        for (id in songs) hide(Record.TRACK, id, false)
+        for (r in deleted) {
+            if (r.kind == Record.ITEM && r.fields["track_id"] in songs) hide(r.kind, r.id, false)
         }
     }
 
@@ -590,6 +604,8 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     /** Counts as a use of the record, so a deletion made elsewhere can't remove it unseen. */
     private fun touch(kind: String, id: String) {
         val old = load(kind, id) ?: throw NoSuchElementException(id)
+        // Kept after a deletion elsewhere: a use here must not bring it back over there.
+        if (!old.isAlive && isKept(kind, id)) return hide(kind, id, false)
         val change = nextChange()
         save(old.copy(writes = old.writes + change, changes = old.changes + change))
     }
@@ -602,10 +618,22 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
 
     private fun delete(kind: String, id: String) {
         val old = load(kind, id) ?: throw NoSuchElementException(id)
+        // Already deleted elsewhere and only kept here, so there is nobody to tell.
+        if (!old.isAlive && isKept(kind, id)) return hide(kind, id, true)
         val change = nextChange()
         save(old.copy(changes = old.changes + change, seen = old.seen.max(versionVector())))
     }
 
+    private fun isKept(kind: String, id: String) =
+        db.query("SELECT 1 FROM kept WHERE kind=? AND id=?", kind, id) {}.isNotEmpty()
+
+    /** Shows a kept record here, or takes it out of view here. Nothing of this is synced. */
+    private fun hide(kind: String, id: String, hidden: Boolean) {
+        db.execute("INSERT OR REPLACE INTO kept VALUES (?,?,?)", kind, id, hidden.sql)
+        db.execute("UPDATE records SET alive=? WHERE kind=? AND id=?", (!hidden).sql, kind, id)
+    }
+
+    /** "alive" in the table means shown here: alive everywhere, or kept. */
     private fun isAlive(kind: String, id: String) =
         db.query("SELECT 1 FROM records WHERE kind=? AND id=? AND alive=1", kind, id) {}.isNotEmpty()
 
@@ -616,10 +644,17 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
     private fun load(kind: String, id: String): Record? =
         db.query("SELECT $COLUMNS FROM records WHERE kind=? AND id=?", kind, id, read = ::record).firstOrNull()
 
-    private fun save(r: Record) = db.execute(
+    private fun save(r: Record) {
+        if (r.isAlive) db.execute("DELETE FROM kept WHERE kind=? AND id=?", r.kind, r.id)
+        val isShown = r.isAlive ||
+            db.query("SELECT 1 FROM kept WHERE kind=? AND id=? AND hidden=0", r.kind, r.id) {}.isNotEmpty()
+        insert(r, isShown)
+    }
+
+    private fun insert(r: Record, isShown: Boolean) = db.execute(
         "INSERT OR REPLACE INTO records ($COLUMNS,alive,playlist_id,track_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         r.kind, r.id, Json.write(r.fields), r.hlc, r.hlcActor,
-        Json.write(r.writes), Json.write(r.seen), Json.write(r.changes), r.isAlive.sql,
+        Json.write(r.writes), Json.write(r.seen), Json.write(r.changes), isShown.sql,
         if (r.kind == Record.ITEM) r.fields["playlist_id"] as String else "",
         if (r.kind == Record.ITEM || r.kind == Record.VOTE) r.fields["track_id"] as String else "",
     )
@@ -655,6 +690,9 @@ class Store(private val db: Database, private val clock: () -> Long = System::cu
 
         /** Since later versions. Tables that an older app doesn't know don't disturb it. */
         val ADDITIONS = listOf(
+            // Deleted elsewhere, and kept on this device. hidden: then deleted here too.
+            "CREATE TABLE IF NOT EXISTS kept (kind TEXT NOT NULL, id TEXT NOT NULL, hidden INTEGER NOT NULL," +
+                " PRIMARY KEY (kind, id))",
             // A library from before starts with no runs.
             "CREATE TABLE IF NOT EXISTS runs (first_seq INTEGER PRIMARY KEY, mark TEXT NOT NULL)",
             // Beside the songs, on this device only. rev grows with every change.

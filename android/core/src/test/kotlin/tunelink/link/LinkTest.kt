@@ -255,14 +255,14 @@ class LinkTest {
 
     @Test
     fun `a large removal asks first`() {
-        for (n in 0 until 30) edit("add_track", onPc(n))
+        for (n in 0 until 4) edit("create_playlist", "P$n")
         val session = pair()
         session.syncLibrary()
-        for (n in 0 until 30) edit("remove_track", song(n).id)
+        for (p in store.playlists()) edit("delete_playlist", p.id)
         assertThrows(LargeRemoval::class.java) { session.syncLibrary() }
-        assertEquals(30, store.tracks().size)
-        assertEquals(30, session.syncLibrary(allowLargeRemoval = true).tracks.size)
-        assertEquals(0, store.tracks().size)
+        assertEquals(4, store.playlists().size)
+        assertEquals(4, session.syncLibrary(allowLargeRemoval = true).playlists.size)
+        assertEquals(0, store.playlists().size)
     }
 
     @Test
