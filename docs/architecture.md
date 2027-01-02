@@ -51,6 +51,7 @@ youtubedl-android is GPL-3.0, so TuneLink is too. Google Play does not accept Yo
             plugins.py, plugin_desk.py  the Plugins page, and what is on
             cover.py  the large cover, or a plugin's video in its place
     plugins/ package.py  reads and unpacks one     featured.py  the signed list on GitHub
+            signing.py  whether one is really TuneLink's
             host.py  runs one as a program of its own
 
 `link/stream.py` defines `ByteStream`: read exactly n bytes, write, set a timeout, close.
@@ -63,6 +64,12 @@ Only on the PC. TuneLink comes with none, and none is on until the person switch
 - **Featured plugins** are on the repository's `plugins` branch, with their source, their tests and `featured.json`.
   That list has each version's SHA-256 and is signed with a key of its own, which isn't on GitHub. TuneLink refuses
   a list with a wrong signature or a lower number than the last one. The list can also switch off a bad version.
+- **Signed by TuneLink.** Each plugin also has a signature of its own, `tunelink.sig`, made with the same key. It is for
+  the names and the SHA-256 of all its files, so it holds for a copy from anywhere, and one changed, added or missing
+  file breaks it. `signing.py` checks what is installed when TuneLink starts and whenever the list arrives. Only then
+  the badge shows, with the public key under the mouse. A plugin without it works as before. The list repeats each
+  signature, for those that were installed before there were any. Python's caches are deleted from a signed plugin's
+  folder, and plugins run with `-B` so that they don't come back.
 - **Checking runs nothing.** `package.py` reads the zip in memory as plain bytes: no import, no pickle, no other
   program. One file with an unsafe name or type refuses the whole plugin. What counts as code is judged by the files
   in it, not by what the plugin says. Only a lone `recipe.json` is "just rules", and this version refuses those.

@@ -23,7 +23,8 @@ and an Android phone over Bluetooth, or over your home network.
 - Podcasts in the PC app: add YouTube channels, and new episodes are downloaded as video, up to 1080p. They stay until
   they are watched, and 14 days after that (7 to 30 can be chosen). TuneLink keeps looking while its window is
   closed. Tested with made-up channels, **not yet against the real YouTube**.
-- Plugins in the PC app, added on the Plugins page. The first plays your music through your microphone, together with
+- Plugins in the PC app, added on the Plugins page. Those that are really from here say "Signed by TuneLink", and show
+  the public key `+3aUBfjpc1hNdx8sKet0vvbsPzEY036d1Vb99uuS3NU=` under the mouse. The first plays your music through your microphone, together with
   your voice, for the voice chat of games. It needs [VB-CABLE](https://vb-audio.com/Cable/), a free driver by VB-Audio.
   Tested with simulated devices, **not yet with the real driver or in a game**.
   Another takes background noise out of your microphone. A third says which song is playing around you or on the PC,

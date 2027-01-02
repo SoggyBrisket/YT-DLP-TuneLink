@@ -186,8 +186,9 @@ class Host(QObject):
         self._process.readyReadStandardError.connect(self._read_errors)
         self._process.finished.connect(lambda *_: self._over())
         self._process.errorOccurred.connect(self._failed)
-        # -I also keeps Python from loading anything that lies beside main.py.
-        self._process.start(python(), ["-I", "-u", str(folder / PROGRAM)])
+        # -I also keeps Python from loading anything that lies beside main.py. -B keeps it from
+        # leaving its caches there, because the signature is for everything in the folder.
+        self._process.start(python(), ["-I", "-B", "-u", str(folder / PROGRAM)])
         self.send("hello", v=API, settings=settings, components=str(components or ""))
         self._second = QTimer(self, interval=1000)
         self._second.timeout.connect(self._new_second)

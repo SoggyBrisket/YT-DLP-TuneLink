@@ -23,12 +23,15 @@ from PySide6.QtWidgets import (
 
 from tunelink.plugins.featured import Offer
 from tunelink.plugins.package import PERMISSIONS, Manifest, Need, Package
+from tunelink.plugins.signing import PUBLIC_KEY, is_signed
 
-from .cards import Picture, Switch, breakable, label
+from .cards import Picture, Switch, breakable, label, role
 from .controller import Controller
+from .icons import draw
 from .pages import Button, Choice, ScrollPage, ShortButton, empty
 from .playerbar import Elided, LineSlider
 from .plugin_desk import PluginDesk
+from .theme import look, plain
 
 LEFT, WIDE = Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag(0)
 RUNS_CODE = (
@@ -52,6 +55,21 @@ SHORT = {"music-mic": "Mic music", "noise-filter": "Noise filter", "song-finder"
 
 def glyph_of(id: str) -> str:
     return GLYPHS.get(id, "plugin")
+
+
+class SignedBadge(QLabel):
+    """On plugins that are really TuneLink's own. Under the mouse it shows the public key."""
+
+    def __init__(self) -> None:
+        super().__init__("Signed by TuneLink")
+        role(self, "signed")
+        text = f"Checked with TuneLink's public key:\n{PUBLIC_KEY}"
+        self.setToolTip(plain(text))
+        self.setAccessibleDescription(text)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        draw(QPainter(self), "signed", look.theme.accent, 0, (self.height() - 16) / 2, 16)
 
 
 class BadgeBar(QFrame):
@@ -318,7 +336,9 @@ class PluginPage(ScrollPage):
         self.update_it = Button("", self._update, "primary")
         words = QVBoxLayout()
         words.setSpacing(6)
+        self.signed = SignedBadge()
         words.addWidget(self.name)
+        words.addWidget(self.signed, 0, LEFT)
         words.addWidget(self.about)
         row = QHBoxLayout()
         row.setSpacing(16)
@@ -365,6 +385,7 @@ class PluginPage(ScrollPage):
             return  # it was removed, and the window drops this page
         on, blocked, newer = desk.is_on(id), desk.is_blocked(id), desk.update_for(id)
         self.name.setText(breakable(have.name))
+        self.signed.setVisible(desk.is_signed(id))
         self.about.setText(breakable(have.about))
         self.on.setText("On" if on else "Off")
         self.on.setAccessibleName(have.name)
@@ -415,7 +436,7 @@ class PluginPage(ScrollPage):
 
 
 def _origin(desk: PluginDesk, id: str) -> str:
-    return "Featured by TuneLink. " if any(o.id == id for o in desk.offers()) else ""
+    return "Featured by TuneLink. " if desk.is_featured(id) else ""
 
 
 class PluginRow(QFrame):
@@ -434,8 +455,11 @@ class PluginRow(QFrame):
         self.remove = Button("Remove", self._remove, "link")
         words = QVBoxLayout()
         words.setSpacing(4)
-        for w in (self.name, self.about, self.kind):
-            words.addWidget(w)
+        self.signed = SignedBadge()
+        words.addWidget(self.name)
+        words.addWidget(self.signed, 0, LEFT)
+        words.addWidget(self.about)
+        words.addWidget(self.kind)
         shown = QHBoxLayout()
         shown.setSpacing(16)
         shown.addWidget(picture, 0, Qt.AlignmentFlag.AlignTop)
@@ -465,8 +489,13 @@ class PluginRow(QFrame):
         shown = have or self._offer
         self.name.setText(breakable(shown.name))
         self.about.setText(breakable(shown.about))
-        self.kind.setText(f"Runs code · {_origin(desk, id).rstrip('. ') or 'Not from TuneLink'}"
-                          f" · Version {shown.version}")  # fmt: skip
+        self.signed.setVisible(desk.is_signed(id))
+        origin = _origin(desk, id).rstrip(". ") or (
+            "" if desk.is_signed(id) else "Not from TuneLink"
+        )
+        self.kind.setText(
+            " · ".join(filter(None, ("Runs code", origin, f"Version {shown.version}")))
+        )
         self.open.setVisible(have is not None)
         self.remove.setVisible(have is not None)
         self.remove.setEnabled(not desk.busy)
@@ -543,7 +572,8 @@ class PluginsPage(ScrollPage):
 
 def confirm_install(parent: QWidget, found: Package) -> bool:
     m = found.manifest
-    text = [RUNS_CODE, *(PERMISSIONS[p] for p in m.permissions)]
+    signed = [f"Signed by TuneLink. Public key: {PUBLIC_KEY}"] if is_signed(found.files) else []
+    text = [*signed, RUNS_CODE, *(PERMISSIONS[p] for p in m.permissions)]
     if m.need:
         text.append(m.need.text)
     box = QMessageBox(parent)
