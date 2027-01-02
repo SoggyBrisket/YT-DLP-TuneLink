@@ -52,6 +52,7 @@ class Video:
     id: str
     title: str
     artist: str
+    seconds: int = 0
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,8 @@ def choose(
             continue
         later = any(not has(w, whole) for w in LATER.findall(text))
         rank = (later, not marked, not (theirs or verified), not theirs, n)
-        good.append((rank, Video(str(r["id"]), called, channel)))
+        video = Video(str(r["id"]), called, channel, int(length or 0))
+        good.append((rank, video))
     return [v for _, v in sorted(good, key=lambda g: g[0])][:MOST]
 
 

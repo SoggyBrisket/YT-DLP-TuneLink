@@ -1,6 +1,7 @@
 """With a made-up video on this computer. YouTube itself isn't asked."""
 
 import http.server
+import json
 import math
 import os
 import random
@@ -412,7 +413,8 @@ def show(web, folder, monkeypatch, tmp_path):
     monkeypatch.setattr(main, "REST", 0.05)
     monkeypatch.setattr(main, "KNOWN_REST", 0.01)
     youtube = FakeYouTube(web)
-    s = main.Show(lambda _: youtube, tmp_path / "saved")
+    s = main.Show(lambda _: youtube, tmp_path / "saved", tmp_path / "downloads")
+    s.told = told
     s.fake = youtube
     s.covers = lambda: [m for m in told if m["t"] == "cover" and "url" in m]
     s.saved = lambda: [m["settings"] for m in told if m["t"] == "save"][-1]
@@ -685,3 +687,51 @@ def test_the_one_watched_longest_ago_makes_room(show):
     assert sorted(p.name for p in library.folder.iterdir()) == ["b" * 11 + "-720", "not ours"]
     library.clear()
     assert [p.name for p in library.folder.iterdir()] == ["not ours"]
+
+
+def answer(show, yes, song="1"):
+    show.take({"t": "press", "id": "cover:yes" if yes else "cover:no", "song": song})
+
+
+def test_the_right_video_is_remembered_and_can_be_exported(show, tmp_path):
+    show.fake.sounds = ["other", "intro"]
+    show.play()
+    until(show.covers)
+    assert show.covers()[0]["ask"] == main.QUESTION
+    answer(show, True, "another song")  # a press that comes late
+    assert len(show.answers) == 0
+    answer(show, False)
+    until(lambda: len(show.covers()) == 2)
+    assert show.known["1"].videos[show.known["1"].at].id == "intro"
+    answer(show, True)
+    assert len(show.answers) == 1
+
+    # After a restart, with nothing else remembered: no search, and no question.
+    again = main.Show(lambda _: show.fake, show.library.folder, tmp_path / "downloads")
+    assert again.answers.right("1").id == "intro" and again.answers.wrong("1") == {"other"}
+    show.known.clear()
+    show.play("2")
+    show.fake.asked.clear()
+    show.play("1")
+    until(lambda: any(c["song"] == "1" for c in show.covers()[2:]))
+    assert show.fake.asked == ["intro"] and "ask" not in show.covers()[-1]
+
+    show.take({"t": "press", "id": "export"})
+    [path] = (tmp_path / "downloads").iterdir()
+    text = path.read_text("utf-8")
+    [one] = json.loads(text)["answers"]
+    assert one["song"] == "Song 1" and one["artists"] == ["Rosa"] and one["seconds"] == 80
+    assert one["right"]["id"] == "intro" and [v["id"] for v in one["wrong"]] == ["other"]
+    assert [v["id"] for v in one["offered"]] == ["other", "intro"]
+    assert str(tmp_path) not in text
+
+
+def test_a_video_said_no_to_does_not_come_back(show):
+    show.play()
+    until(show.covers)
+    answer(show, False)
+    until(lambda: "said no to every video" in show.state)
+    show.play("2")
+    show.play("1")
+    until(lambda: "said no to every video" in show.state)
+    assert [c["song"] for c in show.covers()] == ["1"]

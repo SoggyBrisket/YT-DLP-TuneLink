@@ -24,6 +24,7 @@ from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parent))  # TuneLink starts Python without it
 
+from answers import Answers
 from find import BUSY as BUSY_TEXT
 from find import Busy, File, Place, Trouble, Video, YouTube
 from keep import Library, Recording, Saved, SavedParts, usual_folder
@@ -44,6 +45,7 @@ IDLE = "Open a song's large cover in TuneLink, and its video starts there."
 
 
 ROOMS = {"2": "2 GB", "5": "5 GB", "10": "10 GB", "20": "20 GB"}  # for saved videos
+QUESTION = "Is this the right video?"
 NOT_LINED_UP = " It couldn't be lined up with the song, so it may be off."
 VERSION = json.loads(Path(__file__).with_name("plugin.json").read_text("utf-8"))["version"]
 CLIP = shutil.which("clip") if sys.platform == "win32" else None
@@ -67,6 +69,8 @@ class Found:
     place: Place | None = None
     shifts: list[list[int]] = field(default_factory=list)
     matched: bool = False  # the shifts come from comparing the sound
+    looking: bool = False  # the person asked for another one than the right one
+    soon: bool = False  # the person waits for it
     when: float = 0.0  # its addresses were given out
     asked: float = 0.0  # the search
 
@@ -112,7 +116,10 @@ def open_first(files: list[File], stopped: threading.Event) -> Pieces | Parts:
 
 class Show:
     def __init__(
-        self, youtube: Callable[[str], YouTube] = YouTube, folder: Path | None = None
+        self,
+        youtube: Callable[[str], YouTube] = YouTube,
+        folder: Path | None = None,
+        downloads: Path | None = None,
     ) -> None:
         self._make_youtube = youtube
         self.youtube: YouTube | None = None
@@ -128,6 +135,9 @@ class Show:
         self.library = Library(folder or usual_folder())
         self.library.changed = self._saved_changed
         self._recording: Recording | None = None
+        self.answers = Answers((folder or usual_folder()) / "answers.json")
+        self._downloads = downloads or Path.home() / "Downloads"
+        self._shown: tuple[dict, Video, list[Video]] | None = None  # the song, and what it got
 
     # --- what TuneLink says -------------------------------------------------------------
 
@@ -158,6 +168,17 @@ class Show:
                     self.begin()
                 else:
                     self.say(IDLE)
+            elif t == "press" and id in ("cover:yes", "cover:no"):
+                self.answer(id == "cover:yes", m.get("song"))
+            elif t == "press" and id in ("right", "wrong"):
+                self.answer(id == "right", self.song["id"])
+            elif t == "press" and id == "export":
+                path = self.answers.export(self._downloads, VERSION)
+                text = f"Saved in Downloads as “{path.name}”." if path else "It couldn't be saved."
+                tell("say", text=text)
+            elif t == "press" and id == "copy_answers" and CLIP:
+                done = copy(self.answers.text(VERSION))
+                tell("say", text="Copied." if done else "Windows didn't take the text.")
             elif t == "press" and id == "other":
                 self.another()
             elif t == "set" and id == "height" and m["value"] in HEIGHTS:
@@ -196,13 +217,16 @@ class Show:
             self._quiet_until = min(until, time.time() + BUSY)
         for id, one in seen.items() if isinstance(seen, dict) else ():
             try:
-                self.known[id] = Found([Video(*map(str, v)) for v in one[1]], asked=float(one[0]))
+                self.known[id] = Found(
+                    [Video(*map(str, v[:3]), *map(int, v[3:4])) for v in one[1]],
+                    asked=float(one[0]),
+                )
             except (TypeError, ValueError, IndexError):
                 continue
 
     def save(self) -> None:
         seen = {
-            id: [int(f.asked), [[v.id, v.title[:100], v.artist[:50]] for v in f.videos]]
+            id: [int(f.asked), [[v.id, v.title[:100], v.artist[:50], v.seconds] for v in f.videos]]
             for id, f in self.known.items()
         }
         while len(repr(seen)) > ROOM:
@@ -222,7 +246,53 @@ class Show:
         found = self.known.get(self.song["id"])
         if found and len(found.videos) > 1:
             found.at, found.place, found.chosen = (found.at + 1) % len(found.videos), None, True
+            found.looking = found.soon = True
             self.begin()
+
+    def answer(self, yes: bool, song: str | None) -> None:
+        """What the person says of the video that is shown."""
+        if not self._shown or self._shown[0]["id"] != song:
+            return
+        (playing, video, offered), self._shown = self._shown, None
+        self.answers.note(playing, video, offered, yes)
+        found = self.known.get(song)
+        if yes or not found:
+            if found:
+                found.looking, found.chosen = False, True
+            self.show_panel()
+            return
+        if self._recording:
+            self._recording.end(may_ask=False)  # a wrong one isn't worth the room
+            self._recording = None
+        found.videos = [v for v in found.videos if v.id != video.id]
+        found.at, found.place, found.shifts = 0, None, []
+        found.chosen = found.looking = False
+        found.soon = True
+        self.save()
+        self.begin()
+
+    def _apply(self, found: Found, song: str) -> None:
+        """Takes what the person has said about this song's videos."""
+        shown = found.videos[found.at].id if found.videos else None
+        wrong, right = self.answers.wrong(song), self.answers.right(song)
+        found.videos = [v for v in found.videos if v.id not in wrong]
+        ids = [v.id for v in found.videos]
+        if right and not found.looking:  # "Another video" was pressed otherwise
+            if right.id not in ids:
+                found.videos.insert(0, right)
+                ids.insert(0, right.id)
+            found.at, found.chosen = ids.index(right.id), True
+        else:
+            found.at = ids.index(shown) if shown in ids else 0
+        if not found.videos or found.videos[found.at].id != shown:
+            found.place, found.shifts = None, []
+
+    def _tell_cover(self, song: dict, found: Found, url: str, shifts: list[list[int]]) -> None:
+        video = found.videos[found.at]
+        said = self.answers.right(song["id"])
+        ask = {} if said and said.id == video.id else {"ask": QUESTION}
+        self._shown = (song, video, list(found.videos)) if ask else None
+        tell("cover", song=song["id"], url=url, shifts=shifts, **ask)
 
     def _saved_changed(self) -> None:
         with self._lock:
@@ -238,6 +308,9 @@ class Show:
               if self.failed and CLIP else []),
             *([{"kind": "button", "id": "again", "text": "Ask YouTube again now"}]
               if self._quiet_until > time.time() else []),
+            *([{"kind": "button", "id": "right", "text": "This is the right video"},
+               {"kind": "button", "id": "wrong", "text": "This is the wrong video"}]
+              if self._shown and self._shown[0]["id"] == self.song["id"] else []),
             {"kind": "button", "id": "other", "text": "Another video for this song",
              "enabled": bool(found and len(found.videos) > 1)},
             {"kind": "choice", "id": "height", "text": "Picture", "value": self.settings["height"],
@@ -250,6 +323,11 @@ class Show:
             *([{"kind": "button", "id": "forget",
                 "text": f"Delete the saved videos ({count}, {size / (1 << 30):.1f} GB)"}]
               if count else []),
+            *([{"kind": "button", "id": "export",
+                "text": f"Save my answers to Downloads ({len(self.answers)})"}]
+              if len(self.answers) else []),
+            *([{"kind": "button", "id": "copy_answers", "text": "Copy my answers"}]
+              if len(self.answers) and CLIP else []),
         ])  # fmt: skip
 
     def say(self, text: str, failed: bool = False, detail: str = "") -> None:
@@ -260,6 +338,7 @@ class Show:
     # --- the video of the song ----------------------------------------------------------
 
     def end(self) -> None:
+        self._shown = None
         if self._job:
             self._job.set()
             self._job = None
@@ -317,8 +396,14 @@ class Show:
         found = self.known.get(song["id"])
         if found and not found.videos and time.time() - found.asked > MISSED:
             found = None
+        right = self.answers.right(song["id"])
+        with self._lock:
+            if found is None and right:  # no search is needed
+                found = self.known[song["id"]] = Found([right])
+            if found:
+                self._apply(found, song["id"])
         saved = self._saved(found)
-        known = found and (found.place or saved or not found.videos)
+        known = found and (found.place or saved or found.soon or not found.videos)
         if job.wait(KNOWN_REST if known else REST):
             return ""
         fresh = found and found.place and time.time() - found.when < FRESH
@@ -330,9 +415,12 @@ class Show:
             videos = self.youtube.videos(song["title"], song["artists"], song["ms"])
             with self._lock:
                 found = self.known[song["id"]] = Found(videos, asked=time.time())
+                self._apply(found, song["id"])
                 while len(self.known) > KEPT:
                     del self.known[next(iter(self.known))]
                 self.save()
+        if not found.videos and self.answers.wrong(song["id"]):
+            return "You said no to every video that was found, so the cover stays."
         if not found.videos:
             return "No music video of this song was found on YouTube, so its cover stays."
         if saved:
@@ -351,7 +439,7 @@ class Show:
             if self.settings["keep"] and recorded:
                 self._record(song, found, recorded)
             url = self.server.show(picture, job)
-            tell("cover", song=song["id"], url=url, shifts=found.shifts)
+            self._tell_cover(song, found, url, found.shifts)
         return self._showing(found)
 
     def _showing(self, found: Found) -> str:
@@ -380,7 +468,7 @@ class Show:
             if job.is_set():
                 return ""
             url = self.server.show(picture, job)
-            tell("cover", song=song["id"], url=url, shifts=shifts or [[0, 0]])
+            self._tell_cover(song, found, url, shifts or [[0, 0]])
         return self._showing(found)
 
     def _record(self, song: dict, found: Found, picture: Pieces | Parts) -> None:
