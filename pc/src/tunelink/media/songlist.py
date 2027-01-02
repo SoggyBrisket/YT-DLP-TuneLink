@@ -132,6 +132,13 @@ class SongIndex:
         return None
 
 
+def named(title: str, artist: str, tracks: Iterable[Track]) -> Track | None:
+    """The first of these with this title by this artist, whatever its length."""
+    ours = _names(Track(id="", title=title, artists=(artist,)))
+    wanted = _plain_title(title)
+    return next((t for t in tracks if _plain_title(t.title) == wanted and ours & _names(t)), None)
+
+
 _BETWEEN_NAMES = re.compile(r"\s*(?:[,;&/]|\bfeat\b\.?|\bft\b\.?)\s*", re.IGNORECASE)
 
 

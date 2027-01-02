@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, Signal
 
+from tunelink.media import songlist
+from tunelink.media.service import Source
 from tunelink.plugins import featured, package
 from tunelink.plugins.featured import Featured, Offer
 from tunelink.plugins.host import CoverVideo, Host
@@ -19,7 +21,7 @@ from tunelink.plugins.package import BadPlugin, Manifest, Package
 from tunelink.releases import numbers
 
 if TYPE_CHECKING:
-    from tunelink.core.model import Peer
+    from tunelink.core.model import Peer, Track
 
     from .controller import Controller
 
@@ -55,6 +57,7 @@ class PluginDesk(QObject):
         self._cover: tuple[str, CoverVideo] | None = None  # the plugin that shows it
         self._large = False
         self._sampled = ""  # the last song that a plugin got for showing what it does
+        self._keeping: set[str] = set()  # those whose song is being looked for
         self.featured: Featured | None = None
         self.busy = ""  # the id of the plugin that is downloaded, or "list"
         self.note = ""
@@ -195,6 +198,41 @@ class PluginDesk(QObject):
         self.here = package.installed(self._root)
         self.changed.emit()
 
+    # --- saving a song ---------------------------------------------------------------
+
+    def _keep(self, id: str, title: str, artist: str) -> None:
+        """Looks the song up on YouTube Music, and saves it only if it is clearly that one."""
+        app = self._app
+
+        def answer(why: str) -> None:
+            if id in self.hosts:
+                ok = why in ("", "had")
+                self.hosts[id].send("kept", title=title, artist=artist, ok=ok, why=why)
+
+        if id in self._keeping:
+            answer("busy")
+            return
+        if songlist.named(title, artist, app.store.tracks()):
+            answer("had")
+            return
+        self._keeping.add(id)
+
+        def done(found: list[Track]) -> None:
+            self._keeping.discard(id)
+            if not (track := songlist.named(title, artist, found)):
+                answer("not found")
+                return
+            app.add_to_library([track])
+            app.download([track])
+            answer("")
+
+        def failed(_: Exception) -> None:
+            self._keeping.discard(id)
+            answer("failed")
+
+        words = f"{artist} {title}"[:200]
+        app.tasks.run(lambda _: app.service.search(words, Source.YOUTUBE_MUSIC, 10), done, failed)
+
     # --- one asks another -----------------------------------------------------------
 
     def _allowed(self) -> dict[str, dict[str, bool]]:
@@ -302,6 +340,7 @@ class PluginDesk(QObject):
         host.pause_wanted.connect(self.pause_wanted)
         host.next_wanted.connect(self._app.player.next)
         host.sample_wanted.connect(lambda: host.send("sample", **self._sample()))
+        host.keep_wanted.connect(lambda title, artist: self._keep(id, title, artist))
         host.cover_wanted.connect(lambda video: self._set_cover(id, video))
         host.tells.connect(lambda device, data: self._send(id, device, data))
         host.asks.connect(lambda other, data: self._ask(id, other, data))

@@ -532,6 +532,31 @@ def test_a_plugin_with_sound_of_its_own_pauses_the_music(app, page, monkeypatch)
     desk.stop()
 
 
+def test_a_plugin_saves_only_the_song_it_named(app, page, monkeypatch):  # noqa: F811
+    install(app, page)
+    desk = page.desk
+    saver = MANIFEST | {"id": "saver", "permissions": ["save"]}
+    desk.install(package.read_package(packed(manifest=saver)))
+    desk.switch("saver", True)
+    desk.switch("small", True)
+    got, fetched = [], []
+    host = desk.hosts["saver"]
+    monkeypatch.setattr(host, "send", lambda t, **m: got.append((m["ok"], m["why"])))
+    wrong = Track(id="yt:aaaaaaaaaaa", title="Paper Boats", artists=("Someone else",))
+    right = Track(id="yt:bbbbbbbbbbb", title="Paper Boats (feat. Ann)", artists=("Rosa",))
+    found = [[wrong], [wrong, right]]
+    controller = desk._app
+    monkeypatch.setattr(controller.service, "search", lambda *_: found.pop(0), raising=False)
+    monkeypatch.setattr(type(controller), "download", lambda _, tracks: fetched.extend(tracks))
+    ask = {"t": "keep", "title": "paper boats", "artist": "Rosa & Ann"}
+    desk.hosts["small"]._take(ask)  # it has no permission to save
+    for answers in (1, 2, 3):
+        host._take(ask)
+        until(app, lambda n=answers: len(got) == n)
+    assert got == [(False, "not found"), (True, ""), (True, "had")]
+    assert fetched == [right] and [t.id for t in controller.store.tracks()] == [right.id]
+
+
 def test_only_one_that_may_know_the_song_is_told(app, page, monkeypatch):  # noqa: F811
     install(app, page)
     player_type, skipped = type(page.desk._app.player), []

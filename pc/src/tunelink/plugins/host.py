@@ -24,6 +24,8 @@ To the plugin, by `t`:
     heard   device, name, data: from the same plugin on a linked device. Needs `devices` too (6)
     sample  id, title, file and cover (its picture's file, or "") of a song on this PC, as an
             answer to `sample`. All are "" if there is none (6)
+    kept    title, artist (as they were asked for), ok, why: the answer to `keep`. why is "" for a
+            song that was saved now, "had", "not found", "busy" or "failed" (7)
 From the plugin:
     panel   items: what to show on its card, see ITEMS
     update  id, value: a new value for one of them
@@ -45,8 +47,10 @@ From the plugin:
             device. Lost if it can't be reached. Needs the permission `devices` (6)
     sample  asks for any song on this PC, to show on its page what it does. Only with the
             permission `song` (6)
-(2), (3), (4), (5) and (6) came with that version of the messages. Anything else is passed over, so
-that both sides can learn new words.
+    keep    title, artist: save this song to the library. Only a song on YouTube Music with that
+            title and artist counts. Only with the permission `save` (7)
+(2), (3), (4), (5), (6) and (7) came with that version of the messages. Anything
+else is passed over, so that both sides can learn new words.
 """
 
 from __future__ import annotations
@@ -155,6 +159,7 @@ class Host(QObject):
     pause_wanted = Signal()
     next_wanted = Signal()
     sample_wanted = Signal()
+    keep_wanted = Signal(str, str)  # a song's title and artist
     cover_wanted = Signal(object)  # a CoverVideo or None
     tells = Signal(str, object)  # a linked device's id, and data for it
     asks = Signal(str, object)  # another plugin's id, and data for it
@@ -265,6 +270,10 @@ class Host(QObject):
             self.next_wanted.emit()
         elif t == "sample" and "song" in self.manifest.permissions:
             self.sample_wanted.emit()
+        elif t == "keep" and "save" in self.manifest.permissions:
+            title, artist = m.get("title"), m.get("artist")
+            if all(isinstance(x, str) and x.strip() for x in (title, artist)):
+                self.keep_wanted.emit(title[:150], artist[:150])
         elif t == "cover" and "cover" in self.manifest.permissions:
             self.cover_wanted.emit(checked_cover(m))
         elif t == "tell" and "devices" in self.manifest.permissions:
