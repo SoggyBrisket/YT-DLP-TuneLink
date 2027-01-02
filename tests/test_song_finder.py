@@ -125,3 +125,13 @@ def test_after_a_refusal_it_waits(finder, monkeypatch):
     finder.take({"t": "press", "id": "listen"})
     assert FakeRecorder.started == 1
     json.dumps(finder.told)
+
+
+def test_one_that_plays_on_the_pc_is_heard_from_the_pc(finder, monkeypatch):
+    finder.settings["from"] = "some microphone"
+    monkeypatch.setattr(finder, "source", lambda: "some microphone")
+    finder.answers.append(answer())
+    finder.take({"t": "asked", "by": "radio", "name": "Radio", "data": {"from": "pc"}})
+    assert FakeRecorder.started == 1  # the stand-in for the PC's sound
+    finder.until(lambda: finder.recorder is None)
+    assert finder.settings["from"] == "some microphone" and finder.wanted == ""

@@ -1,10 +1,10 @@
 {
-  "tunelink_plugin": 1,
+  "tunelink_plugin": 7,
   "id": "world-radio",
   "name": "World radio",
-  "version": "1.0.0",
-  "about": "A map of the world with live radio stations. Zoom in to see them, press one to listen, and see what time it is there.",
-  "permissions": ["sound"],
+  "version": "1.1.0",
+  "about": "A map of the world with live radio stations. Zoom in to see them, press one to listen, and see what time it is there. With What song is this? installed, one press names the song on air and saves it.",
+  "permissions": ["sound", "save"],
   "need": {
     "text": "The stations come from Radio Browser, a free directory that listeners keep up to date. It sees which part of the map you look at and which stations you play. Like every website, it and the stations see your internet address."
   }

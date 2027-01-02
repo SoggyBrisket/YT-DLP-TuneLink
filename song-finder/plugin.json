@@ -2,7 +2,7 @@
   "tunelink_plugin": 2,
   "id": "song-finder",
   "name": "What song is this?",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "about": "Listens to the music around you or on your PC for a few seconds, tells you what song it is, and finds it in TuneLink.",
   "permissions": [],
   "need": {

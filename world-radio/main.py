@@ -57,6 +57,9 @@ DOT = 26  # pixels. Stations nearer than that are drawn as one, with their numbe
 WAIT_MS = 20_000  # for a station's first sound
 LATELY = 8
 PAUSES = 3  # the version of TuneLink's messages from which it can pause its music
+FINDER = "song-finder"  # the plugin that can name the song on air
+FINDER_WAIT_MS = 45_000  # for its answer. It listens for up to 17 seconds
+ASK = "What's playing?"
 SEA, LAND, EDGE, LAKE = QColor("#0E1722"), QColor("#25303F"), QColor("#4A5A70"), QColor("#142030")
 TEXT, MUTED, ACCENT, ON_ACCENT = (
     QColor("#F3F4F8"),
@@ -549,6 +552,8 @@ class Window(QWidget):
             label("muted", False),
         )
         self.play = QPushButton("Play")
+        self.ask, self.found = QPushButton(ASK), label("muted")
+        self.ask.setToolTip("Names the song on air and saves it to your library")
         self.volume = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=100)
         self.volume.setFixedWidth(120)
         self.volume.setAccessibleName("Radio volume")
@@ -586,6 +591,8 @@ class Window(QWidget):
         bar.setSpacing(20)
         bar.addWidget(self.play)
         bar.addLayout(names, 1)
+        bar.addWidget(self.found, 1)
+        bar.addWidget(self.ask)
         bar.addLayout(times)
         bar.addWidget(self.volume)
         whole = QVBoxLayout(self)
@@ -599,6 +606,7 @@ class Window(QWidget):
         self.list.itemActivated.connect(lambda i: radio.play(i.data(Qt.ItemDataRole.UserRole)))
         self.search.returnPressed.connect(lambda: radio.search(self.search.text()))
         self.play.clicked.connect(radio.toggle)
+        self.ask.clicked.connect(radio.name_song)
         self.map.rested.connect(radio.look)
         self.map.picked_country.connect(radio.open_country)
         self.map.picked.connect(radio.open_spot)
@@ -623,7 +631,7 @@ class Window(QWidget):
 class Radio(QObject):
     heard = Signal(object)
 
-    def __init__(self, directory: Directory | None = None) -> None:
+    def __init__(self, directory: Directory | None = None, finder: Path | None = None) -> None:
         super().__init__()
         self.atlas, self.zones = Atlas(), Zones()
         self.directory = directory or Directory(self)
@@ -638,6 +646,14 @@ class Radio(QObject):
         self._hears = False
         self._quiet = False  # whether that music has been silent since the station began
         self.heard.connect(self.take, Qt.ConnectionType.QueuedConnection)
+        # TuneLink keeps all installed plugins side by side.
+        self._finder = finder or Path(__file__).resolve().parent.parent / FINDER / "plugin.json"
+        self.can_name = False
+        self.asking = False  # the song finder or TuneLink hasn't answered yet
+        self.note = ""  # what came of it
+        self.unsaved: dict | None = None  # a named song that wasn't saved, to search for
+        self._given_up = QTimer(self, singleShot=True, interval=FINDER_WAIT_MS)
+        self._given_up.timeout.connect(lambda: self.report("No answer. Please try again."))
         self.clock = QTimer(self, interval=1000)
         self.clock.timeout.connect(self.tick)
         self.clock.start()
@@ -664,13 +680,86 @@ class Radio(QObject):
             }
             self.speaks = m.get("v", 1)
             self.tuner.set_volume(self.settings["volume"])
+            self.can_name = self._finder.is_file()
             self.show_state()
+        elif m["t"] == "press" and m["id"] == "name":
+            self.name_song()
+        elif m["t"] == "press" and m["id"] == "find" and self.unsaved:
+            tell("search", text=f"{self.unsaved['artist']} {self.unsaved['title']}")
+        elif m["t"] == "answer" and m.get("by") == FINDER and self.asking:
+            self.named(m)
+        elif m["t"] == "kept":
+            self.kept(m)
         elif m["t"] == "press" and m["id"] == "open":
             self.open()
         elif m["t"] == "press" and m["id"] == "toggle":
             self.toggle()
         elif m["t"] == "set" and m["id"] == "volume":
             self.set_volume(m["value"])
+
+    # --- the song on air ----------------------------------------------------------------
+
+    def name_song(self) -> None:
+        """Only ever after a press: Shazam refuses whoever asks it all the time."""
+        if not self.can_name or self.asking or self.tuner.state != "playing":
+            return
+        self.asking, self.note, self.unsaved = True, "Listening…", None
+        self._given_up.start()
+        tell("ask", plugin=FINDER, data={"from": "pc"})
+        self.show_state()
+
+    def named(self, m: dict) -> None:
+        """What the song finder says."""
+        if refused := m.get("refused"):
+            self.report(
+                {
+                    "not allowed": "Allow World radio on the page of “What song is this?”, then "
+                    "press again.",
+                    "off": "Switch on “What song is this?” first.",
+                }.get(refused, "“What song is this?” can't be asked. Is it up to date?")
+            )
+            return
+        data = m.get("data") or {}
+        song, why = data.get("song"), str(data.get("why", ""))
+        if isinstance(song, dict) and song.get("title") and song.get("artist"):
+            self.unsaved = {"title": str(song["title"]), "artist": str(song["artist"])}
+            self.note = f"It is {self.words()}. Saving it…"
+            self._given_up.start()
+            tell("keep", **self.unsaved)
+            self.show_state()
+        else:
+            self.report(
+                {
+                    "not agreed": "Open “What song is this?” and press “I understand” first.",
+                    "busy": "“What song is this?” is already listening.",
+                    "too soon": "Wait half a minute, then press again.",
+                }.get(why, why or "The song wasn't recognised.")
+            )
+
+    def words(self) -> str:
+        return f"“{self.unsaved['title']}” by {self.unsaved['artist']}" if self.unsaved else ""
+
+    def kept(self, m: dict) -> None:
+        """What TuneLink did with it."""
+        if not self.unsaved or (m.get("title"), m.get("artist")) != (
+            self.unsaved["title"][:150],
+            self.unsaved["artist"][:150],
+        ):
+            return
+        song, why = self.words(), m.get("why")
+        if m.get("ok"):
+            self.unsaved = None
+            self.report(
+                f"{song} " + ("is in your library already." if why == "had" else "was saved.")
+            )
+        else:
+            self.report(f"It is {song}, but it couldn't be saved. Search for it from World radio's "
+                      "page in TuneLink.")  # fmt: skip
+
+    def report(self, note: str) -> None:
+        self.asking, self.note = False, note
+        self._given_up.stop()
+        self.show_state()
 
     def save(self) -> None:
         tell(
@@ -785,6 +874,8 @@ class Radio(QObject):
 
     def play(self, s: Station) -> None:
         self._began, self._quiet = time.monotonic(), False
+        if not self.asking:
+            self.note, self.unsaved = "", None  # it was about the last one
         tell("pause")
         self.tuner.play(s)
         self.directory.count_click(s)
@@ -817,6 +908,9 @@ class Radio(QObject):
         if self._unsaved:
             self._unsaved = False
             self.save()
+        if self.settings and self._finder.is_file() is not self.can_name:
+            self.can_name = not self.can_name  # installed or removed just now
+            self.show_state()
         if self.tuner.state in ("waiting", "playing"):
             now = time.monotonic()
             music = now - self._music < 0.7
@@ -871,12 +965,23 @@ class Radio(QObject):
             w.play.setText("Stop" if active else "Play")
             w.play.setEnabled(bool(s or self.settings["lately"]))
             w.map.playing = s.id if s and active else ""
+            w.ask.setVisible(self.can_name)
+            w.ask.setEnabled(not self.asking and self.tuner.state == "playing")
+            w.found.setText(self.note)
+            w.found.setVisible(bool(self.note))
             w.map.update()
             self.show_clock()
         items = [{"kind": "button", "id": "open", "text": "Open the map"}]
         if s:
             lines = f"{s.name}\n{self.status()}"
             items.append({"kind": "text", "id": "now", "text": lines})
+        if self.can_name and self.tuner.state == "playing":
+            items.append({"kind": "button", "id": "name", "text": ASK,
+                          "enabled": not self.asking})  # fmt: skip
+        if self.note:
+            items.append({"kind": "text", "id": "song", "text": self.note})
+        if self.unsaved and not self.asking:
+            items.append({"kind": "button", "id": "find", "text": "Find it in TuneLink"})
         last = s or next(iter(self.settings["lately"]), None)
         if last:
             text = "Stop" if active else f"Play {last.name}"

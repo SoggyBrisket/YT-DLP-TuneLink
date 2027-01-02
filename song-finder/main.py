@@ -242,6 +242,7 @@ class Finder(QObject):
         self.status = ""
         self.guess: dict | None = None  # of the first question
         self.asker = ""  # another plugin that started it
+        self.wanted = ""  # what that one wants it to listen to
         self.pc = can_hear_pc()
         self.heard.connect(self.take, Qt.ConnectionType.QueuedConnection)
         self.answered.connect(self.answer, Qt.ConnectionType.QueuedConnection)
@@ -269,6 +270,8 @@ class Finder(QObject):
                 tell("answer", plugin=m["by"], data={"song": None, "why": why})
                 return
             self.asker = m["by"]
+            data = m.get("data")  # "pc": it plays something on this PC that it wants named
+            self.wanted = PC if isinstance(data, dict) and data.get("from") == PC else ""
             self.start(f"Listening, because {m['name']} asked…")
 
     def press(self, id: str) -> None:
@@ -306,7 +309,7 @@ class Finder(QObject):
         if time.monotonic() - self.last < PAUSE:
             self.end("One moment, then press again.")
             return
-        chosen = self.source()
+        chosen = PC if self.wanted == PC and self.pc else self.source()
         try:
             if chosen == PC:
                 self.recorder = PcSound()
@@ -394,7 +397,7 @@ class Finder(QObject):
         self.status = status
         if self.asker:
             tell("answer", plugin=self.asker, data={"song": found, "why": "" if found else status})
-            self.asker = ""
+            self.asker = self.wanted = ""
         self.show_panel()
 
     # --- what is shown ------------------------------------------------------------------

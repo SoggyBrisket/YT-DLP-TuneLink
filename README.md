@@ -15,7 +15,8 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
   Stations come from [Radio Browser](https://www.radio-browser.info) (public domain), the map from
   [Natural Earth](https://www.naturalearthdata.com) (public domain), and the time zones from
   [Timezone Boundary Builder](https://github.com/evansiroky/timezone-boundary-builder) (ODbL,
-  © OpenStreetMap contributors) and the IANA database. `world-radio/build_map.py` makes the two map files.
+  © OpenStreetMap contributors) and the IANA database. `world-radio/build_map.py` makes the two map files. With `song-finder` installed, a press
+  names the song on air and saves it to the library. It needs TuneLink 0.16.
 - `music-video`: the music video of the song that plays, in place of its large cover. The song keeps its own
   sound; the plugin finds the place in the video by comparing both. It asks YouTube as a guest, loads the video
   piece by piece, and saves nothing. It needs TuneLink 0.13. Its search on

@@ -211,3 +211,60 @@ def test_a_station_that_does_not_answer_says_so(it):
     it.play(directory.station(RAW))
     it.tuner._late.timeout.emit()
     assert "doesn't answer" in it.status() and it.told[-1] == {"t": "badge", "text": ""}
+
+
+def playing(it, tmp_path):
+    finder = tmp_path / "plugin.json"
+    finder.write_text("{}")
+    it._finder = finder
+    it.tick()
+    it.play(directory.station(RAW))
+    it.tuner._sounds(100)
+    it.told.clear()
+
+
+def sent(it, kind):
+    return [m for m in it.told if m["t"] == kind]
+
+
+def test_without_the_song_finder_there_is_no_button(it, tmp_path):
+    it._finder = tmp_path / "gone"
+    it.tick()
+    it.open()
+    it.play(directory.station(RAW))
+    it.tuner._sounds(100)
+    assert it.window.ask.isHidden()
+    it.name_song()
+    assert not sent(it, "ask")
+
+
+def test_one_press_names_the_song_and_saves_it(it, tmp_path):
+    playing(it, tmp_path)
+    it.tick()
+    assert not sent(it, "ask")  # never by itself
+    it.take({"t": "press", "id": "name"})
+    it.take({"t": "press", "id": "name"})
+    assert sent(it, "ask") == [{"t": "ask", "plugin": "song-finder", "data": {"from": "pc"}}]
+    song = {"title": "A song", "artist": "Somebody"}
+    it.take({"t": "answer", "by": "song-finder", "data": {"song": song, "why": ""}})
+    assert sent(it, "keep") == [{"t": "keep", **song}]
+    it.take({"t": "kept", **song, "ok": True, "why": ""})
+    assert "was saved" in it.note and not it.asking
+
+
+def test_a_song_that_cannot_be_saved_can_be_searched(it, tmp_path):
+    playing(it, tmp_path)
+    it.name_song()
+    song = {"title": "A song", "artist": "Somebody"}
+    it.take({"t": "answer", "by": "song-finder", "data": {"song": song, "why": ""}})
+    it.take({"t": "kept", **song, "ok": False, "why": "not found"})
+    assert [i["id"] for i in sent(it, "panel")[-1]["items"]].count("find") == 1
+    it.take({"t": "press", "id": "find"})
+    assert it.told[-1] == {"t": "search", "text": "Somebody A song"}
+
+
+def test_a_refusal_says_what_to_do(it, tmp_path):
+    playing(it, tmp_path)
+    it.name_song()
+    it.take({"t": "answer", "by": "song-finder", "refused": "not allowed"})
+    assert "Allow World radio" in it.note and not it.asking
