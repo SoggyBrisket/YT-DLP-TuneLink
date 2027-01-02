@@ -49,6 +49,10 @@ From the plugin:
             device. Lost if it can't be reached. Needs the permission `devices` (6)
     sample  asks for any song on this PC, to show on its page what it does. Only with the
             permission `song` (6)
+    under   song (its id), text, button: a line under the large cover while that song plays, and
+            what stands on a button beside it, if anything. A press of it comes as a press with
+            the id cover:again, and song. Without text it goes. Needs the permission `cover`. A
+            video from `cover` that can't be played comes back as a press with cover:failed
     keep    title, artist: save this song to the library. Only a song on YouTube Music with that
             title and artist counts. Only with the permission `save` (7)
 (2), (3), (4), (5), (6) and (7) came with that version of the messages. Anything
@@ -128,6 +132,22 @@ def checked_cover(m: dict[str, Any]) -> CoverVideo | None:
     return CoverVideo(song, url, tuple(sorted((a, b) for a, b in shifts)), ask)
 
 
+@dataclass(frozen=True)
+class Under:
+    """A line under the large cover, with a button if it names one."""
+
+    song: str
+    text: str
+    button: str = ""
+
+
+def checked_under(m: dict[str, Any]) -> Under | None:
+    song, text, button = (m.get(k, "") for k in ("song", "text", "button"))
+    if not all(isinstance(x, str) for x in (song, text, button)) or not (text := text.strip()):
+        return None
+    return Under(song, " ".join(text.split())[:240], " ".join(button.split())[:40])
+
+
 def checked_items(value: object) -> list[dict[str, Any]]:
     """What can be shown of a panel."""
     items = []
@@ -166,6 +186,7 @@ class Host(QObject):
     sample_wanted = Signal()
     keep_wanted = Signal(str, str)  # a song's title and artist
     cover_wanted = Signal(object)  # a CoverVideo or None
+    under_wanted = Signal(object)  # an Under or None
     tells = Signal(str, object)  # a linked device's id, and data for it
     asks = Signal(str, object)  # another plugin's id, and data for it
     answers = Signal(str, object)
@@ -282,6 +303,8 @@ class Host(QObject):
                 self.keep_wanted.emit(title[:150], artist[:150])
         elif t == "cover" and "cover" in self.manifest.permissions:
             self.cover_wanted.emit(checked_cover(m))
+        elif t == "under" and "cover" in self.manifest.permissions:
+            self.under_wanted.emit(checked_under(m))
         elif t == "tell" and "devices" in self.manifest.permissions:
             device, data = m.get("device"), m.get("data")
             if isinstance(device, str) and isinstance(data, dict):
