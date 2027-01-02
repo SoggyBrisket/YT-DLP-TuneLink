@@ -160,11 +160,11 @@ class PluginDesk(QObject):
             if given == video and id in self.hosts:
                 self.hosts[id].send("press", id="cover:failed", song=video.song)
 
-    def answer_cover(self, video: CoverVideo, yes: bool) -> None:
+    def answer_cover(self, video: CoverVideo, said: str) -> None:
         """The person answered the question under a video. The plugin that gave it hears it."""
         for id, given in self._covers.items():
             if given == video and id in self.hosts:
-                self.hosts[id].press("cover:yes" if yes else "cover:no", song=video.song)
+                self.hosts[id].press(f"cover:{said}", song=video.song)
                 return
 
     def set_large(self, on: bool) -> None:

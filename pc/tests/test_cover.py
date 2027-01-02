@@ -235,8 +235,8 @@ def test_a_question_about_the_video_stands_under_it(app, window, song, web):  # 
     desk._set_cover("video", checked_cover(given))
     until(app, lambda: cover.yes.isVisible())
     assert cover.asked.text() == given["ask"]
-    cover.no.click()
-    assert said == [("cover:no", {"song": SONG.id})] and not cover.yes.isVisible()
+    cover.maybe.click()
+    assert said == [("cover:maybe", {"song": SONG.id})] and not cover.yes.isVisible()
     del desk.hosts["video"]
 
 

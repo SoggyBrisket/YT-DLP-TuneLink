@@ -42,8 +42,9 @@ From the plugin:
     cover   song (its id), url, shifts: show a video without sound in place of the large cover,
             while that song plays. It has to come from this PC (http://127.0.0.1:…). shifts says
             where the song is in it: a list of [from which ms of the song on, by how many ms the
-            video is later]. Also ask, if wanted: a question to put under the video, with Yes and
-            No. The answer comes as a press with the id cover:yes or cover:no, and song. Without a
+            video is later]. Also ask, if wanted: a question to put under the video, with Yes, Maybe
+            and No. The answer comes as a press with the id cover:yes, cover:maybe or cover:no,
+            and song. Without a
             url, the cover comes back. Needs the permission `cover` (5)
     tell    device (its id), data: an object of at most 4,000 bytes for the same plugin on that
             device. Lost if it can't be reached. Needs the permission `devices` (6)

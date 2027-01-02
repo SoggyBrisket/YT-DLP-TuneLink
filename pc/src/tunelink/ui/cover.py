@@ -72,11 +72,12 @@ class Cover(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         self.asked = QLabel()
         self.asked.setTextFormat(Qt.TextFormat.PlainText)
-        self.yes, self.no = QPushButton("Yes"), QPushButton("No")
-        for part in (self.asked, self.yes, self.no):
+        self.yes, self.maybe, self.no = (QPushButton(t) for t in ("Yes", "Maybe", "No"))
+        for part in (self.asked, self.yes, self.maybe, self.no):
             row.addWidget(part)
-        self.yes.clicked.connect(lambda: self._answer(True))
-        self.no.clicked.connect(lambda: self._answer(False))
+        self.yes.clicked.connect(lambda: self._answer("yes"))
+        self.maybe.clicked.connect(lambda: self._answer("maybe"))
+        self.no.clicked.connect(lambda: self._answer("no"))
         self._question.hide()
         under.addWidget(self._question)
         under.addStretch(1)
@@ -130,11 +131,11 @@ class Cover(QWidget):
             self.asked.setText(video.ask)
         self._question.setVisible(wanted)
 
-    def _answer(self, yes: bool) -> None:
+    def _answer(self, said: str) -> None:
         if self._now is None:
             return
         self._answered.add(self._now.url)
-        self._desk.answer_cover(self._now, yes)
+        self._desk.answer_cover(self._now, said)
         self._ask()
 
     def _say(self) -> None:
