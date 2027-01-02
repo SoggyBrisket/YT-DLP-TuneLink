@@ -220,7 +220,7 @@ private fun PlayButton(app: App, state: PlayerState, size: Dp) {
 
 /** Only for a song that would be gone again after a while. */
 @Composable
-private fun SaveButton(app: App, track: Track, modifier: Modifier = Modifier) {
+internal fun SaveButton(app: App, track: Track, modifier: Modifier = Modifier) {
     val library by app.library.view.collectAsState()
     val played by app.played.state.collectAsState()
     val downloads by app.downloads.state.collectAsState()
