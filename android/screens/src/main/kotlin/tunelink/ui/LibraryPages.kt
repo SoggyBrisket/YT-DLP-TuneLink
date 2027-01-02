@@ -51,6 +51,7 @@ private enum class Order(val label: String) { TITLE("Title"), ARTIST("Artist"), 
 
 private enum class Tab(val label: String) {
     SONGS("Songs"),
+    TEMP("Temp"),
     PLAYLISTS("Playlists"),
     MUSIC(Source.YOUTUBE_MUSIC.label),
     YOUTUBE(Source.YOUTUBE.label),
@@ -69,6 +70,7 @@ fun LibraryPage(app: App, nav: Nav) {
         }
         when (tab) {
             Tab.SONGS -> AllSongs(app, nav)
+            Tab.TEMP -> TempSongs(app)
             Tab.PLAYLISTS -> Playlists(app, nav)
             Tab.MUSIC -> AccountShelves(app, nav, Source.YOUTUBE_MUSIC)
             Tab.YOUTUBE -> AccountShelves(app, nav, Source.YOUTUBE)
@@ -110,6 +112,34 @@ private fun AllSongs(app: App, nav: Nav) {
         }
         if (songs.isEmpty()) item { Message("Nothing found", "Try other words.") }
         itemsIndexed(songs, { _, t -> t.id }) { i, track -> Song(app, facts, track, { app.player.play(songs, i, Place.LIBRARY) }) }
+    }
+}
+
+/** Songs that were played without being saved, the one played last first. Each has its button to keep it. */
+@Composable
+private fun TempSongs(app: App) {
+    val facts = rememberFacts(app)
+    val played by app.played.state.collectAsState()
+    val kept by app.settings.playedSongs.state.collectAsState()
+    val songs = played.values.filter { it.id !in facts.library.here }.asReversed()
+    LazyColumn {
+        if (songs.isEmpty()) {
+            item { Message("No temp songs", "Songs you play without saving show up here.") }
+            return@LazyColumn
+        }
+        item {
+            Text(
+                "The last $kept songs you played without saving are kept for a while. Press Save to keep one.",
+                Modifier.padding(horizontal = room.margin, vertical = 12.dp),
+                style = MaterialTheme.typography.bodySmall, color = look.muted,
+            )
+        }
+        itemsIndexed(songs, { _, t -> t.id }) { i, track ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Song(app, facts, track, { app.player.play(songs, i, Place(null, "Temp songs", songs)) }, Modifier.weight(1f))
+                SaveButton(app, track, Modifier.padding(end = room.margin))
+            }
+        }
     }
 }
 
