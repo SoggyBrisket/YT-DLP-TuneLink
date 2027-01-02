@@ -35,6 +35,9 @@ The TuneLink app for Windows downloads its featured plugins from this branch. Th
 - `featured.json`: the list that the app reads. It is signed, and the app refuses it if the signature
   is wrong. The key isn't on GitHub.
 
+Each package also has a signature of its own in `tunelink.sig`, for all files in it. TuneLink shows "Signed by
+TuneLink" on those where it is right.
+
 After a change to a plugin, raise the version in its `plugin.json`, then:
 
     python noise-filter/build_library.py    # once, for the tests

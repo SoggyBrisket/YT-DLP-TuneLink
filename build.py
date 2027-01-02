@@ -96,16 +96,25 @@ def get_wheels() -> None:
             z.extractall(folder / "song-finder")
 
 
-def pack(id: str) -> tuple[dict, bytes]:
+def sign(files: dict[str, bytes], key) -> str:
+    """For all files of one plugin. TuneLink checks it in pc/src/tunelink/plugins/signing.py."""
+    lines = [f"{hashlib.sha256(files[name]).hexdigest()} {name}\n" for name in sorted(files)]
+    message = b"TuneLink plugin\n" + "".join(lines).encode()
+    return base64.b64encode(key.sign(message)).decode()
+
+
+def pack(id: str, key) -> tuple[dict, bytes, str]:
     manifest = json.loads((HERE / id / "plugin.json").read_text("utf-8"))
     path = HERE / f"{id}-{manifest['version']}.zip"
+    files = {name_in_zip(source): (HERE / source).read_bytes() for source in PLUGINS[id]}
+    signature = sign(files, key)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        for source in PLUGINS[id]:
+        for name, data in (files | {"tunelink.sig": signature.encode()}).items():
             # A fixed date, so that the same files always give the same package.
-            info = zipfile.ZipInfo(name_in_zip(source), (2026, 1, 1, 0, 0, 0))
+            info = zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            z.writestr(info, (HERE / source).read_bytes())
-    return manifest, path.read_bytes()
+            z.writestr(info, data)
+    return manifest, path.read_bytes(), signature
 
 
 def main() -> None:
@@ -117,10 +126,11 @@ def main() -> None:
     get_wheels()
     plugins = []
     for id in PLUGINS:
-        manifest, raw = pack(id)
+        manifest, raw, signature = pack(id, key)
         plugins.append(
             {k: manifest[k] for k in ("id", "name", "version", "about", "need") if k in manifest}
             | {"api": manifest["tunelink_plugin"], "sha256": hashlib.sha256(raw).hexdigest()}
+            | {"signature": signature}
         )
     text = json.dumps({"number": before + 1, "plugins": plugins, "blocked": BLOCKED}, indent=1)
     signature = key.sign(b"TuneLink featured plugins\n" + text.encode())
