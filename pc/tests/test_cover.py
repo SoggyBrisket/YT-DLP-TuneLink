@@ -133,15 +133,15 @@ def test_only_a_plugin_that_may_gets_the_place_of_the_cover(app, window, song): 
         desk.switch(id, True)
     ask = {"t": "cover", "song": SONG.id, "url": URL, "shifts": []}
     desk.hosts["maynot"]._take(ask)
-    assert desk.cover is None
+    assert desk.covers == []
     desk.hosts["may"]._take(ask)
-    assert desk.cover.url == URL
+    assert desk.covers[0].url == URL
     window.open(Route("playing"))  # a new plugin had opened its own page
     assert desk._song()["large"] and desk._song()["file"] == ""
     window.open(Route("home"))
     assert not desk._song()["large"]
     desk.switch("may", False)
-    until(app, lambda: desk.cover is None)
+    until(app, lambda: desk.covers == [])
 
 
 def test_a_plugin_shows_a_video_on_its_page(app, window, web):  # noqa: F811
@@ -191,3 +191,23 @@ def test_a_plugin_gets_any_song_for_its_preview(app, window, tmp_path, monkeypat
         desk.hosts[id]._take({"t": "sample"})
     assert asked == [1]
     desk.stop()
+
+
+def test_another_plugins_video_stands_in(app, window, song, web):  # noqa: F811
+    """As when Music videos fails while the Visualizer is on too."""
+    cover, desk = window.page.cover, window.app.plugins
+    under = CoverVideo(SONG.id, web + "video", ((0, 500),))
+    desk._set_cover("visualizer", under)
+    desk._set_cover("video", CoverVideo(SONG.id, web + "gone", ()))
+    until(app, lambda: cover._now == under and not cover.video.isHidden())
+    assert web + "gone" in cover._bad
+    # One that is over before the song is: the other until the song is back in it.
+    over = CoverVideo(SONG.id, web + "video", ((0, 0),))
+    desk._set_cover("visualizer", CoverVideo(SONG.id, web + "video", ((0, -25_000),)))
+    other = desk.covers[0]
+    desk._set_cover("video", over)
+    until(app, lambda: cover._now == over and cover._lengths)
+    song.at = 30_000
+    until(app, lambda: cover._now == other and not cover.video.isHidden())
+    song.at = 2000
+    until(app, lambda: cover._now == over)
