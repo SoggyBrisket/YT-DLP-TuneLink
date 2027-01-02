@@ -25,12 +25,12 @@ from test_ui_podcasts import until
 
 from tunelink.core.lyrics import Lyrics
 from tunelink.core.model import Track
-from tunelink.plugins import featured, package
+from tunelink.plugins import featured, package, signing
 from tunelink.plugins.host import checked_items
 from tunelink.plugins.package import API, BadPlugin, Need
 from tunelink.ui.cards import Switch
 from tunelink.ui.controller import Route
-from tunelink.ui.plugins import PluginPage
+from tunelink.ui.plugins import PUBLIC_KEY, PluginPage
 from tunelink.ui.window import _COUNT, _ON
 
 MANIFEST = {
@@ -209,6 +209,64 @@ def entry(raw, **more):
     return {k: MANIFEST[k] for k in keys} | {"api": 1, "sha256": digest} | more
 
 
+def sealed(key, files=None, **more):
+    """A package with a signature inside, and that signature."""
+    found = package.read_package(packed(files, **more)).files
+    signature = base64.b64encode(key.sign(signing.signed_files(found))).decode()
+    return packed((files or {}) | {signing.SIGNATURE: signature}, **more), signature
+
+
+@pytest.fixture
+def plugin_key(monkeypatch):
+    key = Ed25519PrivateKey.generate()
+    public = base64.b64encode(key.public_key().public_bytes_raw()).decode()
+    monkeypatch.setattr(signing, "PUBLIC_KEY", public)
+    return key
+
+
+def test_a_signature_is_for_every_file(plugin_key):
+    raw, signature = sealed(plugin_key, {"more.py": "1"})
+    assert signing.is_signed(package.read_package(raw).files)
+    sig = {signing.SIGNATURE: signature}
+    for files, more in [
+        ({"more.py": "2"}, {}),
+        ({}, {}),
+        ({"more.py": "1", "extra.py": ""}, {}),
+        ({"more.py": "1", "__pycache__/more.cpython-313.pyc": ""}, {}),
+        ({"More.py": "1"}, {}),
+        ({"more.py": "1"}, {"program": PROGRAM + "#"}),
+        ({"more.py": "1"}, {"manifest": MANIFEST | {"name": "Signed by TuneLink"}}),
+    ]:
+        assert not signing.is_signed(package.read_package(packed(files | sig, **more)).files)
+    for bad in ("", "x", "\xe9", signature + "\n", signature[:-4]):
+        changed = packed({"more.py": "1", signing.SIGNATURE: bad})
+        assert not signing.is_signed(package.read_package(changed).files)
+    by_another = sealed(Ed25519PrivateKey.generate())[0]
+    assert not signing.is_signed(package.read_package(by_another).files)
+    assert not signing.is_signed(package.read_package(packed()).files)
+
+
+def test_an_installed_plugin_loses_its_signature_when_it_changes(plugin_key, tmp_path):
+    raw, signature = sealed(plugin_key, {"more.py": "1"})
+    folder = package.install(package.read_package(raw), tmp_path)
+    assert signing.check_installed(folder)
+    cache = folder / "__pycache__"  # from TuneLink up to 0.15. It could hold anything
+    cache.mkdir()
+    (cache / "more.cpython-313.pyc").write_bytes(b"x")
+    assert signing.check_installed(folder) and not cache.exists()
+    (folder / "extra.txt").write_text("")
+    assert not signing.check_installed(folder) and not signing.check_installed(folder, signature)
+    (folder / "extra.txt").unlink()
+    (folder / "more.py").write_text("2")
+    assert not signing.check_installed(folder) and not signing.check_installed(folder, signature)
+
+
+def test_an_unsigned_plugin_is_left_as_it_is(plugin_key, tmp_path):
+    folder = package.install(package.read_package(packed({"__pycache__/x.pyc": "x"})), tmp_path)
+    before = sorted(folder.rglob("*"))
+    assert not signing.check_installed(folder) and sorted(folder.rglob("*")) == before
+
+
 def test_list_has_to_be_signed():
     raw, public = signed([entry(packed()), entry(b"", api=API + 1), entry(b"", id="../x")])
     assert [o.id for o in featured.read_list(raw, public).offers] == ["small"]
@@ -276,6 +334,39 @@ def test_offered_plugin_can_only_be_installed(app, page):  # noqa: F811
     assert not row.open.isHidden() and not row.remove.isHidden() and row.get.isHidden()
     texts = [w.text() for w in own.findChildren(type(own.name)) if not w.isHidden()]
     assert "Needs a cable first." in texts and not own.on.isChecked()
+
+
+def test_badge_only_on_signed_plugins_and_with_the_key(app, page, branch, plugin_key):  # noqa: F811
+    own = install(app, page)
+    row = page.rows["small"]
+    assert own.signed.isHidden() and row.signed.isHidden()
+    # A later list has the signature of the version that is here already.
+    branch.offer(packed(), 2, signature=sealed(plugin_key)[1])
+    page.desk.look()
+    until(app, lambda: not page.desk.busy)
+    assert not own.signed.isHidden() and not row.signed.isHidden()
+    assert signing.PUBLIC_KEY != PUBLIC_KEY and PUBLIC_KEY in own.signed.toolTip()
+    page.desk.switch("small", True)
+    until(app, lambda: page.desk.hosts["small"].items)
+    page.desk.switch("small", False)
+    page.desk.featured = None  # without the list it goes by what lies there
+    page.desk._look_here()
+    assert page.desk.is_signed("small") and "Not from" not in row.kind.text()
+    (page.desk._root / "small" / "main.py").write_text(PROGRAM + "#")
+    page.desk.look()
+    until(app, lambda: not page.desk.busy)
+    assert own.signed.isHidden() and row.signed.isHidden()
+    assert "Not from TuneLink" in row.kind.text()
+
+
+def test_badge_on_one_that_is_only_offered(app, page, branch, plugin_key):  # noqa: F811
+    raw, signature = sealed(plugin_key)
+    assert page.rows["small"].signed.isHidden()
+    branch.offer(raw, 2, signature=signature)
+    page.desk.look()
+    until(app, lambda: not page.desk.busy)
+    assert not page.rows["small"].signed.isHidden()
+    assert not install(app, page).signed.isHidden()
 
 
 def place(window, name):  # noqa: F811
@@ -351,6 +442,7 @@ def test_nothing_is_cut_off_in_narrow_and_wide_windows(app, page, width):  # noq
         {"kind": "warning", "id": "8", "text": long},
     ])  # fmt: skip
     m = page.desk.here["small"]
+    page.desk._signed.add("small")
     page.desk.here["small"] = replace(m, name="Name " * 11, about=long, need=Need(long, word))
     host.badge = long
     host.changed.emit()

@@ -7,14 +7,10 @@ GitHub, so somebody who can only change the branch can't send anything to people
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import urllib.request
 from dataclasses import dataclass
-
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from tunelink import __version__
 
@@ -30,11 +26,11 @@ from .package import (
     read_need,
 )
 from .package import read_package as read
+from .signing import PUBLIC_KEY, verified
 
 BRANCH = "https://raw.githubusercontent.com/SoggyBrisket/YT-DLP-TuneLink/plugins/"
 LIST = "featured.json"
 MAX_LIST = 500_000
-PUBLIC_KEY = "+3aUBfjpc1hNdx8sKet0vvbsPzEY036d1Vb99uuS3NU="
 
 
 @dataclass(frozen=True)
@@ -45,6 +41,7 @@ class Offer:
     about: str
     sha256: str
     need: Need | None = None
+    signature: str = ""  # of the files in it, see signing.py. Older lists have none
 
     @property
     def file(self) -> str:
@@ -64,19 +61,18 @@ def signed_text(text: str) -> bytes:
 
 def read_list(raw: bytes, key: str = PUBLIC_KEY) -> Featured:
     outer = parse_json(raw)
-    try:
-        text, signature = outer["list"], base64.b64decode(outer["signature"], validate=True)
-        public = Ed25519PublicKey.from_public_bytes(base64.b64decode(key))
-        public.verify(signature, signed_text(text))
-    except (KeyError, TypeError, ValueError, AttributeError, InvalidSignature):
-        raise BadPlugin("The list of plugins isn't signed by TuneLink, so it isn't used.") from None
+    text, signature = (
+        (outer.get("list"), outer.get("signature")) if isinstance(outer, dict) else (None, None)
+    )
+    if not isinstance(text, str) or not verified(signature, signed_text(text), key):
+        raise BadPlugin("The list of plugins isn't signed by TuneLink, so it isn't used.")
     data = json.loads(text)  # ours from here on, but it may be from a later TuneLink
     offers = []
     for p in data["plugins"]:
         if is_id(p.get("id")) and is_version(p.get("version")) and is_api(p.get("api")):
             offers.append(
                 Offer(p["id"], p["name"], p["version"], p["about"], p["sha256"],
-                      read_need(p.get("need")))
+                      read_need(p.get("need")), p.get("signature", ""))
             )  # fmt: skip
     blocked = frozenset((b["id"], b["version"]) for b in data.get("blocked", []))
     return Featured(data["number"], tuple(offers), blocked)
