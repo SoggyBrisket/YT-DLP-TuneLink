@@ -52,7 +52,7 @@ class PluginDesk(QObject):
         self._hears: set[str] = set()  # those that get the music's sound
         self._devices: dict[str, list[dict[str, str]]] = {}  # the devices that each knows of
         self._told: dict[str, dict[str, Any]] = {}  # what each knows of the song that plays
-        self._cover: tuple[str, CoverVideo] | None = None  # the plugin that shows it
+        self._covers: dict[str, CoverVideo] = {}  # by plugin, the last one given at the end
         self._large = False
         self._sampled = ""  # the last song that a plugin got for showing what it does
         self.featured: Featured | None = None
@@ -92,15 +92,17 @@ class PluginDesk(QObject):
         return [h.badge for h in self.hosts.values() if h.badge]
 
     @property
-    def cover(self) -> CoverVideo | None:
-        """The video for the place of the large cover, if one was given for this song."""
+    def covers(self) -> list[CoverVideo]:
+        """The videos that were given for the place of this song's large cover, the one to show
+        first. The others stand in when it can't be shown."""
         track = self._app.player.track
-        video = self._cover[1] if self._cover else None
-        return video if video and track and video.song == track.id else None
+        return [v for v in reversed(self._covers.values()) if track and v.song == track.id]
 
     def _set_cover(self, id: str, video: CoverVideo | None) -> None:
-        if video or (self._cover and self._cover[0] == id):
-            self._cover = (id, video) if video else None
+        had = self._covers.pop(id, None)
+        if video:
+            self._covers[id] = video
+        if video or had:
             self.cover_changed.emit()
 
     def set_large(self, on: bool) -> None:
