@@ -4,7 +4,7 @@ import java.util.Random
 import kotlin.math.pow
 
 /** The arithmetic of song scores and smart shuffle. The rules are in docs/data-model.md. */
-internal object Score {
+object Score {
     const val LOWEST = -100
     const val HIGHEST = 100
     const val VOTE_POINTS = 10

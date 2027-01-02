@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from tunelink.core.model import LocalFile, Peer, Removals
+from tunelink.core.score import LOWEST
 from tunelink.core.store import InvalidRecord, LargeRemoval, PullAgain, Store
 from tunelink.media.service import MediaFolder
 from tunelink.wifi import WifiLinks, WifiStream
@@ -647,7 +648,9 @@ class DeviceLink:
             session.sync_library(allow_large_removal=True)
 
     def _missing(self) -> list[LocalFile]:
-        wanted = [t.id for t in self._store.tracks()]
+        """Library songs the device has and this PC lacks, but none at the lowest score."""
+        scores = self._store.scores()
+        wanted = [t.id for t in self._store.tracks() if scores.get(t.id, 0) > LOWEST]
         files = self.files
         return [files[id] for id in wanted if id in files and self._media.find(id) is None]
 

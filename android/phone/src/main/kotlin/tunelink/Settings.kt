@@ -82,8 +82,8 @@ class Settings(private val values: KeyValues) {
     /** How many bytes of pictures from the web to keep, or 0 for no limit. */
     val pictureSpace = Choice("picture-space", { it?.toLongOrNull()?.takeIf { n -> n == 0L || n >= 100_000_000 } ?: 1_000_000_000 }, Long::toString)
 
-    /** Copy songs from the PC by itself while connected. */
-    val copyFromPc = switch("copy-from-pc", false)
+    /** Copy songs from the PC by itself while connected. On at first. */
+    val copyFromPc = switch("copy-from-pc", true)
 
     /** Hand a Bluetooth headset from one device to another. */
     val headset = switch("headset", false)
