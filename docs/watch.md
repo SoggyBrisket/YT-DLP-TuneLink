@@ -26,6 +26,8 @@ so the two apps may have different versions. Names and values below never change
 | `/tunelink/version` | Watch | `version` of the app there, `newer` if it knows of one, `step` (none, checking, downloading, installing), `bytes`, `total`, `problem`: the answer to `update`, news while an update runs that the phone asked for, and once after an update |
 | `/tunelink/picture` | Watch | The id of a song in the queue as plain text. The phone answers with `cover` |
 | `/tunelink/headset` | Both | Handing over a headset, see `docs/headset.md` |
+| `/tunelink/say` | Watch | What the person said, as plain text. The phone does it and answers with `said` |
+| `/tunelink/said` | Phone | What it did, or why not, as plain text |
 | `/tunelink/now` | Phone | All that the watch shows, whenever it changes. Between two of them the watch lets the time run by itself |
 | `/tunelink/update` | Phone | `go`: true if the watch should update itself now, false if the phone only wants to know the version |
 | `/tunelink/lyrics` | Phone | `song`, `text` (null if there are none), `timed`, `source`, as in `docs/data-model.md` |
@@ -40,6 +42,23 @@ asks only for others.
   seek counts for the song in `song`, the one the person saw, even if another plays by now.
 - The phone looks twice a second for changes, only while a watch said hello in the last 25 seconds.
 - The watch shows play, pause and the volume at once, and lets the phone's word on them count again after 1.2 seconds.
+
+## Speaking to it
+
+Gemini on the watch can't pick a song in TuneLink: only a few services that Google has chosen get that, and the way for
+other apps (AppFunctions) is a preview that runs through Play's console, which an app installed from GitHub has no part
+in. Wear OS also offers apps no voice commands of their own. So the watch app listens itself, with the watch's speech
+input, and the phone does what was said (`Spoken`):
+
+- **Say it**, at the top of the watch's last page, or **TuneLink Voice**, a second icon in the watch's list of apps that
+  listens at once. "Hey Google, open TuneLink Voice" should open it.
+- pause, resume, next, previous, like, dislike, save, shuffle on/off, repeat (all, off), volume up/down.
+- "play" and a song, artist, album or playlist of the library. Anything else is searched on YouTube Music.
+- The commands act on what the watch shows, also a PC. A song can only be picked on the phone.
+- English only.
+
+Gemini's own "pause" and "next" go to whatever Android says is playing on the phone, without this. A linked PC isn't
+known to Android, so those don't reach it.
 
 ## A PC that is linked to the phone
 
@@ -86,7 +105,7 @@ code (`Updates`, `PackageUpdater`). Raise the version of both apps together.
 
 ## How it is checked
 
-- `WatchTest` connects the watch's code to the real phone app's code with a pretended radio, and draws every page.
+- `SpokenTest` checks what is understood and found. `WatchTest` connects the watch's code to the real phone app's code with a pretended radio, and draws every page.
 - `WatchAppTest` runs on a virtual watch on GitHub with a pretended phone: buttons, swipes, the crown, an update of itself. It also gets a message through the real Play
   services there, which can send to themselves.
 - `small-app.py` then uses the small app, as it is released: it finds the newest release on GitHub and gets it over the virtual watch's Wi-Fi, until

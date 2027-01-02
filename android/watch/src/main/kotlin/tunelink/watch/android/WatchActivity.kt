@@ -1,15 +1,19 @@
 package tunelink.watch.android
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +40,7 @@ class WatchActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) listenIfAsked(intent)
         val screen = windowManager.maximumWindowMetrics.bounds
         setContent {
             val pager = rememberPagerState { PAGES }
@@ -49,8 +54,36 @@ class WatchActivity : ComponentActivity() {
             WatchRoot(
                 watch.remote, remember { watch.updates }, BuildConfig.VERSION_NAME, pager, IntSize(screen.width(), screen.height()), turned,
                 watch.headset,
+                onSay = ::listen,
                 onAllow = { if (Build.VERSION.SDK_INT >= 31) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 0) },
             ) { jpeg -> BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.asImageBitmap() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        listenIfAsked(intent)
+    }
+
+    /** "TuneLink Voice" in the watch's list of apps, so that "Hey Google, open TuneLink Voice" listens at once. */
+    private fun listenIfAsked(intent: Intent) {
+        if (intent.component?.className?.endsWith(".VoiceCommand") == true) listen()
+    }
+
+    private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(watch.remote::say)
+    }
+
+    private fun listen() {
+        watch.remote.forgetAnswer()
+        val ask = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US") // the phone only knows English words
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "“Next”, “pause”, or “play” and a name")
+        try {
+            speech.launch(ask)
+        } catch (_: ActivityNotFoundException) {
+            watch.remote.show("This watch has no speech input.")
         }
     }
 
