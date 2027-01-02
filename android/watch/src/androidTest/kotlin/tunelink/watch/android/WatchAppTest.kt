@@ -194,7 +194,12 @@ class WatchAppTest {
             "nothing listens and nothing says why",
             device.currentPackageName != application.packageName || application.remote.answered.value != null,
         )
-        device.pressBack()
+        // It would stay on top of the next test, and take its swipes.
+        val listens = device.currentPackageName
+        if (listens != application.packageName) {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("am force-stop $listens").close()
+            Thread.sleep(2_000)
+        }
     }
 
     @Test fun theCrownIsTheVolume() {
