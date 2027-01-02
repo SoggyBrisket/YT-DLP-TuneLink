@@ -14,7 +14,7 @@ import time
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QKeySequence
 from PySide6.QtMultimedia import QMediaPlayer, QVideoFrame
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from tunelink.plugins.host import CoverVideo
 
@@ -53,6 +53,18 @@ class Cover(QWidget):
         self._under.hide()
         under = QHBoxLayout(self._under)
         under.setContentsMargins(0, 0, 0, 0)
+        self._question = QWidget()  # what the plugin asks about its video
+        row = QHBoxLayout(self._question)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.asked = QLabel()
+        self.asked.setTextFormat(Qt.TextFormat.PlainText)
+        self.yes, self.no = QPushButton("Yes"), QPushButton("No")
+        for part in (self.asked, self.yes, self.no):
+            row.addWidget(part)
+        self.yes.clicked.connect(lambda: self._answer(True))
+        self.no.clicked.connect(lambda: self._answer(False))
+        self._question.hide()
+        under.addWidget(self._question)
         under.addStretch(1)
         under.addWidget(self.large)
         layout = QVBoxLayout(self)
@@ -74,6 +86,7 @@ class Cover(QWidget):
         self._seen = 0.0  # when the last picture came, or when none was wanted
         self._bad: set[str] = set()  # addresses of videos that failed
         self._lengths: dict[str, int] = {}  # of the videos that were loaded, in ms
+        self._answered: set[str] = set()  # addresses of videos whose question was answered
         self._timer = QTimer(self, interval=TURN_MS)
         self._timer.timeout.connect(self._turn)
         self._desk.cover_changed.connect(self.refresh)
@@ -91,7 +104,22 @@ class Cover(QWidget):
             self._timer.start() if video else self._timer.stop()
             if video:
                 self._player.pause()
+        self._ask()
         self._turn()
+
+    def _ask(self) -> None:
+        video = self._now
+        wanted = bool(video and video.ask and video.url not in self._answered)
+        if wanted:
+            self.asked.setText(video.ask)
+        self._question.setVisible(wanted)
+
+    def _answer(self, yes: bool) -> None:
+        if self._now is None:
+            return
+        self._answered.add(self._now.url)
+        self._desk.answer_cover(self._now, yes)
+        self._ask()
 
     def _pick(self) -> CoverVideo | None:
         """The first video that works and has something for this moment. If none has, the first

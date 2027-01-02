@@ -133,6 +133,13 @@ class PluginDesk(QObject):
         if video or had:
             self.cover_changed.emit()
 
+    def answer_cover(self, video: CoverVideo, yes: bool) -> None:
+        """The person answered the question under a video. The plugin that gave it hears it."""
+        for id, given in self._covers.items():
+            if given == video and id in self.hosts:
+                self.hosts[id].press("cover:yes" if yes else "cover:no", song=video.song)
+                return
+
     def set_large(self, on: bool) -> None:
         """Whether the large cover is on the screen, so that a plugin does nothing in vain."""
         self._large = on

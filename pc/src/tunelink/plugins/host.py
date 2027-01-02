@@ -42,7 +42,9 @@ From the plugin:
     cover   song (its id), url, shifts: show a video without sound in place of the large cover,
             while that song plays. It has to come from this PC (http://127.0.0.1:…). shifts says
             where the song is in it: a list of [from which ms of the song on, by how many ms the
-            video is later]. Without a url, the cover comes back. Needs the permission `cover` (5)
+            video is later]. Also ask, if wanted: a question to put under the video, with Yes and
+            No. The answer comes as a press with the id cover:yes or cover:no, and song. Without a
+            url, the cover comes back. Needs the permission `cover` (5)
     tell    device (its id), data: an object of at most 4,000 bytes for the same plugin on that
             device. Lost if it can't be reached. Needs the permission `devices` (6)
     sample  asks for any song on this PC, to show on its page what it does. Only with the
@@ -103,6 +105,7 @@ class CoverVideo:
     song: str
     url: str
     shifts: tuple[tuple[int, int], ...]
+    ask: str = ""  # a yes-or-no question about it, for under the video
 
     def at(self, ms: int) -> int:
         """The place in the video that belongs to this moment of the song. It can be outside."""
@@ -120,7 +123,9 @@ def checked_cover(m: dict[str, Any]) -> CoverVideo | None:
             return None
         if any(abs(n) > MAX_MS for n in s):
             return None
-    return CoverVideo(song, url, tuple(sorted((a, b) for a, b in shifts)))
+    ask = m.get("ask")
+    ask = " ".join(ask.split())[:80] if isinstance(ask, str) else ""
+    return CoverVideo(song, url, tuple(sorted((a, b) for a, b in shifts)), ask)
 
 
 def checked_items(value: object) -> list[dict[str, Any]]:
@@ -202,9 +207,9 @@ class Host(QObject):
         raw = json.dumps({"t": t, **fields}).encode()
         self._write(b"J", raw)
 
-    def press(self, id: str) -> None:
+    def press(self, id: str, **more: Any) -> None:
         self._pressed = time.monotonic()
-        self.send("press", id=id)
+        self.send("press", id=id, **more)
 
     def sound(self, pcm: bytes) -> None:
         if self._process.bytesToWrite() < MAX_WAITING:  # else it hangs: let this part go

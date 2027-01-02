@@ -211,3 +211,25 @@ def test_another_plugins_video_stands_in(app, window, song, web):  # noqa: F811
     until(app, lambda: cover._now == other and not cover.video.isHidden())
     song.at = 2000
     until(app, lambda: cover._now == over)
+
+
+def test_a_question_about_the_video_stands_under_it(app, window, song, web):  # noqa: F811
+    cover, desk = window.page.cover, window.app.plugins
+    given = {"song": SONG.id, "url": web + "video", "ask": "Is this the right video?"}
+    assert checked_cover(given | {"url": URL, "ask": 5}).ask == ""
+    said = []
+
+    class Host:
+        def press(self, id, **more):
+            said.append((id, more))
+
+        def stop(self):
+            pass
+
+    desk.hosts["video"] = Host()
+    desk._set_cover("video", checked_cover(given))
+    until(app, lambda: cover.yes.isVisible())
+    assert cover.asked.text() == given["ask"]
+    cover.no.click()
+    assert said == [("cover:no", {"song": SONG.id})] and not cover.yes.isVisible()
+    del desk.hosts["video"]
